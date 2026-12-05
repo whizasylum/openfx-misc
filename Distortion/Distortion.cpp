@@ -190,6 +190,11 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              without a blur, takes the pixel that contains the position plus 0.01 pixel. This matches the
 //              tests/nuke reference renders (the old renders differed by up to 0.0014 on ramps, about 0.03
 //              where the map minified, and took the other pixel near edges).
+//              (in version 3.0, not released yet) without a blur, where the UV map minifies, the kernel widths
+//              are those of Nuke 15.2 (uvFootprintWidths): the longer row of the footprint, and its area divided
+//              by that length for the other axis (it was the length of both rows: more blur than Nuke where the
+//              map shears along both axes); each side of IDistort's footprint is the shorter of the step to
+//              the next pixel and the step from the previous one (it was the step to the next pixel).
 #define kPluginVersionMajor 3 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
 #define kPluginVersionMinor 0 // Increment this when you have fixed a bug or made it faster.
 #define kPluginVersionMinorV2 1 // the minor version of the obsolete version 2 (IDistort and STMap)
@@ -1693,6 +1698,39 @@ separableKernelWidth(double own,
     return (std::min)( (std::max)( 1., std::hypot(own, shear) ), maxWidth );
 }
 
+// The kernel widths of the separable filter of IDistort and STMap 3 without a blur, in source pixels, for the
+// footprint J, each in [1, maxWidth]. The axis whose row of J is longer (e.g. hypot(J.xx, J.xy) along x) gets
+// that length, and the other axis gets the area of J (|det J|) divided by it, as separableBlurWidths: two
+// shears together (a rotation of the footprint) do not widen both axes. With rows of the same length, STMap
+// stretches along x and IDistort along y. This is the behaviour of Nuke 15.2, measured with linear UV maps
+// (the variance of the kernel on renders, for 1152 footprints with IDistort, whose sides are those of
+// the render's nukeFootprint, and 270 with STMap); the widths used to be the lengths of both rows, which
+// blurred more than Nuke where the map shears along both axes.
+static void
+uvFootprintWidths(const Jacobian &J,
+                  bool idistort,
+                  double maxWidth,
+                  double *wx,
+                  double *wy)
+{
+    const double lx = std::hypot(J.xx, J.xy);
+    const double ly = std::hypot(J.yy, J.yx);
+    // (huge derivatives may give a NaN area: then the shorter axis gets 1 pixel, as in separableBlurWidths)
+    const double area = std::abs(J.xx * J.yy - J.xy * J.yx);
+    double w0 = 0.;
+    double w1 = 0.;
+    if ( idistort ? (lx > ly) : (lx >= ly) ) {
+        w0 = lx;
+        w1 = (lx > 0.) ? (area / lx) : 0.;
+    } else {
+        w0 = (ly > 0.) ? (area / ly) : 0.;
+        w1 = ly;
+    }
+    // at least 1 pixel (a NaN gives 1), at most maxWidth
+    *wx = (std::min)( (std::max)(1., w0), maxWidth );
+    *wy = (std::min)( (std::max)(1., w1), maxWidth );
+}
+
 // true if the separable kernel of width w >= 1 (in pixels) is one pixel wide once its scale is rounded
 // (separableWeights: 1/w rounded to m/64, so for w <= 64/63.5)
 static bool
@@ -2043,6 +2081,9 @@ DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::multiThr
 
         for (int x = procWindow.x1; x < procWindow.x2; x++) {
             double sx, sy, sxx, sxy, syx, syy; // the source pixel coordinates and their derivatives
+            // IDistort 3 without a blur: the footprint as Nuke's (see where it is set)
+            double nxx = 1., nxy = 0., nyx = 0., nyy = 1.;
+            bool nukeFootprint = false;
             bool noInverse = false; // LensDistortion 5, Undistort: no source position
             // LensDistortion 5: the footprint from the model (stretches the filter where it minifies)
             bool modelFootprint = false;
@@ -2053,14 +2094,16 @@ DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::multiThr
             switch (plugin) {
             case eDistortionPluginSTMap:
             case eDistortionPluginIDistort: {
-                // the previous pixels: only version 2 (central differences) reads them (version 3 only tests
+                // the previous pixels: version 2 (central differences) reads them (STMap 3 only tests
                 // whether the pixel below exists)
                 const bool central = (_uvBehaviour != eUVBehaviourV3);
+                // IDistort 3 reads them too: a side of its footprint may be the step from the previous pixel
+                const bool previous = central || ( (plugin == eDistortionPluginIDistort) && (filter != eFilterImpulse) );
                 const PIX *uPix    = getPix(eUVChannelU, x, y  );
                 const PIX *uPix_xn = getPix(eUVChannelU, x + 1, y  );
-                const PIX *uPix_xp = (central ? getPix(eUVChannelU, x - 1, y  ) : nullptr);
+                const PIX *uPix_xp = (previous ? getPix(eUVChannelU, x - 1, y  ) : nullptr);
                 const PIX *uPix_yn = getPix(eUVChannelU, x, y + 1);
-                const PIX *uPix_yp = (central ? getPix(eUVChannelU, x, y - 1) : nullptr);
+                const PIX *uPix_yp = (previous ? getPix(eUVChannelU, x, y - 1) : nullptr);
                 const PIX *vPix, *vPix_xn, *vPix_xp, *vPix_yn, *vPix_yp;
                 if (_planeChannels[eUVChannelV].img == _planeChannels[eUVChannelU].img) {
                     vPix    = uPix;
@@ -2071,9 +2114,9 @@ DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::multiThr
                 } else {
                     vPix =    getPix(eUVChannelV, x, y  );
                     vPix_xn = getPix(eUVChannelV, x + 1, y  );
-                    vPix_xp = (central ? getPix(eUVChannelV, x - 1, y  ) : nullptr);
+                    vPix_xp = (previous ? getPix(eUVChannelV, x - 1, y  ) : nullptr);
                     vPix_yn = getPix(eUVChannelV, x, y + 1);
-                    vPix_yp = (central ? getPix(eUVChannelV, x, y - 1) : nullptr);
+                    vPix_yp = (previous ? getPix(eUVChannelV, x, y - 1) : nullptr);
                 }
                 const PIX *aPix, *aPix_xn, *aPix_xp, *aPix_yn, *aPix_yp;
                 if (_planeChannels[eUVChannelAlpha].img == _planeChannels[eUVChannelU].img) {
@@ -2091,9 +2134,9 @@ DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::multiThr
                 } else {
                     aPix =    getPix(eUVChannelAlpha, x, y  );
                     aPix_xn = getPix(eUVChannelAlpha, x + 1, y  );
-                    aPix_xp = (central ? getPix(eUVChannelAlpha, x - 1, y  ) : nullptr);
+                    aPix_xp = (previous ? getPix(eUVChannelAlpha, x - 1, y  ) : nullptr);
                     aPix_yn = getPix(eUVChannelAlpha, x, y + 1);
-                    aPix_yp = (central ? getPix(eUVChannelAlpha, x, y - 1) : nullptr);
+                    aPix_yp = (previous ? getPix(eUVChannelAlpha, x, y - 1) : nullptr);
                 }
                 // compute gradients before wrapping
                 double u = getVal(eUVChannelU, uPix, nullptr);
@@ -2109,6 +2152,8 @@ DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::multiThr
                 }
 
                 double ux, uy, vx, vy;
+                // IDistort 3: the differences with the previous pixel and row
+                double bux = 0., bvx = 0., buy = 0., bvy = 0.;
                 {
                     double u_xn = getVal(eUVChannelU, uPix_xn, uPix);
                     double u_yn = getVal(eUVChannelU, uPix_yn, uPix);
@@ -2125,12 +2170,29 @@ DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::multiThr
                         vx = v_xn - v;
                         uy = u_yn - u;
                         vy = v_yn - v;
-                        // on the first row of the UV image (no pixel below), du/dY is 0, as the tests/nuke
-                        // reference, for every filter (dv/dY is not, nor dv/dX on the first column). The image
-                        // is the UV RoI, one pixel larger than the render window, so this is the first row of the
-                        // UV RoD on a host that gives the RoI it is asked for.
-                        if ( !getPix(eUVChannelU, x, y - 1) ) {
+                        // IDistort: on the first row of the UV image (no pixel below), du/dY is 0, as the
+                        // tests/nuke reference, for every filter (dv/dY is not, nor dv/dX on the first column). The
+                        // image is the UV RoI, one pixel larger than the render window, so this is the first row of
+                        // the UV RoD on a host that gives the RoI it is asked for. Not STMap: Nuke 15.2's has a
+                        // du/dY on its first row (measured).
+                        if ( (plugin == eDistortionPluginIDistort) && !getPix(eUVChannelU, x, y - 1) ) {
                             uy = 0.;
+                        }
+                        if (previous) {
+                            // on the first column, the previous pixel is the next one (a mirror); on the first
+                            // row, the pixel itself (as Nuke 15.2, measured)
+                            double u_xp = getVal(eUVChannelU, uPix_xp ? uPix_xp : uPix_xn, uPix);
+                            double u_yp = getVal(eUVChannelU, uPix_yp, uPix);
+                            double v_xp = getVal(eUVChannelV, vPix_xp ? vPix_xp : vPix_xn, vPix);
+                            double v_yp = getVal(eUVChannelV, vPix_yp, vPix);
+                            if (_unpremultUV) {
+                                unpremult(getVal(eUVChannelAlpha, aPix_xp ? aPix_xp : aPix_xn, aPix), &u_xp, &v_xp);
+                                unpremult(getVal(eUVChannelAlpha, aPix_yp, aPix), &u_yp, &v_yp);
+                            }
+                            bux = u - u_xp;
+                            bvx = v - v_xp;
+                            buy = u - u_yp;
+                            bvy = v - v_yp;
                         }
                     } else {
                         // version 2: central differences
@@ -2151,6 +2213,10 @@ DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::multiThr
                 u = (u - _uOffset) * _uScale; // IDistort 3: in square pixels, divided by _uPar below
                 ux *= _uScale / _uPar;
                 uy *= _uScale / _uPar;
+                bux *= _uScale / _uPar;
+                buy *= _uScale / _uPar;
+                bvx *= _vScale;
+                bvy *= _vScale;
                 v = (v - _vOffset) * _vScale;
                 vx *= _vScale;
                 vy *= _vScale;
@@ -2198,6 +2264,36 @@ DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::multiThr
                             sxy = uy;
                             syx = vx;
                             syy = 1 + vy;
+                            if (_uvBehaviour == eUVBehaviourV3) {
+                                // The footprint of Nuke 15.2's IDistort without a blur, measured on renders
+                                // of linear UV maps and of maps with a kink, a step or a constant second
+                                // derivative (the variance of the kernel). Each side is the shorter of two
+                                // steps: the one to the next pixel (the forward differences above), or the
+                                // one from the previous pixel, which a map whose slope changes makes shorter
+                                // on one side. Along x, the step from the previous pixel is
+                                // (-1 - du, -1 - dv) for the backward differences (du, dv): one pixel more
+                                // along y than the step itself, so that a dv/dX below -0.5 gives the footprint
+                                // of dv/dX + 1, even for a linear map. Along y it is the step itself. On the
+                                // first column, the previous pixel is the next one; on the first row, the pixel
+                                // itself (a step of one pixel along y).
+                                nxx = sxx;
+                                nyx = syx;
+                                nxy = sxy;
+                                nyy = syy;
+                                const double px = -1. - bux; // the step from the previous pixel
+                                const double py = -1. - bvx;
+                                if (px * px + py * py < sxx * sxx + syx * syx) {
+                                    nxx = px;
+                                    nyx = py;
+                                }
+                                const double qx = -buy; // the step from the previous row
+                                const double qy = -1. - bvy;
+                                if (qx * qx + qy * qy < sxy * sxy + syy * syy) {
+                                    nxy = qx;
+                                    nyy = qy;
+                                }
+                                nukeFootprint = true;
+                            }
                         }
                         break;
                     default:
@@ -2254,7 +2350,7 @@ DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::multiThr
             const bool separableBlur = v3 && blurred && (filter != eFilterImpulse) && (filter != eFilterBox);
             const bool boxBlur = v3 && blurred && (filter == eFilterBox) && _srcImg;
             if (filter != eFilterImpulse) {
-                const Jacobian S = {sxx, sxy, syx, syy};
+                const Jacobian S = (nukeFootprint && !blurred) ? Jacobian{nxx, nxy, nyx, nyy} : Jacobian{sxx, sxy, syx, syy};
                 J = separableBlur ? S : addBlurToFootprint(S, bx, by, maxBlur);
             }
             bool atInfinity = noInverse; // the source position is at infinity (or none): nothing to sample
@@ -2299,6 +2395,8 @@ DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::multiThr
             if (separableBlur) {
                 separableBlurWidths(J, std::abs(JH.xx) * bx + std::abs(JH.xy) * by,
                                     std::abs(JH.yx) * bx + std::abs(JH.yy) * by, maxWidth, &wx, &wy);
+            } else if (uvFootprint && !modelFootprint) {
+                uvFootprintWidths(F, plugin == eDistortionPluginIDistort, maxWidth, &wx, &wy);
             } else if (modelFootprint || uvFootprint) {
                 wx = separableKernelWidth(F.xx, F.xy, maxWidth);
                 wy = separableKernelWidth(F.yy, F.yx, maxWidth);
