@@ -110,7 +110,7 @@ enum BlurTypeEnum
 
 #define kParamScale "uvScale"
 #define kParamScaleLabel "Scale"
-#define kParamScaleHint "The vectors are multiplied by this: the length of the blur, in vectors."
+#define kParamScaleHint "The vectors are multiplied by this (U by the first value, V by the second): the length of the blur, in vectors."
 
 #define kParamConstant "uvConstant"
 #define kParamConstantLabel "Add"
@@ -580,7 +580,7 @@ public:
         _method = fetchChoiceParam(kParamMethod);
         _blurType = fetchChoiceParam(kParamBlurType);
         _falloff = fetchDoubleParam(kParamFalloff);
-        _scale = fetchDoubleParam(kParamScale);
+        _scale = fetchDouble2DParam(kParamScale);
         _constant = fetchDouble2DParam(kParamConstant);
         _offset = fetchDoubleParam(kParamOffset);
         _normalize = fetchBooleanParam(kParamNormalize);
@@ -637,7 +637,7 @@ private:
     ChoiceParam *_method;
     ChoiceParam *_blurType;
     DoubleParam *_falloff;
-    DoubleParam *_scale;
+    Double2DParam *_scale;
     Double2DParam *_constant;
     DoubleParam *_offset;
     BooleanParam *_normalize;
@@ -787,11 +787,11 @@ VectorBlurPlugin::setupAndProcess(VectorBlurProcessorBase &processor,
     }
 
     VectorBlurSettings s;
-    const double scale = _scale->getValueAtTime(time);
+    const OfxPointD scale = _scale->getValueAtTime(time);
     // the vectors are in pixels of the full image, with square pixels
     const double par = (_srcClip && _srcClip->isConnected()) ? _srcClip->getPixelAspectRatio() : 1.;
-    s.scaleX = scale * args.renderScale.x / (par > 0. ? par : 1.);
-    s.scaleY = scale * args.renderScale.y;
+    s.scaleX = scale.x * args.renderScale.x / (par > 0. ? par : 1.);
+    s.scaleY = scale.y * args.renderScale.y;
     const OfxPointD constant = _constant->getValueAtTime(time);
     s.constantX = constant.x;
     s.constantY = constant.y;
@@ -902,7 +902,7 @@ VectorBlurPlugin::isIdentity(const IsIdentityArguments &args,
 
     const bool processed = _processR->getValueAtTime(time) || _processG->getValueAtTime(time) ||
                            _processB->getValueAtTime(time) || _processA->getValueAtTime(time);
-    if ( !processed || !_uvClip || !_uvClip->isConnected() || (_scale->getValueAtTime(time) == 0.) || (_mix->getValueAtTime(time) == 0.) ) {
+    if ( !processed || !_uvClip || !_uvClip->isConnected() || ( (_scale->getValueAtTime(time).x == 0.) && (_scale->getValueAtTime(time).y == 0.) ) || (_mix->getValueAtTime(time) == 0.) ) {
         identityClip = _srcClip;
 
         return true;
@@ -1183,12 +1183,14 @@ VectorBlurPluginFactory::describeInContext(ImageEffectDescriptor &desc,
         }
     }
     {
-        DoubleParamDescriptor *param = desc.defineDoubleParam(kParamScale);
+        Double2DParamDescriptor *param = desc.defineDouble2DParam(kParamScale);
         param->setLabel(kParamScaleLabel);
         param->setHint(kParamScaleHint);
-        param->setDefault(1.);
-        param->setDisplayRange(0., 10.);
+        param->setDefault(1., 1.);
+        param->setDoubleType(eDoubleTypeScale);
+        param->setDisplayRange(0., 0., 10., 10.);
         param->setIncrement(0.05);
+        param->setUseHostNativeOverlayHandle(false);
         if (page) {
             page->addChild(*param);
         }
