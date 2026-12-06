@@ -1548,9 +1548,11 @@ makeSampledKernel(FilterEnum filter,
 
 // Blur version 5.1: erodeBlurQualityFactor() for the Box, Triangle and Quadratic filters. The same steps, on
 // another length v and with another unit u: the factor grows by one each time v reaches u k, give or take one
-// (u is odd for these filters). Box: v = size, u = Quality made odd. Triangle: v = 2 (size - 1),
+// (u is odd for these filters). Box: v = ceil(size), u = Quality made odd. Triangle: v = 2 (ceil(size) - 1),
 // u = 2 Quality - 1. Quadratic: v = 2 (ceil(1.5 size) - 1), u = 3 Quality, less one if that is even.
-// These give the factors of the tests/nuke reference (Quality 4, 6, 9, 10 and 15, factors up to 8).
+// v only changes just above the whole sizes (the whole thirds for Quadratic): size 5 and size 5.25 do not
+// have the same factor. These give the factors of the tests/nuke reference (Quality 4, 5, 6, 9, 10 and 15,
+// factors up to 8, sizes by steps of 0.25).
 inline int
 sampledQualityFactor(FilterEnum filter,
                      double size,
@@ -1563,10 +1565,10 @@ sampledQualityFactor(FilterEnum filter,
     const double sz = (std::min)(size, static_cast<double>(kFirGaussianMaxRadius) / 2);
     long long v, u;
     if (filter == eFilterBox) {
-        v = static_cast<long long>( std::floor(sz) );
+        v = static_cast<long long>( std::ceil(sz) );
         u = q | 1;
     } else if (filter == eFilterTriangle) {
-        v = static_cast<long long>( std::floor( 2. * (sz - 1.) ) );
+        v = 2 * (static_cast<long long>( std::ceil(sz) ) - 1);
         u = 2 * q - 1;
     } else {
         v = 2 * (static_cast<long long>( std::ceil(1.5 * sz) ) - 1);
@@ -1658,8 +1660,18 @@ erodeBlurAxis(cimg_library::CImg<cimgpix_t>& img,
     const long lowMin = floorDiv(origin + iMin, f);
     const long lowMax = floorDiv(origin + iMax, f);
     // the position, in reduced pixels, of the sample i
+    // With an even factor, the end of the line is enlarged otherwise: from the centre of the last reduced
+    // pixel that has one in the source region (pixel kTail f + f/2), the positions are those of the block
+    // centres along both axes, (X + 0.5)/f - 0.5; if only the last pixel is there, it takes that reduced pixel.
+    const long lastPixel = origin + iMax;
+    const long kTail = floorDiv(lastPixel - f / 2, f);
+    const long tailStart = (f % 2 == 0) ? kTail * f + f / 2 : LONG_MAX;
     auto position = [&](long i) -> double {
-        const double X = static_cast<double>(origin + i);
+        const long Xi = origin + i;
+        const double X = static_cast<double>(Xi);
+        if (Xi >= tailStart && Xi <= lastPixel) {
+            return (lastPixel == tailStart) ? static_cast<double>(kTail) : (X + 0.5) / f - 0.5;
+        }
         return (axis == Axis::eX) ? (X - f / 2) / f : (X + 0.5) / f - 0.5;
     };
     auto clampLow = [&](long k) -> long {
