@@ -136,13 +136,16 @@ static const int kMaxSamples = 1 << 20;
 static const double kDegToRad = 3.14159265358979323846 / 180.;
 
 // Linear, Zoom: the number of samples of a smear of 'length' pixels (of the image being rendered), with
-// 'samples' samples per pixel. Measured on Nuke 15.2: ceil(length * samples), the first sample being the
-// pixel itself; the samples are 1 / samples pixel apart.
+// 'samples' samples per pixel; the first sample is the pixel itself, and the samples are 1 / samples pixel
+// apart. Measured on the tests/nuke reference. Linear: ceil(length * samples). Zoom: the whole number of
+// steps in the length, the step being 1 / samples in single precision: a step that is rounded up (1/3,
+// 1/5) gives one sample less than length * samples when that is a whole number (11 for 4 and 3).
 static int
 linearSamples(double length,
-              int samples)
+              int samples,
+              bool zoom)
 {
-    const double n = std::ceil(length * samples);
+    const double n = zoom ? std::floor( length / (double)(1.f / samples) ) : std::ceil(length * samples);
 
     return (int)(std::max)( 1., (std::min)(n, (double)kMaxSamples) );
 }
@@ -176,11 +179,12 @@ struct SmearSettings
     float dx, dy; // Linear: the direction (y up)
     double theta; // Radial: the length, in degrees
     int nLinear; // Linear, Zoom: the number of samples
+    float length; // Zoom: the length, in pixels of the image being rendered
     int samples; // per pixel, or per degree
     bool blackOutside;
 
     SmearSettings()
-        : type(eTypeZoom), cx(0.f), cy(0.f), dx(0.f), dy(1.f), theta(0.), nLinear(1), samples(1), blackOutside(false)
+        : type(eTypeZoom), cx(0.f), cy(0.f), dx(0.f), dy(1.f), theta(0.), nLinear(1), length(0.f), samples(1), blackOutside(false)
     {
     }
 };
@@ -309,8 +313,11 @@ private:
             if (len >= 1.f) {
                 dx = vx / len;
                 dy = vy / len;
-                // closer to the centre than the length, the samples stop before the centre
-                n = (std::min)( n, (int)std::floor(len * _s.samples) );
+                // not farther from the centre than the length, the samples stop before the centre (at the
+                // length exactly, that is length * samples of them, even where nLinear is one less)
+                if (len <= _s.length) {
+                    n = (std::max)( 1, (std::min)( (int)std::floor(len * _s.samples), kMaxSamples ) );
+                }
             } else {
                 dx = dy = 0.f;
                 n = 1;
@@ -511,19 +518,23 @@ SmearPlugin::setupAndProcess(SmearProcessorBase &processor,
         processor.setMaskImg( mask.get(), _maskInvert->getValueAtTime(time) );
     }
 
-    // lengths are in pixels of the full image: the horizontal render scale is used, the pixel aspect ratio is ignored
+    // lengths are in pixels of the full image: the horizontal render scale is used, and the pixel aspect ratio
+    // only places the centre (the smear is done on the pixels, as if they were square)
+    const double srcPar = ( _srcClip && _srcClip->isConnected() ) ? _srcClip->getPixelAspectRatio() : 1.;
+    const double pixelAspect = (srcPar > 0.) ? srcPar : 1.;
     SmearSettings s;
     const double length = (std::max)( 0., _length->getValueAtTime(time) );
     const double angle = _angle->getValueAtTime(time) * kDegToRad;
     const OfxPointD center = _center->getValueAtTime(time);
     s.type = (TypeEnum)_type->getValueAtTime(time);
     s.samples = (std::max)( 1, _samples->getValueAtTime(time) );
-    s.cx = (float)(center.x * args.renderScale.x) - kCenterPixelOffset;
+    s.cx = (float)(center.x * args.renderScale.x / pixelAspect) - kCenterPixelOffset;
     s.cy = (float)(center.y * args.renderScale.y) - kCenterPixelOffset;
     s.dx = (float)std::sin(angle); // 0: up, 90: right
     s.dy = (float)std::cos(angle);
     s.theta = length; // an angle does not depend on the render scale
-    s.nLinear = linearSamples(length * args.renderScale.x, s.samples);
+    s.nLinear = linearSamples(length * args.renderScale.x, s.samples, s.type == eTypeZoom);
+    s.length = (float)(length * args.renderScale.x);
     s.blackOutside = _blackOutside->getValueAtTime(time);
     OfxRectI srcRodPixel = {0, 0, 0, 0};
     if ( src.get() ) {
@@ -604,8 +615,9 @@ SmearPlugin::isIdentity(const IsIdentityArguments &args,
     const bool processed = _processR->getValueAtTime(time) || _processG->getValueAtTime(time) ||
                            _processB->getValueAtTime(time) || _processA->getValueAtTime(time);
     // Linear, Zoom: a single sample is the pixel itself
-    const bool single = ( (TypeEnum)_type->getValueAtTime(time) != eTypeRadial ) &&
-                        (linearSamples( length * args.renderScale.x, (std::max)( 1, _samples->getValueAtTime(time) ) ) <= 1);
+    const TypeEnum type = (TypeEnum)_type->getValueAtTime(time);
+    const bool single = (type != eTypeRadial) &&
+                        (linearSamples(length * args.renderScale.x, (std::max)( 1, _samples->getValueAtTime(time) ), type == eTypeZoom) <= 1);
 
     if ( !processed || (length <= 0.) || single || (_mix->getValueAtTime(time) == 0.) ) {
         identityClip = _srcClip;
@@ -638,7 +650,8 @@ SmearPlugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     OfxRectD roi = srcRod;
     if ( (TypeEnum)_type->getValueAtTime(time) != eTypeRadial ) {
         const double length = (std::max)( 0., _length->getValueAtTime(time) );
-        const double padX = reach(length, args.renderScale) / args.renderScale.x;
+        const double par = _srcClip->getPixelAspectRatio();
+        const double padX = reach(length, args.renderScale) / args.renderScale.x * ( (par > 0.) ? par : 1. );
         const double padY = reach(length, args.renderScale) / args.renderScale.y;
         roi = args.regionOfInterest;
         roi.x1 -= padX;
@@ -668,16 +681,19 @@ SmearPlugin::getRegionOfDefinition(const RegionOfDefinitionArguments &args,
     if ( Coords::rectIsEmpty(srcRod) || Coords::rectIsInfinite(srcRod) || (length <= 0.) ) {
         return false; // the region of the Source
     }
-    double padX = reach(length, args.renderScale) / args.renderScale.x;
+    const double srcPar = _srcClip->getPixelAspectRatio();
+    const double par = (srcPar > 0.) ? srcPar : 1.;
+    double padX = reach(length, args.renderScale) / args.renderScale.x * par;
     double padY = reach(length, args.renderScale) / args.renderScale.y;
     rod = srcRod;
     if ( (TypeEnum)_type->getValueAtTime(time) == eTypeRadial ) {
         // the bounding box of the corners of the Source, turned by 0 to -Length degrees (in steps of 5 degrees
-        // at most: the box of a turning corner bulges a little between two steps, hence the pixel around it)
+        // at most: the box of a turning corner bulges a little between two steps, hence the pixel around it).
+        // The picture turns on its pixels: x is divided by the pixel aspect ratio for the rotation.
         const OfxPointD c = _center->getValueAtTime(time);
         const double theta = (std::min)(length, 360.);
         const int steps = (int)std::ceil(theta / 5.);
-        const double xs[2] = {srcRod.x1 - c.x, srcRod.x2 - c.x};
+        const double xs[2] = {(srcRod.x1 - c.x) / par, (srcRod.x2 - c.x) / par};
         const double ys[2] = {srcRod.y1 - c.y, srcRod.y2 - c.y};
         double radius = 0.;
         for (int i = 1; i <= steps; ++i) {
@@ -685,7 +701,7 @@ SmearPlugin::getRegionOfDefinition(const RegionOfDefinitionArguments &args,
             for (int j = 0; j < 4; ++j) {
                 const double vx = xs[j & 1];
                 const double vy = ys[j >> 1];
-                const double x = c.x + std::cos(a) * vx - std::sin(a) * vy;
+                const double x = c.x + par * (std::cos(a) * vx - std::sin(a) * vy);
                 const double y = c.y + std::sin(a) * vx + std::cos(a) * vy;
                 rod.x1 = (std::min)(rod.x1, x);
                 rod.x2 = (std::max)(rod.x2, x);
@@ -696,7 +712,7 @@ SmearPlugin::getRegionOfDefinition(const RegionOfDefinitionArguments &args,
         }
         // the bulge of an arc of 5 degrees, plus one pixel
         const double bulge = radius * ( 1. - std::cos(2.5 * kDegToRad) );
-        padX = bulge + 1. / args.renderScale.x;
+        padX = (bulge + 1. / args.renderScale.x) * par;
         padY = bulge + 1. / args.renderScale.y;
     }
     rod.x1 -= padX;

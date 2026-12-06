@@ -1624,7 +1624,8 @@ erodeBlurAxis(cimg_library::CImg<cimgpix_t>& img,
               int rod1,
               ReducedBoundaryEnum boundary,
               Aborted aborted,
-              FilterEnum filter = eFilterGaussianFIR)
+              FilterEnum filter = eFilterGaussianFIR,
+              int outEnd = INT_MIN)
 {
     const bool neumann = (boundary != eReducedBoundaryBlack);
     const bool fir = (filter == eFilterGaussianFIR);
@@ -1660,12 +1661,14 @@ erodeBlurAxis(cimg_library::CImg<cimgpix_t>& img,
     const long lowMin = floorDiv(origin + iMin, f);
     const long lowMax = floorDiv(origin + iMax, f);
     // the position, in reduced pixels, of the sample i
-    // With an even factor, the end of the line is enlarged otherwise: from the centre of the last reduced
-    // pixel that has one in the source region (pixel kTail f + f/2), the positions are those of the block
-    // centres along both axes, (X + 0.5)/f - 0.5; if only the last pixel is there, it takes that reduced pixel.
-    const long lastPixel = origin + iMax;
-    const long kTail = floorDiv(lastPixel - f / 2, f);
-    const long tailStart = (f % 2 == 0) ? kTail * f + f / 2 : LONG_MAX;
+    // Blur version 5.1, with an even factor: the end of the output lines (outEnd is one past their last pixel,
+    // INT_MIN if it is not known) is enlarged otherwise. From the centre of the last reduced pixel that has one
+    // in the output (pixel kTail f + f/2), the positions are those of the block centres along both axes,
+    // (X + 0.5)/f - 0.5; if only the last pixel is there, it takes that reduced pixel.
+    const bool hasTail = (f % 2 == 0) && (outEnd != INT_MIN);
+    const long lastPixel = hasTail ? static_cast<long>(outEnd) - 1 : LONG_MIN;
+    const long kTail = hasTail ? floorDiv(lastPixel - f / 2, f) : 0;
+    const long tailStart = hasTail ? kTail * f + f / 2 : LONG_MAX;
     auto position = [&](long i) -> double {
         const long Xi = origin + i;
         const double X = static_cast<double>(Xi);
@@ -3143,8 +3146,17 @@ public:
             Coords::toPixelEnclosing(_srcClip->getRegionOfDefinition(args.time), args.renderScale, _srcClip->getPixelAspectRatio(), &rod);
         }
         auto aborted = [this]() { return abort(); };
-        const bool done = erodeBlurAxis(img, sx, quality, Axis::eX, x1, rod.x1, rod.x2, boundary, aborted, filter) &&
-                          erodeBlurAxis(img, sy, quality, Axis::eY, y1, rod.y1, rod.y2, boundary, aborted, filter);
+        // the last pixels of the output lines (Blur only: ErodeBlur version 5 is unchanged)
+        OfxRectI out = {0, 0, INT_MIN, INT_MIN};
+        if ( (boundary != eReducedBoundaryNearestBlock) && _dstClip ) {
+            OfxRectI dstRod = {0, 0, 0, 0};
+            Coords::toPixelEnclosing(_dstClip->getRegionOfDefinition(args.time), args.renderScale, _dstClip->getPixelAspectRatio(), &dstRod);
+            if (dstRod.x2 > dstRod.x1 && dstRod.y2 > dstRod.y1) {
+                out = dstRod;
+            }
+        }
+        const bool done = erodeBlurAxis(img, sx, quality, Axis::eX, x1, rod.x1, rod.x2, boundary, aborted, filter, out.x2) &&
+                          erodeBlurAxis(img, sy, quality, Axis::eY, y1, rod.y1, rod.y2, boundary, aborted, filter, out.y2);
 
         return done ? BlurResult::eBlurred : BlurResult::eAborted;
     }
