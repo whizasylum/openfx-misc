@@ -35,6 +35,7 @@
 #include "ofxsMacros.h"
 #include "ofxsCoords.h"
 #include "ofxsCopier.h"
+#include "ofxsChoiceToEnum.h"
 
 #include "CImgFilter.h"
 
@@ -66,6 +67,10 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 // version 2.1: NaN/inf-safe premultiply (SupportExt #73, #79); obsolete (hidden from the menus, still loaded by
 //              existing projects); see FilterErodeCImg; a Filter value that is not an option (a corrupt project)
 //              fails the render with an error (#499)
+// #271, in the current minor versions: a Fringe checkbox on the mask of the plug-ins with a Mask input
+//      (off by default) applies the effect only at the edge of the mask
+// #271, in the current minor versions: an Invert checkbox next to (Un)premult, where there is one
+//      (off by default), divides and re-multiplies by 1 - alpha
 #define kPluginVersionMajor 2 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
 #define kPluginVersionMinor 1 // Increment this when you have fixed a bug or made it faster.
 
@@ -143,25 +148,6 @@ enum FilterEnum
     eFilterTriangle,
     eFilterQuadratic,
 };
-
-// The Choice value v as the enum E, whose options are 0 to last, or fallback if v is not one of them (a
-// corrupt project, a buggy host): casting an int outside an enum's range is undefined (#499). If v is not an
-// option, *error is set to message (the render then fails with it); the other actions use fallback.
-template<typename E>
-E
-choiceToEnum(int v,
-             E last,
-             E fallback,
-             const char *message,
-             const char **error)
-{
-    if ( (0 <= v) && ( v <= static_cast<int>(last) ) ) {
-        return static_cast<E>(v);
-    }
-    *error = message;
-
-    return fallback;
-}
 
 #define kParamExpandRoD "expandRoD"
 #define kParamExpandRoDLabel "Expand RoD"
@@ -407,14 +393,16 @@ public:
             // both sizes should have the same sign
             params.sizey = 0.;
         }
-        double par = (_srcClip && _srcClip->isConnected()) ? _srcClip->getPixelAspectRatio() : 0.;
-        if (par != 0.) {
-            params.sizex /= par;
-        }
+        // a PAR that is not > 0 (or a disconnected Source) is 1
+        params.sizex /= Coords::parOrOne( (_srcClip && _srcClip->isConnected()) ? _srcClip->getPixelAspectRatio() : 0. );
         _exponent->getValueAtTime(time, params.exponent);
         _boundary->getValueAtTime(time, params.boundary_i);
-        params.filter = choiceToEnum(_filter->getValueAtTime(time), eFilterQuadratic, kParamFilterDefault,
-                                     "Unknown filter", &params.unknownChoice);
+        // a value that is not an option (a corrupt project, a buggy host) is the default, and fails the render (#499)
+        const std::optional<FilterEnum> filter = ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterQuadratic);
+        params.filter = filter.value_or(kParamFilterDefault);
+        if (!filter) {
+            params.unknownChoice = "Unknown filter";
+        }
         _expandRoD->getValueAtTime(time, params.expandRoD);
     }
 

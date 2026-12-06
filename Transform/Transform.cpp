@@ -25,6 +25,7 @@
 #include <iostream>
 
 #include "ofxsTransform3x3.h"
+#include "ofxsRGBAProcessing.h"
 #include "ofxsTransformInteract.h"
 #include "ofxsCoords.h"
 #include "ofxsThreadSuite.h"
@@ -37,11 +38,11 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 #define kPluginMaskedName "TransformMaskedOFX"
 #define kPluginGrouping "Transform"
 #define kPluginDescription "Translate / Rotate / Scale a 2D image.\n" \
-    "Outside its region of definition, the input is black and transparent: with Black outside checked (the default), the filter blends the edge of the image with black; uncheck it to repeat the edge pixels.\n" \
-    "This plugin concatenates transforms.\n" \
-    "See also https://web.archive.org/web/20220627030948/http://www.opticalenquiry.com/nuke/index.php?title=Transform"
+    "Outside its region of definition, the input is black and transparent: with Black outside checked (the default), the filter blends the edge of the image with black; uncheck it to repeat the edge pixels, and check Extend Edges to also fill the source's area with them.\n" \
+    "This plugin concatenates transforms, except with Extend Edges checked."
 
 #define kPluginMaskedDescription "Translate / Rotate / Scale a 2D image, with optional masking.\n" \
+    "With Black outside unchecked, the edge pixels are repeated, and Extend Edges also fills the source's area with them.\n" \
     "This plugin concatenates transforms upstream."
 #define kPluginIdentifier "net.sf.openfx.TransformPlugin"
 #define kPluginMaskedIdentifier "net.sf.openfx.TransformMaskedPlugin"
@@ -92,6 +93,10 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              such as VEGAS, and DaVinci Resolve), the default center is the project centre, not the
 //              bottom left corner. In existing projects on those hosts, an untouched center moves to
 //              the image centre, which changes the output.
+// #271, in the current minor versions: a Fringe checkbox on the mask of TransformMasked and DirBlur (off by default) applies the
+//      effect only at the edge of the mask
+// #271, in the current minor versions: R, G, B and A checkboxes on TransformMasked (all checked by
+//      default) choose the channels to transform; the others are the source's, untransformed
 #define kPluginVersionMajor 1 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
 #define kPluginVersionMinor 1 // Increment this when you have fixed a bug or made it faster.
 // 1.1 (Transform, TransformMasked, DirBlur): the Lanczos4, Lanczos6 and Sinc4 filters (appended options) and the
@@ -102,6 +107,9 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //      for anisotropic scales after a rotation, which Feline filters along the directions they stretch and
 //      shrink the image, SupportExt#292), so their output changes where they scale down.
 //      It is Off by default in DirBlur, whose output is unchanged.
+// 1.1 (Transform, TransformMasked): the Extend Edges checkbox (after Downscale Filtering, off by default, so projects
+//      render as before): with Black Outside off, the region of definition also covers the source's, filled by
+//      repeating the edge pixels, and the transform is then not concatenated (issue #534, SupportExt#346).
 
 #define kParamSrcClipChanged "srcClipChanged"
 
@@ -498,7 +506,7 @@ TransformPluginFactory::describeInContext(ImageEffectDescriptor &desc,
 
     TransformPluginDescribeInContext(desc, context, page);
 
-    Transform3x3DescribeInContextEnd(desc, context, page, false, Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur, eTransform3x3FilteringSincPrefilter, eFilterDownscaleExact); // Exact by default (issue #270)
+    Transform3x3DescribeInContextEnd(desc, context, page, false, Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur, eTransform3x3FilteringSincPrefilter, eFilterDownscaleExact, /*maskFringe=*/ false, /*extendEdges=*/ true); // Exact by default (issue #270), Extend Edges (issue #534)
 
     {
         BooleanParamDescriptor* param = desc.defineBooleanParam(kParamSrcClipChanged);
@@ -540,9 +548,12 @@ TransformMaskedPluginFactory::describeInContext(ImageEffectDescriptor &desc,
     // make some pages and to things in
     PageParamDescriptor *page = Transform3x3DescribeInContextBegin(desc, context, true);
 
+    // the channels to transform (the others are the source's)
+    ofxsProcessDescribeParams(desc, page);
+
     TransformPluginDescribeInContext(desc, context, page);
 
-    Transform3x3DescribeInContextEnd(desc, context, page, true, Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur, eTransform3x3FilteringSincPrefilter, eFilterDownscaleExact); // Exact by default (issue #270)
+    Transform3x3DescribeInContextEnd(desc, context, page, true, Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur, eTransform3x3FilteringSincPrefilter, eFilterDownscaleExact, /*maskFringe=*/ true, /*extendEdges=*/ true); // Exact by default (issue #270), Extend Edges (issue #534)
 
     {
         BooleanParamDescriptor* param = desc.defineBooleanParam(kParamSrcClipChanged);
@@ -586,7 +597,7 @@ DirBlurPluginFactory::describeInContext(ImageEffectDescriptor &desc,
 
     TransformPluginDescribeInContext(desc, context, page);
 
-    Transform3x3DescribeInContextEnd(desc, context, page, true, Transform3x3Plugin::eTransform3x3ParamsTypeDirBlur, eTransform3x3FilteringSincPrefilter, eFilterDownscaleOff); // Off by default: DirBlur 1.0 is released (issue #270)
+    Transform3x3DescribeInContextEnd(desc, context, page, true, Transform3x3Plugin::eTransform3x3ParamsTypeDirBlur, eTransform3x3FilteringSincPrefilter, eFilterDownscaleOff, /*maskFringe=*/ true); // Off by default: DirBlur 1.0 is released (issue #270)
 
     {
         BooleanParamDescriptor* param = desc.defineBooleanParam(kParamSrcClipChanged);

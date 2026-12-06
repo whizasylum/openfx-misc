@@ -11,6 +11,9 @@ Images: IMAGES maps a name to a dict with
   images that change with the frame or the view);
 - "views": (left "color", right "color") instead of "nuke", for images
   that differ per view (two Constants and a JoinViews in Nuke);
+- "view_pattern": hostDemo's default pattern with --views, instead of
+  "nuke": the frame times the colour of each view (VIEW_COLOURS; one
+  Constant per view and a JoinViews in Nuke);
 - "rgb": the image has no alpha (hostDemo #rgb, a Remove of alpha in Nuke);
 - "premult": the OFX clip is premultiplied (#premult); "box": (x1, y1, x2,
   y2), the image is only defined there (a smaller PFM file at x1, y1 in
@@ -31,7 +34,16 @@ Cases: CASES is a list of dicts with
   "clips" (OFX clip name to image; the optional clips not listed are
   disconnected); no input for a generator;
 - "context": the OFX context (default: filter, else general);
-- "frames" (default [0]; whole frames only), "views" (default ["left"]);
+- "frames" (default [0]; whole frames only), "views" (default ["left"]):
+  the compared views, among "project_views" (default ["left", "right"];
+  hostDemo --views when given) and "view_sizes" (view name to the (width,
+  height) in pixels of its inputs: per-view formats in Nuke, hostDemo
+  --views=name:WxH, whose width is canonical: width times PAR must be a
+  whole number);
+- "compare": "rod" compares the regions of definition (Nuke's bounding
+  boxes, in pixels; channels "rgba" are x1, y1, x2, y2) instead of pixels:
+  for views of different sizes, where the pixels differ outside an input's
+  box (Nuke repeats its edges, OFX inputs are black there);
 - "ofx_times": the times hostDemo renders, one per frame, for a case whose
   "nuke_post" adds a time node (e.g. a Retime) that samples the node at
   those, maybe fractional, times (Nuke's sample() only takes whole frames);
@@ -64,6 +76,10 @@ WIDTH = 32
 HEIGHT = 32
 PROJECT = (720, 576)  # hostDemo's PAL SD project, in pixels
 PAR = 768. / 720.  # its pixel aspect ratio
+# The colours of hostDemo's default pattern in each view with --views (red,
+# cyan, green, magenta, blue, yellow, white), times the frame.
+VIEW_COLOURS = [(1, 0, 0), (0, 1, 1), (0, 1, 0), (1, 0, 1), (0, 0, 1),
+                (1, 1, 0), (1, 1, 1)]
 
 
 class Script(str):
@@ -151,6 +167,16 @@ def _hues(x, y):
 
 def _hues01(x, y):
     return _hue_wheel(x, y, 48.)
+
+
+def _hsv_matte(x, y):
+    return -.5 + 1.5 * _u(x), -.5 + 1.5 * _v(y), 1. - 1.5 * _u(x), 1.
+
+
+def _premult_alpha_matte(x, y):
+    del x  # the same in each column
+    a = y / (HEIGHT - 1.)  # the alpha of _premult
+    return a, a, a, 1.
 
 
 def _negative(x, y):
@@ -245,6 +271,31 @@ def _stmap_a0(x, y):
     if x < 8:
         return 0., 0., 0., 0.
     return _stmap(x, y)
+
+
+# A premultiplied UV pass: alpha 0 on the 8 left columns, then from 1/7 to
+# 27/28 (left to right)
+def _alpha_ramp0(x):
+    return 0. if x < 8 else (x - 4.) / 28.
+
+
+_ALPHA_RAMP0 = "(x < 8 ? 0 : (x - 4) / 28)"
+
+
+def _premultiplied(f, alpha=lambda x, y: _alpha_ramp0(x)):
+    def g(x, y):
+        a = alpha(x, y)
+        return tuple(c * a for c in f(x, y)[:3]) + (a,)
+    return g
+
+
+# Another premultiplied UV pass: alpha 0 on the right and top (x or y >= 24,
+# a transparent background), from 0.5 to 1 elsewhere
+def _alpha_rt0(x, y):
+    return 0. if (x >= 24 or y >= 24) else .5 + (x + y) / 92.
+
+
+_ALPHA_RT0 = "(x >= 24 || y >= 24 ? 0 : 0.5 + (x + y) / 92)"
 
 
 def _stmap_subpixel(x, y):
@@ -391,6 +442,12 @@ IMAGES = {
         "views": (("frame", "0", "0", "1"), ("0", "frame", "frame", "1")),
         "ofx": "default",
     },
+    # Any number of views (the case's "project_views"): hostDemo's default
+    # pattern with --views, the frame times the colour of the view.
+    "views_n": {
+        "view_pattern": True,
+        "ofx": "default",
+    },
     # Greys from -0.5 (bottom left) to 1.5 (top right), row by row; opaque.
     "grey_ramp": {
         "nuke": ("-0.5 + 2 * (x + %d * y) / %d" % (WIDTH, WIDTH * HEIGHT - 1),)
@@ -446,6 +503,39 @@ IMAGES = {
                  "x < 8 ? 0 : 0.2 + 0.6 * %s" % V, "x < 8 ? 0 : 1",
                  "x < 8 ? 0 : 1"),
         "py": _stmap_a0,
+    },
+    # uvwarp and stmap (whose B, 1, is a blur), premultiplied by an alpha
+    # that is 0 on the 8 left columns, then from 1/7 to 27/28
+    "uvwarp_pa": {
+        "nuke": tuple("(%s) * %s" % (c, _ALPHA_RAMP0)
+                      for c in ("(y - 16) / 8", "(x - 16) / 16",
+                                "1.5 - 2 * " + U)) + (_ALPHA_RAMP0,),
+        "py": _premultiplied(_uvwarp),
+    },
+    # STMap: positions from 8 pixels before the source to 8 pixels after it
+    "stmap_wide": {
+        "nuke": ("-0.25 + 1.5 * " + U, "-0.25 + 1.5 * " + V, "0", "1"),
+        "py": lambda x, y: (-.25 + 1.5 * _u(x), -.25 + 1.5 * _v(y), 0., 1.),
+    },
+    "stmap_pa": {
+        "nuke": tuple("(%s) * %s" % (c, _ALPHA_RAMP0)
+                      for c in ("0.25 + 0.5 * %s + 0.1 * %s" % (U, V),
+                                "0.2 + 0.6 * " + V, "1")) + (_ALPHA_RAMP0,),
+        "py": _premultiplied(_stmap),
+    },
+    # uvwarp and stmap premultiplied by the alpha that is 0 on the right and
+    # top
+    "uvwarp_prt": {
+        "nuke": tuple("(%s) * %s" % (c, _ALPHA_RT0)
+                      for c in ("(y - 16) / 8", "(x - 16) / 16",
+                                "1.5 - 2 * " + U)) + (_ALPHA_RT0,),
+        "py": _premultiplied(_uvwarp, _alpha_rt0),
+    },
+    "stmap_prt": {
+        "nuke": tuple("(%s) * %s" % (c, _ALPHA_RT0)
+                      for c in ("0.25 + 0.5 * %s + 0.1 * %s" % (U, V),
+                                "0.2 + 0.6 * " + V, "1")) + (_ALPHA_RT0,),
+        "py": _premultiplied(_stmap, _alpha_rt0),
     },
     # STMap: an identity map shifted by a fraction of a pixel (0.3, 0.7),
     # not a multiple of 1/64 pixel
@@ -528,6 +618,19 @@ IMAGES = {
         "py": _rect,
     },
 }
+# HSVTool's HMask, SMask and BMask inputs: a matte whose R, G and B go from
+# -0.5 to 1 (not clamped): R left to right, G bottom to top, B right to
+# left; each channel is the alpha of one input (hsv_matte).
+IMAGES["hsv_matte"] = {
+    "nuke": ("-0.5 + 1.5 * " + U, "-0.5 + 1.5 * " + V, "1 - 1.5 * " + U,
+             "1"),
+    "py": _hsv_matte,
+}
+# The alpha of the premult image in R, G and B; opaque.
+IMAGES["premult_alpha_matte"] = {
+    "nuke": ("y / %d" % (HEIGHT - 1),) * 3 + ("1",),
+    "py": _premult_alpha_matte,
+}
 # The shape of _roto_shape(40, 40), beyond the 32x32 format (Roto Clip To).
 IMAGES["rect_beyond"] = {
     "nuke": ("x >= 8 && x < 40 && y >= 8 && y < 40 ? 1 : 0",) * 4,
@@ -543,6 +646,29 @@ IMAGES["Aa01_box"] = dict(IMAGES["Aa01"], box=(0, 0, 16, 16))
 IMAGES["element"] = dict(IMAGES["ramp"], box=(2, 4, 12, 20))
 # The ramp without alpha (an RGB Source, general context in OFX).
 IMAGES["ramp_rgb"] = dict(IMAGES["ramp"], rgb=True)
+
+
+def _alpha_beyond(x, y):
+    del y  # alpha varies along x
+    return .3, .6, .2, -.25 + 1.5 * x / (WIDTH - 1.)
+
+
+def _mask_beyond(x, y):
+    del y  # along x
+    return (-.5 + 2. * x / (WIDTH - 1.),) * 4
+
+
+# A constant colour whose alpha goes from -0.25 (x = 0) to 1.25 (the last
+# column): (un)premult with alpha outside [0, 1].
+IMAGES["alpha_beyond"] = {
+    "nuke": ("0.3", "0.6", "0.2", "-0.25 + 1.5 * x / %d" % (WIDTH - 1)),
+    "py": _alpha_beyond,
+}
+# A mask from -0.5 (x = 0) to 1.5 (the last column), RGB the same.
+IMAGES["mask_beyond"] = {
+    "nuke": ("-0.5 + 2 * x / %d" % (WIDTH - 1),) * 4,
+    "py": _mask_beyond,
+}
 
 
 # The inverse of the reference's sRGB and rec709 curves (Colorspace input
@@ -655,6 +781,73 @@ def lens_map(layer):
             "n = copy" % (layer, layer))
 
 
+_RGB = ("red", "green", "blue")
+
+
+def _channel_as_alpha(image, channel):
+    """The IMAGES name of an image whose four channels are one of image's.
+
+    It is added to IMAGES the first time.
+
+    Args:
+        image: an IMAGES name.
+        channel: "red", "green" or "blue".
+
+    Returns:
+        The name, e.g. "hues.red".
+    """
+    name = "%s.%s" % (image, channel)
+    if name not in IMAGES:
+        index = _RGB.index(channel)
+        source = IMAGES[image]
+
+        def pixel(x, y):
+            return (source["py"](x, y)[index],) * 4
+
+        IMAGES[name] = {"nuke": (source["nuke"][index],) * 4, "py": pixel}
+    return name
+
+
+def hsv_matte(source, image, **knobs):
+    """The kwargs of an HSVTool case whose masks read a matte image.
+
+    Ours gets each channel of the matte as the alpha of a mask input
+    (HMask, SMask, BMask). The reference node reads its masks from a layer
+    of its input: the nuke_post copies the matte's R, G and B to the layer
+    hsvmask of the input, then sets knobs (e.g. HMask="hsvmask.red"), which
+    need the layer to exist.
+
+    Args:
+        source: the IMAGES name of the input (the reference's input, our
+            Source).
+        image: the IMAGES name of the matte.
+        **knobs: the reference's mask channel knobs (HMask, SMask, BMask),
+            which are also the names of our inputs: HMask="hsvmask.red"
+            gives our HMask input the red of the matte as its alpha.
+
+    Returns:
+        The nuke_inputs, clips and nuke_post of the case.
+    """
+    lines = [
+        "nuke.Layer('hsvmask', ['hsvmask.red', 'hsvmask.green', "
+        "'hsvmask.blue'])",
+        "matte = nuke.nodes.Expression(inputs=[c], expr0=%r, expr1=%r, "
+        "expr2=%r, expr3=%r)" % IMAGES[image]["nuke"],
+        "copy = nuke.nodes.Copy(inputs=[n.input(0), matte])",
+    ]
+    for i, channel in enumerate(_RGB):
+        lines += ["copy['from%d'].setValue('rgba.%s')" % (i, channel),
+                  "copy['to%d'].setValue('hsvmask.%s')" % (i, channel)]
+    lines.append("n.setInput(0, copy)")
+    lines += ["n[%r].setValue(%r)" % item for item in sorted(knobs.items())]
+    clips = {"Source": source}
+    for knob, layer_channel in knobs.items():
+        clips[knob] = _channel_as_alpha(
+            image, layer_channel.split(".")[1])
+    return {"nuke_inputs": [source], "clips": clips,
+            "nuke_post": "\n".join(lines)}
+
+
 # HSVTool: a saturation range with rolloff and Set Saturation 0.9.
 HSV_SAT_ROLLOFF = {"satsrcs": [.2, .4], "satrolloffrange": .2,
                    "setsaturation": True, "saturation": .9}
@@ -713,7 +906,7 @@ CASES += [
          (ofx_id("AddPlugin"), {"value": rgba(.5)}), input="ramp"),
     case("Add 0.1, alpha (all channels)", ("Add", {"value": .1}),
          (ofx_id("AddPlugin"), {"value": rgba(.1)}), input="Aa",
-         channels="a", known=271),
+         channels="a"),
     case("Add 0.1 alpha processed", ("Add", {"value": .1}),
          (ofx_id("AddPlugin"), {"value": rgba(.1),
                                 "NatronOfxParamProcessA": 1}),
@@ -738,7 +931,7 @@ CASES += [
     case("Multiply 2, alpha (all channels)",
          ("Multiply", {"value": 2}),
          (ofx_id("MultiplyPlugin"), {"value": rgba(2)}), input="Aa",
-         channels="a", known=271),
+         channels="a"),
     case("Gamma defaults", ("Gamma", {}), (ofx_id("GammaPlugin"), {}),
          input="ramp", channels="rgba"),
     case("Gamma 0.7", ("Gamma", {"value": 0.7}),
@@ -750,8 +943,7 @@ CASES += [
     case("Gamma 0.5, alpha (all channels)",
          ("Gamma", {"value": .5}),
          (ofx_id("GammaPlugin"), {"value": rgba(.5)}), input="Aa",
-         channels="a", tolerance=1e-4,
-         known=271),
+         channels="a", tolerance=1e-4),
     case("Clamp defaults", ("Clamp", {}), (ofx_id("Clamp"), {}),
          input="Aa", channels="rgba"),
     case("Clamp -0.5..2 with clamp to 0.1..0.9",
@@ -790,12 +982,31 @@ CASES += [
          input="ramp", tolerance=1e-4),
     case("Grade white clamp", ("Grade", {"white_clamp": True}),
          (ofx_id("GradePlugin"), {"clampWhite": 1}), input="ramp"),
+    # Fringe: the effect only at the edge of the mask, 4 m (1 - m); with
+    # Invert Mask, 1 - 4 m (1 - m) where m < 1, none where m >= 1 (#271)
     case("Grade fringe on a mask", ("Grade", dict(MASKED, multiply=2.,
                                                   fringe=True)),
-         (ofx_id("GradePlugin"), {"multiply": rgba(2.)}),
+         (ofx_id("GradePlugin"), {"multiply": rgba(2.), "maskFringe": 1}),
          nuke_inputs=["ramp", "mask"], clips={"Source": "ramp",
-                                              "Mask": "mask"},
-         known=271),
+                                              "Mask": "mask"}),
+    case("Grade fringe on an inverted mask",
+         ("Grade", dict(MASKED, multiply=2., fringe=True, invert_mask=True)),
+         (ofx_id("GradePlugin"), {"multiply": rgba(2.), "maskFringe": 1,
+                                  "maskInvert": 1}),
+         nuke_inputs=["ramp", "mask"], clips={"Source": "ramp",
+                                              "Mask": "mask"}),
+    case("Grade fringe, mix 0.5, mask -0.5 to 1.5",
+         ("Grade", dict(MASKED, multiply=2., fringe=True, mix=.5)),
+         (ofx_id("GradePlugin"), {"multiply": rgba(2.), "maskFringe": 1,
+                                  "mix": .5}),
+         nuke_inputs=["ramp", "mask_beyond"],
+         clips={"Source": "ramp", "Mask": "mask_beyond"}),
+    case("Grade fringe on an inverted mask -0.5 to 1.5",
+         ("Grade", dict(MASKED, multiply=2., fringe=True, invert_mask=True)),
+         (ofx_id("GradePlugin"), {"multiply": rgba(2.), "maskFringe": 1,
+                                  "maskInvert": 1}),
+         nuke_inputs=["ramp", "mask_beyond"],
+         clips={"Source": "ramp", "Mask": "mask_beyond"}),
     case("Grade multiply 2 on a mask", ("Grade", dict(MASKED, multiply=2.)),
          (ofx_id("GradePlugin"), {"multiply": rgba(2.)}),
          nuke_inputs=["ramp", "mask"], clips={"Source": "ramp",
@@ -803,9 +1014,17 @@ CASES += [
     case("Grade invert (un)premult (1 - alpha)",
          ("Grade", {"multiply": 2., "unpremult": "rgba.alpha",
                     "invert_unpremult": True}),
-         (ofx_id("GradePlugin"), {"multiply": rgba(2.), "premult": 1}),
-         input="Aa", region=(0, 9, WIDTH, HEIGHT),
-         known=271),
+         (ofx_id("GradePlugin"), {"multiply": rgba(2.), "premult": 1,
+                                  "premultInvert": 1}),
+         input="Aa", region=(0, 9, WIDTH, HEIGHT)),
+    # Invert (un)premult with alpha outside [0, 1]: no division where
+    # 1 - alpha >= 1, and 0 where 1 - alpha <= 0 (#271)
+    case("Grade gamma 0.5 invert (un)premult, alpha -0.25 to 1.25",
+         ("Grade", {"gamma": .5, "black_clamp": False,
+                    "unpremult": "rgba.alpha", "invert_unpremult": True}),
+         (ofx_id("GradePlugin"), {"gamma": rgba(.5), "clampBlack": 0,
+                                  "premult": 1, "premultInvert": 1}),
+         input="alpha_beyond", channels="rgba", tolerance=1e-4),
     # Clamp Black is off by default (#272); the obsolete major versions
     # (ColorCorrect 2, ColorMatrix 2, Saturation 2, HSVTool 1) clamp by
     # default, and match with it off.
@@ -1057,86 +1276,94 @@ CASES += [
                                         saturationRange=[-1., 1.],
                                         hueRotation=30.)),
          input="negative", tolerance=1e-5),
-    # Hue, Saturation and Brightness Masks (#293): a channel of the input
-    # (here R, G or B of the hues image, from about -0.5 to 1.5, not
-    # clamped) multiplies the coefficient, for the weight of the adjustments
-    # and for the output alpha; the unmasked ranges still select the pixels.
+    # The HMask, SMask and BMask inputs (#293, #495): the alpha of each one
+    # (here a channel of the hsv_matte image, from -0.5 to 1, not clamped),
+    # and a channel of a layer of the reference's input, multiply the
+    # coefficient, for the weight of the adjustments and for the output
+    # alpha; the unmasked ranges still select the pixels.
     case("HSVTool hue rotation 90, hue mask red",
-         ("HSVTool", {"huerotation": 90., "HMask": "rgba.red"}),
-         (ofx_id("HSVToolPlugin"), {"hueRotation": 90., "hueMask": "R"}),
-         input="hues", channels="rgba", tolerance=1e-4),
+         ("HSVTool", {"huerotation": 90.}),
+         (ofx_id("HSVToolPlugin"), {"hueRotation": 90.}),
+         channels="rgba", tolerance=1e-4,
+         **hsv_matte("hues", "hsv_matte", HMask="hsvmask.red")),
+    # A matte above 1 (the R of hues, up to about 1.5) amplifies the
+    # rotation and the output alpha.
+    case("HSVTool hue rotation 90, hue mask red above 1",
+         ("HSVTool", {"huerotation": 90.}),
+         (ofx_id("HSVToolPlugin"), {"hueRotation": 90.}),
+         channels="rgba", tolerance=1e-4,
+         **hsv_matte("hues", "hues", HMask="hsvmask.red")),
     # The saturation coefficient does not weight the adjustments with Output
     # Alpha = Hue: a masked coefficient of 0 or less does not unselect the
     # pixel.
-    case("HSVTool hue rotation 90, saturation mask red",
-         ("HSVTool", {"huerotation": 90., "SMask": "rgba.red"}),
-         (ofx_id("HSVToolPlugin"), {"hueRotation": 90.,
-                                    "saturationMask": "R"}),
-         input="hues", channels="rgba", tolerance=1e-4),
+    case("HSVTool hue rotation 90, saturation mask green",
+         ("HSVTool", {"huerotation": 90.}),
+         (ofx_id("HSVToolPlugin"), {"hueRotation": 90.}),
+         channels="rgba", tolerance=1e-4,
+         **hsv_matte("hues", "hsv_matte", SMask="hsvmask.green")),
+    # Inverted, the matte goes up to 1.5.
     case("HSVTool saturation -0.3, saturation mask green inverted, output "
          "saturation",
-         ("HSVTool", {"saturation": -.3, "SMask": "rgba.green",
-                      "invert_sat_mask": True, "Conversion": "saturation"}),
-         (ofx_id("HSVToolPlugin"), {"saturationAdjustment": -.3,
-                                    "saturationMask": "G",
-                                    "saturationMaskInvert": 1,
-                                    "outputAlpha": 2}),
-         input="hues", channels="rgba", tolerance=1e-4),
-    case("HSVTool brightness 0.3, brightness mask blue, hue mask red "
-         "inverted, output min(all)",
-         ("HSVTool", {"brightness": .3, "BMask": "rgba.blue",
-                      "HMask": "rgba.red", "invert_hue_mask": True,
-                      "Conversion": "all"}),
-         (ofx_id("HSVToolPlugin"), {"brightnessAdjustment": .3,
-                                    "brightnessMask": "B",
-                                    "hueMask": "R", "hueMaskInvert": 1,
-                                    "outputAlpha": 7}),
-         input="hues", channels="rgba", tolerance=1e-4),
-    case("HSVTool hue range 40-80, rotation 60, force saturation and "
-         "brightness, all masks, output min(hue,saturation)",
-         ("HSVTool", dict(HSV_ALL_RANGES, Conversion="min(hue,sat)",
-                          HMask="rgba.green", SMask="rgba.blue",
-                          BMask="rgba.red")),
-         (ofx_id("HSVToolPlugin"), dict(OFX_HSV_ALL_RANGES, outputAlpha=4,
-                                        hueMask="G", saturationMask="B",
-                                        brightnessMask="R")),
-         input="hues", channels="rgba", tolerance=1e-4),
-    # An alpha mask on the premultiplied ramp (alpha from 0 to 1): the
-    # reference has no unpremultiply, so Premultiply is off here, and the
-    # mask is the alpha as it is. Output Alpha = Source keeps the alpha and
-    # still weights by the masked hue coefficient.
-    case("HSVTool premult input, hue rotation 90, hue mask alpha",
-         ("HSVTool", {"huerotation": 90., "HMask": "rgba.alpha"}),
-         (ofx_id("HSVToolPlugin"), {"hueRotation": 90., "hueMask": "A",
-                                    "premult": 0}),
-         input="premult", channels="rgba", tolerance=1e-4),
-    case("HSVTool premult input, hue rotation 90, hue mask alpha inverted, "
-         "output source",
-         ("HSVTool", {"huerotation": 90., "HMask": "rgba.alpha",
-                      "invert_hue_mask": True, "output": "none"}),
-         (ofx_id("HSVToolPlugin"), {"hueRotation": 90., "hueMask": "A",
-                                    "hueMaskInvert": 1, "outputAlpha": 0,
-                                    "premult": 0}),
-         input="premult", channels="rgba", tolerance=1e-4),
-    case("HSVTool premult input, saturation -0.3, saturation mask alpha, "
-         "output saturation",
-         ("HSVTool", {"saturation": -.3, "SMask": "rgba.alpha",
+         ("HSVTool", {"saturation": -.3, "invert_sat_mask": True,
                       "Conversion": "saturation"}),
          (ofx_id("HSVToolPlugin"), {"saturationAdjustment": -.3,
-                                    "saturationMask": "A", "outputAlpha": 2,
-                                    "premult": 0}),
-         input="premult", channels="rgba", tolerance=1e-4),
-    # A mask of 0 (the inverted opaque alpha) on a negative colour that the
+                                    "saturationMaskInvert": 1,
+                                    "outputAlpha": 2}),
+         channels="rgba", tolerance=1e-4,
+         **hsv_matte("hues", "hsv_matte", SMask="hsvmask.green")),
+    case("HSVTool brightness 0.3, brightness mask blue, hue mask red "
+         "inverted, output min(all)",
+         ("HSVTool", {"brightness": .3, "invert_hue_mask": True,
+                      "Conversion": "all"}),
+         (ofx_id("HSVToolPlugin"), {"brightnessAdjustment": .3,
+                                    "hueMaskInvert": 1, "outputAlpha": 7}),
+         channels="rgba", tolerance=1e-4,
+         **hsv_matte("hues", "hsv_matte", BMask="hsvmask.blue",
+                     HMask="hsvmask.red")),
+    case("HSVTool hue range 40-80, rotation 60, force saturation and "
+         "brightness, all masks, output min(hue,saturation)",
+         ("HSVTool", dict(HSV_ALL_RANGES, Conversion="min(hue,sat)")),
+         (ofx_id("HSVToolPlugin"), dict(OFX_HSV_ALL_RANGES, outputAlpha=4)),
+         channels="rgba", tolerance=1e-4,
+         **hsv_matte("hues", "hsv_matte", HMask="hsvmask.red",
+                     SMask="hsvmask.green", BMask="hsvmask.blue")),
+    # A matte equal to the alpha of the premultiplied ramp (from 0 to 1):
+    # the reference has no unpremultiply, so Premultiply is off here. Output
+    # Alpha = Source keeps the alpha and still weights by the masked hue
+    # coefficient.
+    case("HSVTool premult input, hue rotation 90, hue mask red",
+         ("HSVTool", {"huerotation": 90.}),
+         (ofx_id("HSVToolPlugin"), {"hueRotation": 90., "premult": 0}),
+         channels="rgba", tolerance=1e-4,
+         **hsv_matte("premult", "premult_alpha_matte",
+                     HMask="hsvmask.red")),
+    case("HSVTool premult input, hue rotation 90, hue mask red inverted, "
+         "output source",
+         ("HSVTool", {"huerotation": 90., "invert_hue_mask": True,
+                      "output": "none"}),
+         (ofx_id("HSVToolPlugin"), {"hueRotation": 90., "hueMaskInvert": 1,
+                                    "outputAlpha": 0, "premult": 0}),
+         channels="rgba", tolerance=1e-4,
+         **hsv_matte("premult", "premult_alpha_matte",
+                     HMask="hsvmask.red")),
+    case("HSVTool premult input, saturation -0.3, saturation mask green, "
+         "output saturation",
+         ("HSVTool", {"saturation": -.3, "Conversion": "saturation"}),
+         (ofx_id("HSVToolPlugin"), {"saturationAdjustment": -.3,
+                                    "outputAlpha": 2, "premult": 0}),
+         channels="rgba", tolerance=1e-4,
+         **hsv_matte("premult", "premult_alpha_matte",
+                     SMask="hsvmask.green")),
+    # A mask of 0 (the inverted white matte) on a negative colour that the
     # ranges select: the saturation and brightness are still clamped to 0
     # (black), as without the mask.
     case("HSVTool negative colour, ranges include it, hue rotation 30, hue "
-         "mask alpha inverted",
+         "mask red inverted",
          ("HSVTool", dict(HSV_NEGATIVE_RANGES, huerotation=30.,
-                          HMask="rgba.alpha", invert_hue_mask=True)),
+                          invert_hue_mask=True)),
          (ofx_id("HSVToolPlugin"), dict(OFX_HSV_NEGATIVE_RANGES,
-                                        hueRotation=30., hueMask="A",
-                                        hueMaskInvert=1)),
-         input="negative", tolerance=1e-5),
+                                        hueRotation=30., hueMaskInvert=1)),
+         **hsv_matte("negative", "white", HMask="hsvmask.red")),
     # Invert of Output Alpha (#495): the written alpha is 1 minus the
     # coefficient; the adjustments are unchanged.
 ] + [
@@ -1456,6 +1683,25 @@ CASES += [
          nuke_inputs=["Ba", "Aa", "mask"],
          clips={"0": "Ba", "1": "Aa", "Mask": "mask"},
          channels="rgba", tolerance=1e-5),
+    case("Dissolve 0.6 fringe on a mask",
+         ("Dissolve", dict(MASKED, which=.6, fringe=True)),
+         (ofx_id("DissolvePlugin"), {"which": .6, "maskFringe": 1}),
+         nuke_inputs=["Ba", "Aa", "mask"],
+         clips={"0": "Ba", "1": "Aa", "Mask": "mask"},
+         channels="rgba", tolerance=1e-5),
+    # the channels that are not dissolved are input 0's (#271)
+    case("Dissolve 0.6, channels rgb",
+         ("Dissolve", {"which": .6, "channels": "rgb"}),
+         (ofx_id("DissolvePlugin"), {"which": .6,
+                                     "NatronOfxParamProcessA": 0}),
+         nuke_inputs=["Ba", "Aa"], clips={"0": "Ba", "1": "Aa"},
+         channels="rgba", tolerance=1e-5),
+    case("Dissolve 1, channels rgb",
+         ("Dissolve", {"which": 1., "channels": "rgb"}),
+         (ofx_id("DissolvePlugin"), {"which": 1.,
+                                     "NatronOfxParamProcessA": 0}),
+         nuke_inputs=["Ba", "Aa"], clips={"0": "Ba", "1": "Aa"},
+         channels="rgba", tolerance=1e-5),
     case("Switch 1", ("Switch", {"which": 1}),
          (ofx_id("switchPlugin"), {"which": 1}),
          nuke_inputs=["Ba", "Aa"], clips={"Source": "Ba", "1": "Aa"},
@@ -1503,6 +1749,24 @@ CASES += [
          context="general"),
     case("Shuffle2 defaults", ("Shuffle2", {}),
          (ofx_id("ShufflePlugin"), {}), input="Aa", channels="rgba"),
+    # Shuffle2's input 0 is B, input 1 is A. By default every channel comes
+    # from B (Shuffle passes B through); a disconnected input reads 0, alpha
+    # included (#504).
+    case("Shuffle2 defaults, two inputs", ("Shuffle2", {}),
+         (ofx_id("ShufflePlugin"), {}),
+         nuke_inputs=["shuffle_B", "shuffle_A"],
+         clips={"A": "shuffle_A", "B": "shuffle_B"}, channels="rgba",
+         context="general"),
+    case("Shuffle2 defaults, B only", ("Shuffle2", {}),
+         (ofx_id("ShufflePlugin"), {}),
+         nuke_inputs=["shuffle_B", None],
+         clips={"B": "shuffle_B"}, channels="rgba",
+         context="general"),
+    case("Shuffle2 defaults, A only", ("Shuffle2", {}),
+         (ofx_id("ShufflePlugin"), {}),
+         nuke_inputs=[None, "shuffle_A"],
+         clips={"A": "shuffle_A"}, channels="rgba",
+         context="general"),
     case("Difference defaults", ("Difference", {}),
          (ofx_id("DifferencePlugin"), {}),
          nuke_inputs=["B", "A"], clips={"A": "A", "B": "B"},
@@ -1986,11 +2250,24 @@ CASES += [
          (ofx_id("Radial"), {"bottomLeft": [cx(100), 100],
                              "size": [cx(500), 376], "softness": .001}),
          **dict(GEN, tolerance=1e-4)),
+    # Over a connected input (#533), as the Rectangle case below.
+    case("Radial area 16,0-32,24 over the input, RoD",
+         ("Radial", {"area": [16, 0, 32, 24]}),
+         (ofx_id("Radial"), {"bottomLeft": [cx(16), 0],
+                             "size": [cx(16), 24]}),
+         input="checker", compare="rod", channels="rgba", tolerance=1e-6),
     case("Rectangle 2 softness 40",
          ("Rectangle", {"area": [100, 100, 600, 476], "softness": 40}),
          (ofx_id("Rectangle"), {"bottomLeft": [cx(100), 100],
                                 "size": [cx(500), 376], "softness": 40}),
          major=2, **dict(GEN, tolerance=1e-4)),
+    # Over a connected input (#533): the RoD is the input's, with no border where the area reaches its edges (right
+    # and bottom; the input is the format, and the reference crops to the format by default).
+    case("Rectangle area 16,0-32,24 over the input, RoD",
+         ("Rectangle", {"area": [16, 0, 32, 24]}),
+         (ofx_id("Rectangle"), {"bottomLeft": [cx(16), 0],
+                                "size": [cx(16), 24]}),
+         input="checker", compare="rod", channels="rgba", tolerance=1e-6),
 ]
 # ------------------------------------------------------------- Transform
 TRANSFORM = ofx_id("TransformPlugin")
@@ -2033,7 +2310,8 @@ for _name, _nuke, _ofx in (
 # exact (https://github.com/NatronGitHub/openfx-supportext/issues/296). By
 # 180 degrees, each output pixel is exactly a source pixel, as in the
 # reference; by 90, the non-square pixels put some samples exactly on a
-# source pixel edge, where the reference takes the other pixel (see KNOWN).
+# source pixel edge, which is taken as on the edge: this matches the
+# tests/nuke reference renders (#492).
 for _angle in (90, 180):
     CASES.append(case(
         "Transform rotate %d impulse (exact quarter turn)" % _angle,
@@ -2043,24 +2321,23 @@ for _angle in (90, 180):
                      "filter": "Impulse"}),
         input="ramp", channels="rgba", tolerance=0.))
 # Filters: a translation by a fraction of a pixel of the checker (no
-# minification), away from the edges.
+# minification), away from the edges: 0.3,0.6 and 0.3125,0.59375 (20/64 and
+# 38/64: sample phases that are multiples of 1/64 pixel, see DOCUMENTED).
 for _nuke_filter, _ofx_filter in (("linear", "Bilinear"), ("cubic", "Cubic"),
                                   ("Keys", "Keys"), ("Simon", "Simon"),
                                   ("Rifman", "Rifman"),
                                   ("Mitchell", "Mitchell"),
-                                  ("Parzen", "Parzen"), ("notch", "Notch")):
-    CASES.append(case(
-        "Transform filter %s, translate 0.3,0.6" % _ofx_filter,
-        ("Transform", {"translate": [.3, .6], "filter": _nuke_filter}),
-        (TRANSFORM, {"translate": [cx(.3), .6], "filter": _ofx_filter}),
-        input="checker", region=INNER, channels="rgba", tolerance=1e-3))
-# The sinc-based filters (Lanczos4, Lanczos6, Sinc4), as the filters above.
-for _filter in ("Lanczos4", "Lanczos6", "Sinc4"):
-    CASES.append(case(
-        "Transform filter %s, translate 0.3,0.6" % _filter,
-        ("Transform", {"translate": [.3, .6], "filter": _filter}),
-        (TRANSFORM, {"translate": [cx(.3), .6], "filter": _filter}),
-        input="checker", region=INNER, channels="rgba", tolerance=1e-3))
+                                  ("Parzen", "Parzen"), ("notch", "Notch"),
+                                  ("Lanczos4", "Lanczos4"),
+                                  ("Lanczos6", "Lanczos6"),
+                                  ("Sinc4", "Sinc4")):
+    for _t in ((.3, .6), (.3125, .59375)):
+        CASES.append(case(
+            "Transform filter %s, translate %g,%g" % ((_ofx_filter,) + _t),
+            ("Transform", {"translate": list(_t), "filter": _nuke_filter}),
+            (TRANSFORM, {"translate": [cx(_t[0]), _t[1]],
+                         "filter": _ofx_filter}),
+            input="checker", region=INNER, channels="rgba", tolerance=1e-3))
 CASES.append(case(
     "Transform cubic, scale 0.5 (minification)",
     ("Transform", {"scale": .5, "center": CENTRE["nuke"]}),
@@ -2072,17 +2349,29 @@ CASES.append(case(
 # unscaled size and a hard-edged image aliases.
 _MINIFY = dict(input="checker", region=(9, 9, 23, 23), channels="rgba",
                tolerance=1e-3)
-for _name, _nuke, _ofx in (
-        ("scale 0.4,0.7", {"scale": [.4, .7]}, {"scale": [.4, .7]}),
-        ("scale 1.5,0.8", {"scale": [1.5, .8]}, {"scale": [1.5, .8]}),
+# The scales 0.375,0.6875 and 1.6,0.8125 make the kernel scale and the
+# sample phases in output pixels (the source phase times the kernel scale)
+# multiples of 1/64 (see DOCUMENTED: 0.4,0.7 and 1.5,0.8 do not).
+# At the scale 0.375 about x = 16, the image covers pixels 10-21: pixel 9 is
+# outside our RoD (black, as at the other RoD edges, see INNER), and the
+# kernel of pixels 10 and 21 reaches past that edge, so that case compares
+# pixels 11-20.
+for _name, _nuke, _ofx, _region in (
+        ("scale 0.4,0.7", {"scale": [.4, .7]}, {"scale": [.4, .7]}, None),
+        ("scale 1.5,0.8", {"scale": [1.5, .8]}, {"scale": [1.5, .8]}, None),
+        ("scale 0.375,0.6875", {"scale": [.375, .6875]},
+         {"scale": [.375, .6875]}, (11, 9, 21, 23)),
+        ("scale 1.6,0.8125", {"scale": [1.6, .8125]},
+         {"scale": [1.6, .8125]}, None),
         ("Lanczos4 scale 0.5", {"scale": .5, "filter": "Lanczos4"},
-         {"scale": [.5, .5], "filter": "Lanczos4"}),
+         {"scale": [.5, .5], "filter": "Lanczos4"}, None),
         ("Mitchell scale 0.5", {"scale": .5, "filter": "Mitchell"},
-         {"scale": [.5, .5], "filter": "Mitchell"})):
+         {"scale": [.5, .5], "filter": "Mitchell"}, None)):
     CASES.append(case(
         "Transform %s, checker (minification)" % _name,
         ("Transform", dict(_nuke, center=CENTRE["nuke"])),
-        (TRANSFORM, dict(_ofx, center=CENTRE["ofx"])), **_MINIFY))
+        (TRANSFORM, dict(_ofx, center=CENTRE["ofx"])),
+        **dict(_MINIFY, region=_region or _MINIFY["region"])))
 # A shear on a hard-edged image (Downscale Filtering widens the kernel,
 # see DOCUMENTED).
 CASES.append(case(
@@ -2132,6 +2421,23 @@ CASES += [
                                             "filter": "Impulse"}),
          nuke_inputs=["checker", "mask"],
          clips={"Source": "checker", "Mask": "mask"}, channels="rgba"),
+    case("TransformMasked translate 3,-2 fringe on a mask",
+         ("TransformMasked", dict(MASKED, translate=[3, -2],
+                                  filter="impulse", fringe=True)),
+         (ofx_id("TransformMaskedPlugin"), {"translate": [cx(3), -2],
+                                            "filter": "Impulse",
+                                            "maskFringe": 1}),
+         nuke_inputs=["checker", "mask"],
+         clips={"Source": "checker", "Mask": "mask"}, channels="rgba"),
+    # the channels that are not transformed are the source's (#271)
+    case("TransformMasked translate 3,-2, channels rgb",
+         ("TransformMasked", {"translate": [3, -2], "filter": "impulse",
+                              "channels": "rgb"}),
+         (ofx_id("TransformMaskedPlugin"), {"translate": [cx(3), -2],
+                                            "filter": "Impulse",
+                                            "NatronOfxParamProcessA": 0}),
+         input="ramp", clips={"Source": "ramp", "Mask": "white"},
+         channels="rgba"),
     case("CornerPin2D four pins",
          ("CornerPin2D", {"from1": [0, 0], "from2": [32, 0],
                           "from3": [32, 32], "from4": [0, 32],
@@ -2286,7 +2592,7 @@ CASES += [
          (ofx_id("Card3D"), {"format": "Size", "size": [cx(32), 32]}),
          input="checker", channels="rgba", tolerance=1e-3),
     # quarter turns (#473): Card3D's rotations are exact at multiples of 90
-    # degrees (the 90-degree tie: see KNOWN)
+    # degrees (the 90-degree pixel-edge tie: #492)
     case("Card3D rotate z 90 impulse (exact quarter turn)",
          ("Card3D", {"rotate": [0, 0, 90], "filter": "impulse"}),
          (ofx_id("Card3D"), {"format": "Size", "size": [cx(32), 32],
@@ -2313,6 +2619,18 @@ CASES += [
                              "cardSkew": [20, 0, 0],
                              "cardRotate": [0, 0, 30]}),
          input="ramp", region=INNER, channels="rgba", tolerance=1e-3),
+    # the card's depth (#436): Translate Z -2 and -1.6 scale the card by 0.5
+    # and 0.625 (on the 1/64 grid of the Transform minification cases)
+    case("Card3D translate z -2 (depth)",
+         ("Card3D", {"translate": [0, 0, -2]}),
+         (ofx_id("Card3D"), {"format": "Size", "size": [cx(32), 32],
+                             "cardTranslate": [0, 0, -2]}),
+         **_MINIFY),
+    case("Card3D translate z -1.6 (depth)",
+         ("Card3D", {"translate": [0, 0, -1.6]}),
+         (ofx_id("Card3D"), {"format": "Size", "size": [cx(32), 32],
+                             "cardTranslate": [0, 0, -1.6]}),
+         **_MINIFY),
     case("IDistort uv = rgb",
          ("IDistort", {"uv": "rgb"}),
          (ofx_id("IDistort"), {}), clips={"Source": "uvwarp",
@@ -2431,7 +2749,7 @@ CASES += [
          nuke_inputs=["checker", "stmap_minify3"],
          clips={"Source": "checker", "UV": "stmap_minify3"},
          region=(12, 0, 21, 31), channels="rgba", tolerance=1e-4),
-    # UV premultiplied by alpha 0.5 (Unpremult UV): the offsets are doubled
+    # UV premultiplied by alpha 0.5 (Premultiplied): the offsets are doubled
     case("IDistort, alpha 0.5, premultiplied",
          ("IDistort", {"uv": "rgb", "premultiplied": True}),
          (ofx_id("IDistort"), {"unpremultUV": 1}),
@@ -2449,6 +2767,70 @@ CASES += [
          nuke_inputs=["ramp", "stmap_a0"],
          clips={"Source": "ramp", "UV": "stmap_a0"}, channels="rgba",
          tolerance=2e-3),
+    # Outside the source, STMap 3 repeats the edge pixels (Black Outside is
+    # off by default), as the reference renders do: positions up to 8 pixels
+    # outside, and U = V = 0 (the corner of the source), where black outside
+    # took a quarter of the corner pixel.
+    case("STMap uv = rgb, outside the source",
+         ("STMap", {"uv": "rgb"}), (ofx_id("STMap"), {}),
+         nuke_inputs=["ramp", "stmap_wide"],
+         clips={"Source": "ramp", "UV": "stmap_wide"}, channels="rgba",
+         tolerance=2e-3),
+    # Not compared: the last alpha-0 column (x = 7), where U and V jump to
+    # the next column's; the reference renders there are not blurred along x,
+    # and ours is (over 8.6 pixels).
+    case("STMap uv = rgb, alpha 0 on the left",
+         ("STMap", {"uv": "rgb"}), (ofx_id("STMap"), {}),
+         nuke_inputs=["ramp", "stmap_a0"],
+         clips={"Source": "ramp", "UV": "stmap_a0"},
+         region=(0, 0, 7, HEIGHT), channels="rgba", tolerance=2e-3),
+    # UV (and, for STMap, a blur) premultiplied by an alpha that is 0 on the
+    # 8 left columns, then fractional, with Premultiplied off and on (on: a
+    # documented difference, the tests/nuke reference renders show no effect
+    # from its premultiplied knob, #470). STMap: the columns where alpha is
+    # not 0 (the alpha-0 case above has the others). IDistort: the reference
+    # node reads UV from its only image input (its second input is the
+    # mask), so Source is the UV image, as in the other IDistort cases. With
+    # the checkbox off, ours is within 0.0013 of the reference (on one row:
+    # y = 18, x = 27 to 30; elsewhere 1e-3).
+    case("IDistort uv = rgb, alpha ramp from 0",
+         ("IDistort", {"uv": "rgb"}), (ofx_id("IDistort"), {}),
+         clips={"Source": "uvwarp_pa", "UV": "uvwarp_pa"},
+         nuke_inputs=["uvwarp_pa"], channels="rgba", tolerance=2e-3),
+    case("IDistort uv = rgb, premultiplied, alpha ramp from 0",
+         ("IDistort", {"uv": "rgb", "premultiplied": True}),
+         (ofx_id("IDistort"), {"unpremultUV": 1}),
+         clips={"Source": "uvwarp_pa", "UV": "uvwarp_pa"},
+         nuke_inputs=["uvwarp_pa"], channels="rgba", tolerance=2e-3),
+    case("STMap uv = rgb, blur = blue, alpha ramp from 0",
+         ("STMap", {"uv": "rgb", "blur": "rgba.blue"}),
+         (ofx_id("STMap"), {"channelBlur": 2}),
+         nuke_inputs=["ramp", "stmap_pa"],
+         clips={"Source": "ramp", "UV": "stmap_pa"},
+         region=(8, 0, WIDTH, HEIGHT), channels="rgba", tolerance=2e-3),
+    case("STMap uv = rgb, blur = blue, premultiplied, alpha ramp from 0",
+         ("STMap", {"uv": "rgb", "blur": "rgba.blue", "premultiplied": True}),
+         (ofx_id("STMap"), {"channelBlur": 2, "unpremultUV": 1}),
+         nuke_inputs=["ramp", "stmap_pa"],
+         clips={"Source": "ramp", "UV": "stmap_pa"},
+         region=(8, 0, WIDTH, HEIGHT), channels="rgba", tolerance=2e-3),
+    # Premultiplied on a UV pass whose alpha is 0 on the right and top (an
+    # object over a transparent background), against the reference with the
+    # same UV map not premultiplied: where alpha is not 0 they match. On the
+    # last column and row before alpha 0, a neighbour with a zero alpha has no
+    # UV (version 3); taking its UV of 0 gave a footprint as wide as the UV
+    # value (a blurred edge).
+    case("IDistort premultiplied, alpha 0 on the right and top",
+         ("IDistort", {"uv": "rgb"}),
+         (ofx_id("IDistort"), {"unpremultUV": 1}),
+         clips={"Source": "uvwarp", "UV": "uvwarp_prt"},
+         nuke_inputs=["uvwarp"], region=(0, 0, 24, 24), channels="rgba",
+         tolerance=1e-3),
+    case("STMap premultiplied, alpha 0 on the right and top",
+         ("STMap", {"uv": "rgb"}), (ofx_id("STMap"), {"unpremultUV": 1}),
+         nuke_inputs=["ramp", "stmap"],
+         clips={"Source": "ramp", "UV": "stmap_prt"}, region=(0, 0, 24, 24),
+         channels="rgba", tolerance=2e-3),
     # Blur channel: B of uvwarp goes from 1.47 (left) to -0.47 (right)
     case("IDistort uv = rgb, blur = blue",
          ("IDistort", {"uv": "rgb", "blur": "rgba.blue"}),
@@ -2644,6 +3026,15 @@ CASES += [
          (ofx_id("LensDistortion"), {"k1": -0.1, "direction": "Distort"}),
          input="ramp", region=INNER, channels="rgba", tolerance=2.5e-3),
 ]
+# the channels that GodRays does not process are the source's (#271)
+CASES.append(case(
+    "GodRays scale 2, steps 5, channels rgb",
+    ("GodRays", {"scale": 2, "steps": 5, "center": [16, 16],
+                 "channels": "rgb"}),
+    (ofx_id("GodRays"), {"scale": [2, 2], "steps": 5, "center": [cx(16), 16],
+                         "NatronOfxParamProcessA": 0}),
+    input="ramp", channels="rgba", tolerance=2e-2,
+    clips={"Source": "ramp", "Mask": "white"}))
 for _steps in (1, 2, 3, 5):
     CASES.append(case(
         "GodRays scale 2, steps %d" % _steps,
@@ -3430,12 +3821,162 @@ CASES += [
          **dict(VIEWS, views=["left"], tolerance=1e-3)),
     case("MixViews 0.3", ("MixViews", {"mix": .3}),
          (ofx_id("mixViewsPlugin"), {"mix": .3}), **VIEWS),
+    case("Anaglyph swap", ("Anaglyph", {"swap": True}),
+         (ofx_id("anaglyphPlugin"), {"swap": 1}),
+         **dict(VIEWS, views=["left"], tolerance=1e-3)),
+    case("Anaglyph horizontal offset 6", ("Anaglyph", {"offset": 6}),
+         (ofx_id("anaglyphPlugin"), {"offset": 6}),
+         **dict(VIEWS, views=["left"], tolerance=1e-3)),
+    # The views (#311), set by view index on our side (0 is left, 1 right):
+    # the right view for the left eye, the left view for the right eye, or
+    # the same view twice.
+    case("Anaglyph views right left",
+         ("Anaglyph", {"views": Script("right left")}),
+         (ofx_id("anaglyphPlugin"), {"views": [1, 0]}),
+         **dict(VIEWS, views=["left"], tolerance=1e-3)),
+    case("Anaglyph views right right",
+         ("Anaglyph", {"views": Script("right right")}),
+         (ofx_id("anaglyphPlugin"), {"views": [1, 1]}),
+         **dict(VIEWS, views=["left"], tolerance=1e-3)),
+    case("MixViews views right left 0.3",
+         ("MixViews", {"views": Script("right left"), "mix": .3}),
+         (ofx_id("mixViewsPlugin"), {"views": [1, 0], "mix": .3}),
+         **VIEWS),
+    case("MixViews views left left 0.7",
+         ("MixViews", {"views": Script("left left"), "mix": .7}),
+         (ofx_id("mixViewsPlugin"), {"views": [0, 0], "mix": .7}),
+         **VIEWS),
+    # OneView: the view taken, in both output views.
+    case("OneView defaults", ("OneView", {}),
+         (ofx_id("oneViewPlugin"), {}), **VIEWS),
+    case("OneView view right", ("OneView", {"view": "right"}),
+         (ofx_id("oneViewPlugin"), {"view": 1}), **VIEWS),
+    # SideBySide: the inputs have different sizes (Nuke WIDTH x HEIGHT,
+    # hostDemo the PAL project), so the second view starts at a different
+    # x: the compared WIDTH x HEIGHT region shows View 1 (on the left), or
+    # View 2 (at the bottom) when vertical.
+    case("SideBySide defaults", ("SideBySide", {}),
+         (ofx_id("sideBySidePlugin"), {}), **VIEWS),
+    case("SideBySide view1 right view2 left",
+         ("SideBySide", {"view1": "right", "view2": "left"}),
+         (ofx_id("sideBySidePlugin"), {"view1": 1, "view2": 0}), **VIEWS),
+    # The reference's swap button can't be pressed in `nuke -t` (execute()
+    # does nothing there): its side sets the swapped views instead.
+    case("SideBySide swap",
+         ("SideBySide", {"view1": "right", "view2": "left"}),
+         (ofx_id("sideBySidePlugin"), {"swap": None}), **VIEWS),
+    case("SideBySide vertical view2 at the bottom",
+         ("SideBySide", {"vertical": True, "view1": "left",
+                         "view2": "right"}),
+         (ofx_id("sideBySidePlugin"), {"vertical": 1}), **VIEWS),
     # PFM inputs are the same in both views.
     case("JoinViews", ("JoinViews", {}), (ofx_id("joinViewsPlugin"), {}),
          nuke_inputs=["keymix_A", "keymix_B"],
          clips={"Left": "keymix_A", "Right": "keymix_B"},
          **dict(VIEWS, input=None)),
 ]
+
+# Three views (#311): left, right and center (hostDemo --views). Our view
+# params are set by index (0 left, 1 right, 2 center).
+VIEWS3 = {"input": "views_n", "project_views": ["left", "right", "center"],
+          "views": ["left", "right", "center"], "frames": [4],
+          "channels": "rgba", "tolerance": 1e-4}
+CASES += [
+    case("Anaglyph 3 views, defaults", ("Anaglyph", {}),
+         (ofx_id("anaglyphPlugin"), {}),
+         **dict(VIEWS3, views=["left"], tolerance=1e-3)),
+    case("Anaglyph 3 views, center right",
+         ("Anaglyph", {"views": Script("center right")}),
+         (ofx_id("anaglyphPlugin"), {"views": [2, 1]}),
+         **dict(VIEWS3, views=["left"], tolerance=1e-3)),
+    case("MixViews 3 views, center left 0.3",
+         ("MixViews", {"views": Script("center left"), "mix": .3}),
+         (ofx_id("mixViewsPlugin"), {"views": [2, 0], "mix": .3}),
+         **VIEWS3),
+    case("OneView 3 views, center", ("OneView", {"view": "center"}),
+         (ofx_id("oneViewPlugin"), {"view": 2}), **VIEWS3),
+    case("SideBySide 3 views, center right",
+         ("SideBySide", {"view1": "center", "view2": "right"}),
+         (ofx_id("sideBySidePlugin"), {"view1": 2, "view2": 1}),
+         **VIEWS3),
+    case("SideBySide 3 views, vertical, left center",
+         ("SideBySide", {"vertical": True, "view1": "left",
+                         "view2": "center"}),
+         (ofx_id("sideBySidePlugin"), {"vertical": 1, "view1": 0,
+                                       "view2": 2}),
+         **VIEWS3),
+    # JoinViews: the reference has one input per view; ours gives its Right
+    # input to every view but the first.
+    case("JoinViews 3 views", ("JoinViews", {}),
+         (ofx_id("joinViewsPlugin"), {}),
+         nuke_inputs=["keymix_A", "keymix_B", "keymix_B"],
+         clips={"Left": "keymix_A", "Right": "keymix_B"},
+         **dict(VIEWS3, input=None)),
+]
+
+# Three views of different sizes (#311): left 30x32, right 45x24 and
+# center 15x16 pixels (their widths times PAR are whole numbers, as hostDemo
+# --views needs). Outside an input's box the reference repeats its edges
+# and OFX inputs are black, so the regions of definition are compared
+# ("rod"), and the pixels only where every view used has pixels.
+SIZES3 = dict(VIEWS3, view_sizes={"left": (30, 32), "right": (45, 24),
+                                  "center": (15, 16)})
+ROD3 = dict(SIZES3, compare="rod", channels="rgba", tolerance=1e-6)
+
+
+def _sized(name, nuke, ofx, region, **kwargs):
+    """Pixel cases of SIZES3 in region (a list of regions: one case each;
+    kwargs added), and the RoD case."""
+    regions = region if isinstance(region, list) else [region]
+    return [case(name + (", part %d" % (i + 1) if len(regions) > 1 else ""),
+                 nuke, ofx, **dict(SIZES3, region=r, **kwargs))
+            for i, r in enumerate(regions)] + [
+                case(name + ", RoD", nuke, ofx, **ROD3)]
+
+
+CASES += (
+    # Anaglyph: the union of the two views
+    _sized("Anaglyph sizes, center right",
+           ("Anaglyph", {"views": Script("center right")}),
+           (ofx_id("anaglyphPlugin"), {"views": [2, 1]}), (0, 0, 15, 16),
+           views=["left"], tolerance=1e-3)
+    + _sized("Anaglyph sizes, left right",
+             ("Anaglyph", {"views": Script("left right")}),
+             (ofx_id("anaglyphPlugin"), {"views": [0, 1]}), (0, 0, 30, 24),
+             views=["left"], tolerance=1e-3)
+    # MixViews: the left view (Mix 0), whatever the mix
+    + _sized("MixViews sizes, center left 0.7",
+             ("MixViews", {"views": Script("center left"), "mix": .7}),
+             (ofx_id("mixViewsPlugin"), {"views": [2, 0], "mix": .7}),
+             (0, 0, 15, 16))
+    + _sized("MixViews sizes, left center 0.3",
+             ("MixViews", {"views": Script("left center"), "mix": .3}),
+             (ofx_id("mixViewsPlugin"), {"views": [0, 2], "mix": .3}),
+             (0, 0, 15, 16))
+    # SideBySide: twice View 1's box along the stacking axis; View 2 next to
+    # View 1, cut to that box; vertically, View 1 starts one row above the
+    # top of View 2 (that row, outside View 2's box, is not compared)
+    + _sized("SideBySide sizes, center right",
+             ("SideBySide", {"view1": "center", "view2": "right"}),
+             (ofx_id("sideBySidePlugin"), {"view1": 2, "view2": 1}),
+             (0, 0, 30, 16))
+    + _sized("SideBySide sizes, right center",
+             ("SideBySide", {"view1": "right", "view2": "center"}),
+             (ofx_id("sideBySidePlugin"), {"view1": 1, "view2": 2}),
+             (0, 0, 60, 16))
+    + _sized("SideBySide sizes, vertical, center right",
+             ("SideBySide", {"vertical": True, "view1": "center",
+                             "view2": "right"}),
+             (ofx_id("sideBySidePlugin"), {"vertical": 1, "view1": 2,
+                                           "view2": 1}),
+             [(0, 0, 15, 24), (0, 25, 15, 32)])
+    + _sized("SideBySide sizes, vertical, right center",
+             ("SideBySide", {"vertical": True, "view1": "right",
+                             "view2": "center"}),
+             (ofx_id("sideBySidePlugin"), {"vertical": 1, "view1": 1,
+                                           "view2": 2}),
+             [(0, 0, 15, 16), (0, 17, 45, 41)])
+)
 
 # The clean plate without a C input is transparent black (#328). (After the
 # IBKGizmoV3 cases: the first case of a plug-in gives the node whose knob
@@ -3674,30 +4215,45 @@ KNOWN = {
         "CornerPin2D four pins", "CornerPin2D 2 pin(s) enabled",
         "CornerPin2D 3 pin(s) enabled", "Card3D rotate z 30",
         "Card3D rotate y 20, z 30", "Card3D skew x 20, rotate z 30",
-        # minification on a hard-edged checker, with Downscale Filtering Exact:
-        # the reference's minification filter differs for anisotropic
-        # scales, even axis-aligned ones (0.022, 0.014; the isotropic Cubic
-        # and Mitchell scales by 0.5 match); the cause is not known yet.
-        # Also Lanczos4 (0.002) and a perspective shrink (0.059).
-        "Transform scale 0.4,0.7, checker (minification)",
-        "Transform scale 1.5,0.8, checker (minification)",
+        # minification on a hard-edged checker: Lanczos4 (0.002) and a
+        # perspective shrink (0.059)
         "Transform Lanczos4 scale 0.5, checker (minification)",
         "CornerPin2D shrink, checker"] + [
-            "Transform filter %s, translate 0.3,0.6" % _f for _f in (
-                "Bilinear", "Cubic", "Keys", "Simon", "Rifman", "Mitchell",
-                "Parzen", "Notch", "Lanczos4", "Lanczos6", "Sinc4")],
+            # these filters still differ with the sample phases on the 1/64
+            # grid (see DOCUMENTED), cause not known: Mitchell by 0.0013,
+            # Lanczos4 by 0.014, Lanczos6 by 0.004 and Sinc4 by 0.17
+            "Transform filter %s, translate %s" % (_f, _t)
+            for _f in ("Mitchell", "Lanczos4", "Lanczos6", "Sinc4")
+            for _t in ("0.3,0.6", "0.3125,0.59375")],
     288: [
         # version 2 (obsolete): the Softness at the pixel corner nearest to the center (Radial) or without the
         # extra pixel (Rectangle), and Quadratic by default
         "Radial 2 area 100,100-600,476 softness 1", "Radial 2 softness 0.3, plinear",
         "Rectangle 2 softness 40"],
-    # A rotation by 90 degrees with Impulse: with PAR 1.0667, some samples
-    # fall exactly on a source pixel edge, where the reference takes the
-    # other pixel (0.078, one row of the ramp)
-    492: [
-        "Transform rotate 90 impulse (exact quarter turn)",
-        "Card3D rotate z 90 impulse (exact quarter turn)"],
     DOCUMENTED: [
+        # The reference's weights match those of its kernel with the kernel
+        # scale (the minification factor along each axis) and the sample
+        # phase in output pixels (the source phase times the kernel scale)
+        # rounded to 1/64: the impulse responses of Transform cubic,
+        # translated by k/80 pixel and scaled by 0.4 or 0.7 about several
+        # centres, match that model to 4e-8 (rounding the source phase
+        # instead misses by 5e-3), and it gives the differences of these
+        # cases on the hard-edged checker (0.022 and 0.014 for the scales,
+        # 0.005-0.016 for the translations). Our filters sample the kernel at
+        # the exact phase, with every Downscale Filtering option, and
+        # Downscale Filtering Exact also widens it by the exact scale, as a
+        # brute-force filter does: both stay exact (maintainer's decision,
+        # 2026-12-05), so they differ off that grid by design. The same
+        # scales and translations on the grid (scale 0.375,0.6875 and
+        # 1.6,0.8125, translate 0.3125,0.59375) match. The reference's
+        # impulse responses are separable, with the same factor along x for
+        # the scales 0.4,0.7 and 0.4,1: the anisotropy itself makes no
+        # difference.
+        "Transform scale 0.4,0.7, checker (minification)",
+        "Transform scale 1.5,0.8, checker (minification)"] + [
+            "Transform filter %s, translate 0.3,0.6" % _f for _f in (
+                "Bilinear", "Cubic", "Keys", "Simon", "Rifman", "Parzen",
+                "Notch")] + [
         # shears with Exact (the default) widen the filter on purpose; Off matches
         "Transform skewX 0.3", "Transform skewY 0.3",
         "Transform skewX 1, checker",
@@ -3709,6 +4265,11 @@ KNOWN = {
         # is 0.37
         "Transform skewX 0.3, Feline", "Transform skewY 0.3, Feline",
         "Transform skewX 1, checker, Feline",
+        # Process A is off by default on Add, Multiply and Gamma, which
+        # leave alpha unchanged (their descriptions say how to process it);
+        # the reference processes all channels by default (#271)
+        "Add 0.1, alpha (all channels)", "Multiply 2, alpha (all channels)",
+        "Gamma 0.5, alpha (all channels)",
         # ErodeBlurCImg 4 (obsolete) blurs with a triangle filter, remaps
         # with other thresholds, and is black outside the image (version 5:
         # as the reference)
@@ -3734,12 +4295,14 @@ KNOWN = {
         # renderer.":
         # https://learn.foundry.com/nuke/content/reference_guide/transform_nodes/idistort.html
         # https://learn.foundry.com/nuke/content/reference_guide/transform_nodes/stmap.html
-        # Our Unpremult UV follows that sentence (the UV and blur values are
-        # divided by the UV alpha), while the reference never divides the UV
-        # or blur values by alpha (#352)
+        # That sentence describes the input. Our Premultiplied divides the UV
+        # and blur values by the UV alpha, while the tests/nuke reference
+        # renders show no effect from its knob (#352, #470)
         "IDistort, alpha 0.5, premultiplied",
         "STMap uv = rgb, premultiplied, alpha 0.5",
         "STMap uv = rgb, premultiplied, alpha 0 on the left",
+        "IDistort uv = rgb, premultiplied, alpha ramp from 0",
+        "STMap uv = rgb, blur = blue, premultiplied, alpha ramp from 0",
         # Shuffle takes R, G, B and A from B by default, as its description says, where the
         # reference outputs the alpha of input 1 (A): 0.4 here, 0.9 for Shuffle; the color
         # matches. Changing the default would need a new major version; #279 (closed) chose to
@@ -3766,7 +4329,6 @@ for _known, _names in KNOWN.items():
 ISSUES = {
     266: 'ZDefocus semantics',
     270: 'Transform family: missing sharpening filters, no prefilte...',
-    271: 'Color and mask nodes: no fringe, no (un)premult invert, n...',
     272: 'ColorCorrect, ColorMatrix, Saturation, HSVTool: Clamp Bla...',
     273: 'TimeBlur and motion blur: shutter limited to 0-2 frames;...',
     274: 'DirBlur, EdgeExtend, ChromaKeyer, SmoothPatchBased: say w...',
@@ -3805,5 +4367,4 @@ ISSUES = {
     318: 'Documented differences (intentional, or from OFX)',
     319: 'AppendClip: first output frame, fade curve, cross-dissolve',
     320: 'TimeDissolve: the dissolve starts before the In frame',
-    492: 'Transform, Card3D: 90-degree Impulse rotation picks the other...',
 }

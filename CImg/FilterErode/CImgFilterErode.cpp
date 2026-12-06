@@ -41,6 +41,10 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 #define kPluginIdentifier    "net.sf.cimg.CImgFilterErode"
 // History:
 // version 1.0: initial version
+// #271, in the current minor versions: a Fringe checkbox on the mask of the plug-ins with a Mask input
+//      (off by default) applies the effect only at the edge of the mask
+// #271, in the current minor versions: an Invert checkbox next to (Un)premult, where there is one
+//      (off by default), divides and re-multiplies by 1 - alpha
 #define kPluginVersionMajor 1 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
 #define kPluginVersionMinor 0 // Increment this when you have fixed a bug or made it faster.
 #define kPluginGrouping      "Filter"
@@ -231,10 +235,8 @@ public:
                                  CImgFilterErodeParams& params) OVERRIDE FINAL
     {
         _size->getValueAtTime(time, params.sx, params.sy);
-        const double par = (_srcClip && _srcClip->isConnected()) ? _srcClip->getPixelAspectRatio() : 0.;
-        if (par > 0.) {
-            params.sx /= par;
-        }
+        // a PAR that is not > 0 (or a disconnected Source) is 1
+        params.sx /= OFX::Coords::parOrOne( (_srcClip && _srcClip->isConnected()) ? _srcClip->getPixelAspectRatio() : 0. );
         params.filter = (FilterErodeFilterEnum)_filter->getValueAtTime(time);
     }
 

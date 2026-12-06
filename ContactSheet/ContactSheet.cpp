@@ -419,10 +419,8 @@ ContactSheetPlugin::render(const OFX::RenderArguments &args)
     {
         int w, h;
         _resolution->getValueAtTime(time, w, h);
-        double par = _dstClip->getPixelAspectRatio();
-        OfxPointD rs1 = {1., 1.};
-        OfxRectI rodpixel = {0, 0, w, h};
-        Coords::toCanonical(rodpixel, rs1, par, &rod);
+        const OfxRectI rodpixel = {0, 0, w, h};
+        rod = Coords::formatToCanonical( rodpixel, _dstClip->getPixelAspectRatio() );
     }
     const ContactSheet::Grid grid = getGrid(time, count);
     int gap = _gap->getValueAtTime(time);
@@ -438,8 +436,8 @@ ContactSheetPlugin::render(const OFX::RenderArguments &args)
     while (framesLeft > 0 && i < (int)_srcClip.size()) {
         Clip *srcClip = _srcClip[i];
         // version 2 supports multiple clip PARs (see describe())
-        assert( _majorVersion >= 2 || !srcClip || srcClip->getPixelAspectRatio() == _dstClip->getPixelAspectRatio() );
-        assert( kSupportsMultipleClipDepths || !srcClip || srcClip->getPixelDepth()       == _dstClip->getPixelDepth() );
+        assert( _majorVersion >= 2 || !srcClip || !srcClip->isConnected() || srcClip->getPixelAspectRatio() == _dstClip->getPixelAspectRatio() );
+        assert( kSupportsMultipleClipDepths || !srcClip || !srcClip->isConnected() || srcClip->getPixelDepth()       == _dstClip->getPixelDepth() );
 
         int clipCount = (std::min)(framesLeft, count); // number of frames from this clip
         if (_majorVersion >= 2) {
@@ -482,8 +480,7 @@ ContactSheetPlugin::render(const OFX::RenderArguments &args)
                 // no format is available, use the RoD instead
                 srcFormatCanonical = _srcClip[i]->getRegionOfDefinition(time);
             } else {
-                const OfxPointD rs1 = {1., 1.};
-                Coords::toCanonical(srcFormat, rs1, srcPar, &srcFormatCanonical);
+                srcFormatCanonical = Coords::formatToCanonical(srcFormat, srcPar);
             }
         }
 
@@ -545,10 +542,8 @@ ContactSheetPlugin::getRegionsOfInterest(const OFX::RegionsOfInterestArguments &
     {
         int w, h;
         _resolution->getValueAtTime(time, w, h);
-        double par = _dstClip->getPixelAspectRatio();
-        OfxPointD rs1 = {1., 1.};
-        OfxRectI rodpixel = {0, 0, w, h};
-        Coords::toCanonical(rodpixel, rs1, par, &rod);
+        const OfxRectI rodpixel = {0, 0, w, h};
+        rod = Coords::formatToCanonical( rodpixel, _dstClip->getPixelAspectRatio() );
     }
     const ContactSheet::Grid grid = getGrid(time, count);
     int gap = _gap->getValueAtTime(time);
@@ -591,8 +586,7 @@ ContactSheetPlugin::getRegionsOfInterest(const OFX::RegionsOfInterestArguments &
                 // no format is available, use the RoD instead
                 srcFormatCanonical = _srcClip[i]->getRegionOfDefinition(time);
             } else {
-                const OfxPointD rs1 = {1., 1.};
-                Coords::toCanonical(srcFormat, rs1, srcPar, &srcFormatCanonical);
+                srcFormatCanonical = Coords::formatToCanonical(srcFormat, srcPar);
             }
         }
 
@@ -644,10 +638,8 @@ ContactSheetPlugin::getRegionOfDefinition(const OFX::RegionOfDefinitionArguments
     const double time = args.time;
     int w, h;
     _resolution->getValueAtTime(time, w, h);
-    double par = _dstClip->getPixelAspectRatio();
-    OfxPointD rs1 = {1., 1.};
-    OfxRectI rodpixel = {0, 0, w, h};
-    Coords::toCanonical(rodpixel, rs1, par, &rod);
+    const OfxRectI rodpixel = {0, 0, w, h};
+    rod = Coords::formatToCanonical( rodpixel, _dstClip->getPixelAspectRatio() );
 
     return true;
 }

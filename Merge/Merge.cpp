@@ -35,6 +35,7 @@
 #endif
 #include "ofxsProcessing.H"
 #include "ofxsMerging.h"
+#include "ofxsChoiceToEnum.h"
 #include "ofxsMultiPlane.h"
 #include "ofxsCoords.h"
 #include "ofxsMaskMix.h"
@@ -101,9 +102,6 @@ private:
     "- \"Compositing and Blending Level 1\" https://www.w3.org/TR/compositing-1/\n" \
     "- \"SVG Compositing Specification\" https://www.w3.org/TR/SVGCompositing/\n" \
     "- \"ISO 32000-1:2008: Portable Document Format (July 2008)\", Sec. 11.3 \"Basic Compositing Operations\"  http://www.adobe.com/devnet/pdf/pdf_reference.html\n" \
-    "- \"Merge\" by Martin Constable https://web.archive.org/web/20220627015903/http://www.opticalenquiry.com/nuke/index.php?title=Merge" "\n" \
-    "- \"Merge Blend Modes\" by Martin Constable https://web.archive.org/web/20220807185657/http://www.opticalenquiry.com/nuke/index.php?title=Merge_Blend_Modes" "\n" \
-    "- \"Primacy of the B Feed\" by Martin Constable https://web.archive.org/web/20220807185551/http://www.opticalenquiry.com/nuke/index.php?title=Primacy_of_the_B_Feed" "\n" \
     "- grain-extract and grain-merge are described in http://docs.gimp.org/en/gimp-concepts-layer-modes.html"
 
 // merge plugin // default merge function
@@ -137,6 +135,8 @@ enum MergePluginEnum
 
 #define kPluginIdentifier "net.sf.openfx.MergePlugin"
 #define kPluginIdentifierSub "net.sf.openfx.Merge"
+// #271, in the current minor versions: a Fringe checkbox on the mask (off by default) applies the
+//      effect only at the edge of the mask
 #define kPluginVersionMajor 3 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
 #define kPluginVersionMinor 0 // Increment this when you have fixed a bug or made it faster.
 // History:
@@ -165,6 +165,10 @@ enum MergePluginEnum
 //      were 0); Mask and Mix apply. Natron 2.5 shipped Merge 1.0 and 2.0: its projects change only with A
 //      disconnected and a B or output channel checkbox off (with all the B checkboxes on, the result is still B)
 //      (bug fix, minor bump).
+// 1.1, 2.1 and 3.0 (unreleased, fixed in place, issue #487): the render follows the components and depth of
+//      the Output image, and reads an input image with other components in the Output's components (an Alpha
+//      input is (0, 0, 0, a), an RGB input is opaque), instead of failing (kOfxStatErrImageFormat) on a host
+//      that doesn't apply the components that Merge requests. Renders on the other hosts are unchanged.
 // 3.0 (unreleased, fixed in place): in the general context, the time domain is the frame range of B, or of
 //      A with the new "Range From" parameter (default B), instead of the host default (issue #277).
 //      Rendered images are unchanged. Versions 1 and 2 keep the host default, with no parameter.
@@ -715,7 +719,12 @@ isIdentityForBOnlyVersioned(MergingFunctionEnum f,
     return isIdentityForBOnly(f) && !( (majorVersion >= 3) && (f == eMergeScreen) );
 }
 
-// The merge of the processor: Merge 3's (MergeV3::mergePixel()), or that of Merge 1 and 2, unchanged.
+// The merge of one pixel: Merge 3's (MergeV3::mergePixel()), or that of Merge 1 and 2, unchanged. The operator
+// f is chosen at run time, once per render, through a pointer to this function (mergePixelFunction()), so that
+// the processor is compiled once per pixel type and component count, and each operator once per component
+// count, in float. Each pixel calls it, as before: the processors compiled per operator often did not inline
+// it either. A row kernel, with separate passes over each row (or blocks of a row) to convert the inputs,
+// merge and mask, was 3-17% slower on one thread for the cheap operators (issue #522).
 template <MergingFunctionEnum f, int nComponents>
 void
 mergePixelVersioned(unsigned int majorVersion,
@@ -733,6 +742,90 @@ mergePixelVersioned(unsigned int majorVersion,
     }
 }
 
+using MergePixelFunction = void (*)(unsigned int majorVersion, bool doAlphaMasking, const float* A, float a,
+                                    const float* B, float b, float* dst);
+
+// The merge of operator f (mergePixelVersioned())
+template <int nComponents>
+MergePixelFunction
+mergePixelFunction(MergingFunctionEnum f)
+{
+    switch (f) {
+    case eMergeATop: return &mergePixelVersioned<eMergeATop, nComponents>;
+    case eMergeAverage: return &mergePixelVersioned<eMergeAverage, nComponents>;
+    case eMergeColor: return &mergePixelVersioned<eMergeColor, nComponents>;
+    case eMergeColorBurn: return &mergePixelVersioned<eMergeColorBurn, nComponents>;
+    case eMergeColorDodge: return &mergePixelVersioned<eMergeColorDodge, nComponents>;
+    case eMergeConjointOver: return &mergePixelVersioned<eMergeConjointOver, nComponents>;
+    case eMergeCopy: return &mergePixelVersioned<eMergeCopy, nComponents>;
+    case eMergeDifference: return &mergePixelVersioned<eMergeDifference, nComponents>;
+    case eMergeDisjointOver: return &mergePixelVersioned<eMergeDisjointOver, nComponents>;
+    case eMergeDivide: return &mergePixelVersioned<eMergeDivide, nComponents>;
+    case eMergeExclusion: return &mergePixelVersioned<eMergeExclusion, nComponents>;
+    case eMergeFreeze: return &mergePixelVersioned<eMergeFreeze, nComponents>;
+    case eMergeFrom: return &mergePixelVersioned<eMergeFrom, nComponents>;
+    case eMergeGeometric: return &mergePixelVersioned<eMergeGeometric, nComponents>;
+    case eMergeGrainExtract: return &mergePixelVersioned<eMergeGrainExtract, nComponents>;
+    case eMergeGrainMerge: return &mergePixelVersioned<eMergeGrainMerge, nComponents>;
+    case eMergeHardLight: return &mergePixelVersioned<eMergeHardLight, nComponents>;
+    case eMergeHue: return &mergePixelVersioned<eMergeHue, nComponents>;
+    case eMergeHypot: return &mergePixelVersioned<eMergeHypot, nComponents>;
+    case eMergeIn: return &mergePixelVersioned<eMergeIn, nComponents>;
+    case eMergeLuminosity: return &mergePixelVersioned<eMergeLuminosity, nComponents>;
+    case eMergeMask: return &mergePixelVersioned<eMergeMask, nComponents>;
+    case eMergeMatte: return &mergePixelVersioned<eMergeMatte, nComponents>;
+    case eMergeMax: return &mergePixelVersioned<eMergeMax, nComponents>;
+    case eMergeMin: return &mergePixelVersioned<eMergeMin, nComponents>;
+    case eMergeMinus: return &mergePixelVersioned<eMergeMinus, nComponents>;
+    case eMergeMultiply: return &mergePixelVersioned<eMergeMultiply, nComponents>;
+    case eMergeOut: return &mergePixelVersioned<eMergeOut, nComponents>;
+    case eMergeOver: return &mergePixelVersioned<eMergeOver, nComponents>;
+    case eMergeOverlay: return &mergePixelVersioned<eMergeOverlay, nComponents>;
+    case eMergePinLight: return &mergePixelVersioned<eMergePinLight, nComponents>;
+    case eMergePlus: return &mergePixelVersioned<eMergePlus, nComponents>;
+    case eMergeReflect: return &mergePixelVersioned<eMergeReflect, nComponents>;
+    case eMergeSaturation: return &mergePixelVersioned<eMergeSaturation, nComponents>;
+    case eMergeScreen: return &mergePixelVersioned<eMergeScreen, nComponents>;
+    case eMergeSoftLight: return &mergePixelVersioned<eMergeSoftLight, nComponents>;
+    case eMergeStencil: return &mergePixelVersioned<eMergeStencil, nComponents>;
+    case eMergeUnder: return &mergePixelVersioned<eMergeUnder, nComponents>;
+    case eMergeXOR: return &mergePixelVersioned<eMergeXOR, nComponents>;
+    }
+
+    return nullptr; // not an operator (the render fails before, see renderForBitDepth())
+}
+
+// Return the input pixel srcPix, which has srcNComponents components, in the Output's components
+// (nComponents): srcPix itself if they are the same, else its conversion, written to buf. An input image
+// may have other components than the Output image (each image has its own kOfxImageEffectPropComponents,
+// "the current component type in a clip or image (after any mapping)", ofxImageEffect.h): from a host that
+// keeps an RGBA Output when Merge requests Alpha, or that doesn't remap an input (README-hosts.txt, issue
+// #487). Before, the render failed (kOfxStatErrImageFormat).
+// An Alpha pixel is (0, 0, 0, a), as in SupportExt's ofxsUnPremult; RGB and XY pixels are opaque; an
+// Alpha Output gets the alpha.
+template <class PIX, int nComponents, int maxValue>
+const PIX*
+pixelInComponents(const PIX* srcPix,
+                  int srcNComponents,
+                  PIX (&buf)[nComponents])
+{
+    if ( !srcPix || (srcNComponents == nComponents) ) {
+        return srcPix;
+    }
+    for (int c = 0; c < nComponents; ++c) {
+        const int k = (nComponents == 1) ? 3 : c; // the RGBA channel of component c
+        if (srcNComponents == 4) {
+            buf[c] = srcPix[k];
+        } else if (k == 3) {
+            buf[c] = (srcNComponents == 1) ? srcPix[0] : PIX(maxValue);
+        } else {
+            buf[c] = ( (srcNComponents > 1) && (k < srcNComponents) ) ? srcPix[k] : PIX(0);
+        }
+    }
+
+    return buf;
+}
+
 class MergeProcessorBase
     : public ImageProcessor
 {
@@ -740,6 +833,9 @@ protected:
     unsigned int _majorVersion;
     std::vector<const Image*> _srcImgAs;
     const Image *_srcImgB;
+    // the component counts of the images of _srcImgAs and of _srcImgB (0 without an image)
+    std::vector<int> _srcNCompsAs;
+    int _srcNCompsB;
     const Image* _rotoMaskImgB;
     const Image *_maskImg;
     std::vector<const Image*> _rotoMaskImgAs;
@@ -747,17 +843,24 @@ protected:
     bool _alphaMasking;
     double _mix;
     bool _maskInvert;
+    bool _maskFringe; // apply the effect only at the edge of the mask (ofxsMaskFringe)
     std::bitset<4> _aChannels;
     std::bitset<4> _bChannels;
     std::bitset<4> _outputChannels;
+    MergingFunctionEnum _operation;
+    MergePixelFunction _mergePixel; // the merge of _operation, for the processor's component count
 
 public:
 
-    MergeProcessorBase(ImageEffectVersioned &instance)
+    MergeProcessorBase(ImageEffectVersioned &instance,
+                       MergingFunctionEnum operation,
+                       MergePixelFunction mergePixel) //!< the merge of operation (mergePixelFunction())
         : ImageProcessor(instance)
         , _majorVersion( instance.getMajorVersion() )
         , _srcImgAs()
         , _srcImgB(NULL)
+        , _srcNCompsAs()
+        , _srcNCompsB(0)
         , _rotoMaskImgB(NULL)
         , _maskImg(NULL)
         , _rotoMaskImgAs()
@@ -765,10 +868,14 @@ public:
         , _alphaMasking(false)
         , _mix(1.)
         , _maskInvert(false)
+        , _maskFringe(false)
         , _aChannels()
         , _bChannels()
         , _outputChannels()
+        , _operation(operation)
+        , _mergePixel(mergePixel)
     {
+        assert(_mergePixel);
     }
 
     void setSrcImg(const std::vector<const Image*>& As,
@@ -776,11 +883,22 @@ public:
     {
         _srcImgAs = As;
         _srcImgB = B;
+        _srcNCompsAs.resize( As.size() );
+        for (std::size_t i = 0; i < As.size(); ++i) {
+            _srcNCompsAs[i] = As[i] ? As[i]->getPixelComponentCount() : 0;
+        }
+        _srcNCompsB = B ? B->getPixelComponentCount() : 0;
     }
 
     void setMaskInvert(bool invert)
     {
          _maskInvert = invert;
+    }
+
+    // Fringe of the Mask input (ofxsMaskFringe); the roto masks are unchanged
+    void setMaskFringe(bool fringe)
+    {
+        _maskFringe = fringe;
     }
 
     void setMaskImg(const Image *v) { _maskImg = v; }
@@ -808,13 +926,15 @@ public:
 };
 
 
-template <MergingFunctionEnum f, class PIX, int nComponents, int maxValue>
+// The processor of one pixel type and component count: the operator is _mergePixel, chosen at run time
+template <class PIX, int nComponents, int maxValue>
 class MergeProcessor
     : public MergeProcessorBase
 {
 public:
-    MergeProcessor(ImageEffectVersioned &instance)
-        : MergeProcessorBase(instance)
+    MergeProcessor(ImageEffectVersioned &instance,
+                   MergingFunctionEnum operation)
+        : MergeProcessorBase( instance, operation, mergePixelFunction<nComponents>(operation) )
     {
     }
 
@@ -862,9 +982,17 @@ private:
     void multiThreadProcessImages(const OfxRectI& procWindow, const OfxPointD& rs) OVERRIDE FINAL
     {
         unused(rs);
+        const MergePixelFunction mergePixel = _mergePixel;
+        assert(mergePixel);
+        // If the operator is not identity when B only is connected, still process
+        // one A input, even if none is connected.
+        // This behavior was introduced in version 2.0.
+        const bool bAlone = _srcImgAs.empty() && ( isIdentityForBOnlyVersioned(_operation, _majorVersion) || (_majorVersion == 1) );
         float tmpPix[nComponents];
         float tmpA[nComponents];
         float tmpB[nComponents];
+        PIX bufA[nComponents]; // an A or B pixel in the Output's components (pixelInComponents)
+        PIX bufB[nComponents];
         const bool alphaFromA = alphaUsesAChannel(nComponents, _majorVersion);
 
         for (int c = 0; c < nComponents; ++c) {
@@ -878,19 +1006,16 @@ private:
             PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
 
             for (int x = procWindow.x1; x < procWindow.x2; ++x) {
-                // If the operator is not identity when B only is connected, still process
-                // one A input, even if none is connected.
-                // This behavior was introduced in version 2.0.
-                if ( _srcImgAs.size() == 0 && ( isIdentityForBOnlyVersioned(f, _majorVersion) || _majorVersion == 1 ) ) {
+                if (bAlone) {
                     // B alone: the checked output channels are B's channels whose B checkbox is on, else 0,
                     // and the unchecked output channels are B's (issue #328; matches tests/nuke). Before,
                     // B was copied whole, and the unchecked output channels were 0.
-                    const PIX *srcPixB = (const PIX *)  (_srcImgB ? _srcImgB->getPixelAddress(x, y) : 0);
+                    const PIX *srcPixB = pixelInComponents<PIX, nComponents, maxValue>( static_cast<const PIX *>(_srcImgB ? _srcImgB->getPixelAddress(x, y) : NULL), _srcNCompsB, bufB );
                     for (int c = 0; c < nComponents; ++c) {
                         const bool bChannel = _bChannels[alphaFromA ? 3 : c];
                         tmpPix[c] = (bChannel && srcPixB) ? static_cast<float>(srcPixB[c]) : 0.f;
                     }
-                    ofxsMaskMixPix<PIX, nComponents, maxValue, true>(tmpPix, x, y, srcPixB, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix);
+                    ofxsMaskMixPix<PIX, nComponents, maxValue, true>(tmpPix, x, y, srcPixB, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe);
                     for (int c = 0; c < nComponents; ++c) {
                         if (!_outputChannels[nComponents > 1 ? c : 3]) {
                             dstPix[c] = srcPixB ? srcPixB[c] : 0;
@@ -900,8 +1025,9 @@ private:
                     // process the first connected A input first
 
                     std::size_t i = 0;
-                    const PIX *srcPixA = (const PIX *)  ((_srcImgAs.size() && _srcImgAs[i]) ? _srcImgAs[i]->getPixelAddress(x, y) : 0);
-                    const PIX *srcPixB = (const PIX *)  (_srcImgB ? _srcImgB->getPixelAddress(x, y) : 0);
+                    const PIX *srcPixA = ( (_srcImgAs.size() && _srcImgAs[i]) ?
+                                           pixelInComponents<PIX, nComponents, maxValue>( static_cast<const PIX *>( _srcImgAs[i]->getPixelAddress(x, y) ), _srcNCompsAs[i], bufA ) : NULL );
+                    const PIX *srcPixB = pixelInComponents<PIX, nComponents, maxValue>( static_cast<const PIX *>(_srcImgB ? _srcImgB->getPixelAddress(x, y) : NULL), _srcNCompsB, bufB );
 
 
                     float b = 0.;
@@ -934,7 +1060,7 @@ private:
                             }
                         }
 
-                        mergePixelVersioned<f, nComponents>(_majorVersion, _alphaMasking, tmpA, a, tmpB, b, tmpPix);
+                        mergePixel(_majorVersion, _alphaMasking, tmpA, a, tmpB, b, tmpPix);
                     } else {
                         // everything is black and transparent
                         for (int c = 0; c < nComponents; ++c) {
@@ -945,7 +1071,7 @@ private:
                     for (std::size_t i = 1; i < _srcImgAs.size(); ++i) {
                         // process the other connected A inputs
 
-                        srcPixA = (const PIX *)  (_srcImgAs[i] ? _srcImgAs[i]->getPixelAddress(x, y) : 0);
+                        srcPixA = pixelInComponents<PIX, nComponents, maxValue>( static_cast<const PIX *>(_srcImgAs[i] ? _srcImgAs[i]->getPixelAddress(x, y) : NULL), _srcNCompsAs[i], bufA );
 
                         // Since version 3, like the first A input, the other A inputs are
                         // merged as transparent black outside of their image.
@@ -969,7 +1095,7 @@ private:
                                 b = 1.;
                             }
 
-                            mergePixelVersioned<f, nComponents>(_majorVersion, _alphaMasking, tmpA, a, tmpPix, b, tmpPix);
+                            mergePixel(_majorVersion, _alphaMasking, tmpA, a, tmpPix, b, tmpPix);
                         }
                     }
 
@@ -980,7 +1106,7 @@ private:
                         tmpPix[c] *= maxValue;
                     }
 
-                    ofxsMaskMixPix<PIX, nComponents, maxValue, true>(tmpPix, x, y, srcPixB, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix);
+                    ofxsMaskMixPix<PIX, nComponents, maxValue, true>(tmpPix, x, y, srcPixB, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe);
                     for (int c = 0; c < nComponents; ++c) {
                         if (!_outputChannels[nComponents > 1 ? c : 3]) {
                             dstPix[c] = srcPixB ? srcPixB[c] : 0;
@@ -1046,6 +1172,7 @@ public:
         _mix = fetchDoubleParam(kParamMix);
         _maskApply = ( ofxsMaskIsAlwaysConnected( OFX::getImageEffectHostDescription() ) && paramExists(kParamMaskApply) ) ? fetchBooleanParam(kParamMaskApply) : 0;
         _maskInvert = fetchBooleanParam(kParamMaskInvert);
+        _maskFringe = ( paramExists(kParamMaskFringe) ? fetchBooleanParam(kParamMaskFringe) : NULL );
         assert(_mix && _maskInvert);
 
         _aChannels[0] = fetchBooleanParam(kParamAChannelsR);
@@ -1067,7 +1194,7 @@ public:
         assert(_outputChannels[0] && _outputChannels[1] && _outputChannels[2] && _outputChannels[3]);
 
         {
-            MergingFunctionEnum operation = (MergingFunctionEnum)_operation->getValue();
+            MergingFunctionEnum operation = ofxsChoiceToEnum(_operation->getValue(), eMergeXOR).value_or(getDefaultOperation(_pluginType)); // also for a value that is not an option
             // depending on the operation, enable/disable alpha masking
             _alphaMasking->setEnabled( MergeImages2D::isMaskable(operation) );
             _operationString->setValue( MergeImages2D::getOperationString(operation) );
@@ -1090,17 +1217,17 @@ private:
     virtual void changedParam(const InstanceChangedArgs &args, const std::string &paramName) OVERRIDE FINAL;
 
     /* set up and run a processor */
-    void setupAndProcess(MergeProcessorBase &, const RenderArguments &args, bool renderRotoMask);
+    void setupAndProcess(MergeProcessorBase &, const RenderArguments &args, bool renderRotoMask, Image& dst);
 
     virtual bool isIdentity(const IsIdentityArguments &args, Clip * &identityClip, double &identityTime, int& view, std::string& plane) OVERRIDE FINAL;
     virtual void getClipPreferences(ClipPreferencesSetter &clipPreferences) OVERRIDE FINAL;
 
 private:
     template<int nComponents>
-    void renderForComponents(const RenderArguments &args, bool renderRotoMask);
+    void renderForComponents(const RenderArguments &args, bool renderRotoMask, Image& dst);
 
     template <class PIX, int nComponents, int maxValue>
-    void renderForBitDepth(const RenderArguments &args, bool renderRotoMask);
+    void renderForBitDepth(const RenderArguments &args, bool renderRotoMask, Image& dst);
 
     MergePluginEnum _pluginType;
     // do not need to delete these, the ImageEffect is managing them for us
@@ -1116,6 +1243,7 @@ private:
     DoubleParam* _mix;
     BooleanParam* _maskApply;
     BooleanParam* _maskInvert;
+    BooleanParam* _maskFringe; // NULL if there is none (kParamMaskFringe is opt-in)
     BooleanParam* _aChannels[4];
     BooleanParam* _bChannels[4];
     BooleanParam* _outputChannels[4];
@@ -1322,39 +1450,17 @@ fetchRotoMaskPlane(Clip* clip,
 void
 MergePlugin::setupAndProcess(MergeProcessorBase &processor,
                              const RenderArguments &args,
-                             bool renderRotoMask)
+                             bool renderRotoMask,
+                             Image& dst)
 {
     const double time = args.time;
 
 
     std::string rotoMaskOfxPlaneStr = getRotoMaskPlaneOFXString();
 
-    Image* dstImage = 0;
-    if (_pluginType != eMergePluginRoto || !renderRotoMask) {
-        dstImage = _dstClip->fetchImage(time);
-    } else {
-        dstImage = _dstClip->fetchImagePlane(args.time, args.renderView, rotoMaskOfxPlaneStr.c_str());
-    }
-    auto_ptr<Image> dst(dstImage);
-
-    // If the plug-in is eMergePluginRoto, we can produce a RotoMask but don't necessarily produce a Color plane.
-    if ( !dst.get() ) {
-        throwSuiteStatusException(kOfxStatFailed);
-    }
-    BitDepthEnum dstBitDepth = _dstClip->getPixelDepth();
-    PixelComponentEnum dstComponents  = _dstClip->getPixelComponents();
-    if (dst.get() && _pluginType != eMergePluginRoto) {
-        // Only check if the plug-in is not multi-planar, because the RotoMask plane may not necessariy have the same properties
-        // as the color plane.
-        if ( ( dstBitDepth != dst->getPixelDepth() ) ||
-            ( dstComponents !=  dst->getPixelComponents()) ) {
-            setPersistentMessage(Message::eMessageError, "", "OFX Host gave image with wrong depth or components");
-            throwSuiteStatusException(kOfxStatFailed);
-        }
-# ifndef NDEBUG
-        checkBadRenderScaleOrField(dst, args);
-# endif
-    }
+    // the inputs must have the Output image's depth (Merge doesn't support multiple clip depths), and they are
+    // read in its components whatever theirs (pixelInComponents)
+    const BitDepthEnum dstBitDepth = dst.getPixelDepth();
     auto_ptr<const Image> srcB( ( !renderRotoMask && _srcClipB && _srcClipB->isConnected() ) ?
                                     _srcClipB->fetchImage(time) : 0 );
     OptionalImagesHolder_RAII srcAs;
@@ -1382,7 +1488,7 @@ MergePlugin::setupAndProcess(MergeProcessorBase &processor,
 #                 endif
                         BitDepthEnum srcBitDepth      = srcA->getPixelDepth();
                         PixelComponentEnum srcComponents = srcA->getPixelComponents();
-                        if ( (srcBitDepth != dstBitDepth) || (srcComponents != dstComponents) ) {
+                        if ( (srcBitDepth != dstBitDepth) || !OFX_COMPONENTS_OK(srcComponents) ) {
                             throwSuiteStatusException(kOfxStatErrImageFormat);
                         }
                     }
@@ -1405,7 +1511,7 @@ MergePlugin::setupAndProcess(MergeProcessorBase &processor,
 # endif
         BitDepthEnum srcBitDepth      = srcB->getPixelDepth();
         PixelComponentEnum srcComponents = srcB->getPixelComponents();
-        if ( (srcBitDepth != dstBitDepth) || (srcComponents != dstComponents) ) {
+        if ( (srcBitDepth != dstBitDepth) || !OFX_COMPONENTS_OK(srcComponents) ) {
             throwSuiteStatusException(kOfxStatErrImageFormat);
         }
     }
@@ -1434,6 +1540,7 @@ MergePlugin::setupAndProcess(MergeProcessorBase &processor,
 
     bool maskInvert = _maskInvert->getValueAtTime(time);
     processor.setMaskInvert(maskInvert);
+    processor.setMaskFringe( (_maskFringe && _maskFringe->getValueAtTime(time)) );
 
     // do we do masking
     if (doMasking) {
@@ -1452,7 +1559,7 @@ MergePlugin::setupAndProcess(MergeProcessorBase &processor,
 #endif
     }
 
-    processor.setDstImg( dst.get() );
+    processor.setDstImg(&dst);
 
 
     auto_ptr<const Image> rotoMaskB(rotoMaskImgB);
@@ -1483,21 +1590,21 @@ MergePlugin::setupAndProcess(MergeProcessorBase &processor,
 
 template<int nComponents>
 void
-MergePlugin::renderForComponents(const RenderArguments &args, bool renderRotoMask)
+MergePlugin::renderForComponents(const RenderArguments &args, bool renderRotoMask, Image& dst)
 {
-    BitDepthEnum dstBitDepth    = _dstClip->getPixelDepth();
+    BitDepthEnum dstBitDepth    = dst.getPixelDepth();
 
     switch (dstBitDepth) {
     case eBitDepthUByte: {
-        renderForBitDepth<unsigned char, nComponents, 255>(args, renderRotoMask);
+        renderForBitDepth<unsigned char, nComponents, 255>(args, renderRotoMask, dst);
         break;
     }
     case eBitDepthUShort: {
-        renderForBitDepth<unsigned short, nComponents, 65535>(args, renderRotoMask);
+        renderForBitDepth<unsigned short, nComponents, 65535>(args, renderRotoMask, dst);
         break;
     }
     case eBitDepthFloat: {
-        renderForBitDepth<float, nComponents, 1>(args, renderRotoMask);
+        renderForBitDepth<float, nComponents, 1>(args, renderRotoMask, dst);
         break;
     }
     default:
@@ -1507,148 +1614,26 @@ MergePlugin::renderForComponents(const RenderArguments &args, bool renderRotoMas
 
 template <class PIX, int nComponents, int maxValue>
 void
-MergePlugin::renderForBitDepth(const RenderArguments &args, bool renderRotoMask)
+MergePlugin::renderForBitDepth(const RenderArguments &args, bool renderRotoMask, Image& dst)
 {
     const double time = args.time;
-    MergingFunctionEnum operation = (MergingFunctionEnum)_operation->getValueAtTime(time);
-
-    auto_ptr<MergeProcessorBase> fred;
-
-    switch (operation) {
-    case eMergeATop:
-        fred.reset( new MergeProcessor<eMergeATop, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeAverage:
-        fred.reset( new MergeProcessor<eMergeAverage, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeColorBurn:
-        fred.reset( new MergeProcessor<eMergeColorBurn, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeColorDodge:
-        fred.reset( new MergeProcessor<eMergeColorDodge, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeConjointOver:
-        fred.reset( new MergeProcessor<eMergeConjointOver, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeCopy:
-        fred.reset( new MergeProcessor<eMergeCopy, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeDifference:
-        fred.reset( new MergeProcessor<eMergeDifference, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeDisjointOver:
-        fred.reset( new MergeProcessor<eMergeDisjointOver, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeDivide:
-        fred.reset( new MergeProcessor<eMergeDivide, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeExclusion:
-        fred.reset( new MergeProcessor<eMergeExclusion, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeFreeze:
-        fred.reset( new MergeProcessor<eMergeFreeze, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeFrom:
-        fred.reset( new MergeProcessor<eMergeFrom, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeGeometric:
-        fred.reset( new MergeProcessor<eMergeGeometric, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeGrainExtract:
-        fred.reset( new MergeProcessor<eMergeGrainExtract, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeGrainMerge:
-        fred.reset( new MergeProcessor<eMergeGrainMerge, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeHardLight:
-        fred.reset( new MergeProcessor<eMergeHardLight, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeHypot:
-        fred.reset( new MergeProcessor<eMergeHypot, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeIn:
-        fred.reset( new MergeProcessor<eMergeIn, PIX, nComponents, maxValue>(*this) );
-        break;
-    //case eMergeInterpolated:
-    //    fred.reset(new MergeProcessor<eMergeInterpolated, PIX, nComponents, maxValue>(*this));
-    //    break;
-    case eMergeMask:
-        fred.reset( new MergeProcessor<eMergeMask, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeMatte:
-        fred.reset( new MergeProcessor<eMergeMatte, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeMax:
-        fred.reset( new MergeProcessor<eMergeMax, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeMin:
-        fred.reset( new MergeProcessor<eMergeMin, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeMinus:
-        fred.reset( new MergeProcessor<eMergeMinus, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeMultiply:
-        fred.reset( new MergeProcessor<eMergeMultiply, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeOut:
-        fred.reset( new MergeProcessor<eMergeOut, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeOver:
-        fred.reset( new MergeProcessor<eMergeOver, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeOverlay:
-        fred.reset( new MergeProcessor<eMergeOverlay, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergePinLight:
-        fred.reset( new MergeProcessor<eMergePinLight, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergePlus:
-        fred.reset( new MergeProcessor<eMergePlus, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeReflect:
-        fred.reset( new MergeProcessor<eMergeReflect, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeScreen:
-        fred.reset( new MergeProcessor<eMergeScreen, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeSoftLight:
-        fred.reset( new MergeProcessor<eMergeSoftLight, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeStencil:
-        fred.reset( new MergeProcessor<eMergeStencil, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeUnder:
-        fred.reset( new MergeProcessor<eMergeUnder, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeXOR:
-        fred.reset( new MergeProcessor<eMergeXOR, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeHue:
-        fred.reset( new MergeProcessor<eMergeHue, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeSaturation:
-        fred.reset( new MergeProcessor<eMergeSaturation, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeColor:
-        fred.reset( new MergeProcessor<eMergeColor, PIX, nComponents, maxValue>(*this) );
-        break;
-    case eMergeLuminosity:
-        fred.reset( new MergeProcessor<eMergeLuminosity, PIX, nComponents, maxValue>(*this) );
-        break;
-    } // switch
-    assert( fred.get() );
-    if ( fred.get() ) {
-        setupAndProcess(*fred, args, renderRotoMask);
+    const std::optional<MergingFunctionEnum> operationChoice = ofxsChoiceToEnum(_operation->getValueAtTime(time), eMergeXOR);
+    if (!operationChoice) {
+        // not an option (a corrupt project, a buggy host): fail, rather than leave the output unwritten (#506)
+        setPersistentMessage(Message::eMessageError, "", "Unknown operation");
+        throwSuiteStatusException(kOfxStatFailed);
     }
+    clearPersistentMessage(); // the error above, if a previous render posted it
+    MergingFunctionEnum operation = *operationChoice;
+
+    MergeProcessor<PIX, nComponents, maxValue> processor(*this, operation);
+    setupAndProcess(processor, args, renderRotoMask, dst);
 } // MergePlugin::renderForBitDepth
 
 // the overridden render function
 void
 MergePlugin::render(const RenderArguments &args)
 {
-    // instantiate the render code based on the pixel depth of the dst clip
-    PixelComponentEnum dstComponents  = _dstClip->getPixelComponents();
-
     // (only for connected inputs: the properties of an unconnected clip have no meaning, e.g. hostDemo
     // gives it another depth)
     assert( kSupportsMultipleClipPARs   || !_srcClipAs[0]->isConnected() || _srcClipAs[0]->getPixelAspectRatio() == _dstClip->getPixelAspectRatio() );
@@ -1668,21 +1653,35 @@ MergePlugin::render(const RenderArguments &args)
         }
     }
 
-    if (renderRotoMask) {
-        dstComponents = ePixelComponentAlpha;
+    auto_ptr<Image> dst( ( (_pluginType != eMergePluginRoto) || !renderRotoMask ) ?
+                         _dstClip->fetchImage(args.time) :
+                         _dstClip->fetchImagePlane( args.time, args.renderView, getRotoMaskPlaneOFXString().c_str() ) );
+    // If the plug-in is eMergePluginRoto, we can produce a RotoMask but don't necessarily produce a Color plane.
+    if ( !dst.get() ) {
+        throwSuiteStatusException(kOfxStatFailed);
     }
+# ifndef NDEBUG
+    if (_pluginType != eMergePluginRoto) {
+        checkBadRenderScaleOrField(dst, args);
+    }
+# endif
 
+    // instantiate the render code based on the components and depth of the Output image, which may differ
+    // from the clip preferences (issue #487, see pixelInComponents)
+    const PixelComponentEnum dstComponents = renderRotoMask ? ePixelComponentAlpha : dst->getPixelComponents();
     if (dstComponents == ePixelComponentRGBA) {
-        renderForComponents<4>(args, renderRotoMask);
+        renderForComponents<4>( args, renderRotoMask, *dst );
     } else if (dstComponents == ePixelComponentRGB) {
-        renderForComponents<3>(args, renderRotoMask);
+        renderForComponents<3>( args, renderRotoMask, *dst );
 #ifdef OFX_EXTENSIONS_NATRON
     } else if (dstComponents == ePixelComponentXY) {
-        renderForComponents<2>(args, renderRotoMask);
+        renderForComponents<2>( args, renderRotoMask, *dst );
 #endif
+    } else if (dstComponents == ePixelComponentAlpha) {
+        renderForComponents<1>( args, renderRotoMask, *dst );
     } else {
-        assert(dstComponents == ePixelComponentAlpha);
-        renderForComponents<1>(args, renderRotoMask);
+        setPersistentMessage(Message::eMessageError, "", "OFX Host gave an Output image with unsupported components");
+        throwSuiteStatusException(kOfxStatErrImageFormat);
     }
 }
 
@@ -1691,10 +1690,8 @@ MergePlugin::getClipPreferences(ClipPreferencesSetter &clipPreferences)
 {
     PixelComponentEnum outputComps = getDefaultOutputClipComponents();
 
-    // The output of Merge should always have an alpha channel.
-    // For example, if B is RGB, B is considered transparent, so
-    // that outside of A the output should be transparent.
-    // Thus, if A and B are RGB, output should be RGBA.
+    // The output of Merge always has an alpha channel: if A and B are RGB, the output is RGBA
+    // (an RGB input is opaque, whether the host maps it or Merge reads it, see pixelInComponents).
     if (outputComps == ePixelComponentRGB) {
         outputComps = ePixelComponentRGBA;
     }
@@ -1719,7 +1716,7 @@ MergePlugin::changedParam(const InstanceChangedArgs &args,
                           const std::string &paramName)
 {
     if (paramName == kParamOperation) {
-        MergingFunctionEnum operation = (MergingFunctionEnum)_operation->getValueAtTime(args.time);
+        MergingFunctionEnum operation = ofxsChoiceToEnum(_operation->getValueAtTime(args.time), eMergeXOR).value_or(getDefaultOperation(_pluginType)); // also for a value that is not an option
         // depending on the operation, enable/disable alpha masking
         _alphaMasking->setEnabled( MergeImages2D::isMaskable(operation) );
         _operationString->setValue( MergeImages2D::getOperationString(operation) );
@@ -1802,8 +1799,11 @@ MergePlugin::isIdentity(const IsIdentityArguments &args,
         return true;
     }
 
-    MergingFunctionEnum blendingOperator = (MergingFunctionEnum)_operation->getValueAtTime(args.time);
-    if ( !isIdentityForBOnlyVersioned( blendingOperator, getMajorVersion() ) ) {
+    const std::optional<MergingFunctionEnum> blendingOperator = ofxsChoiceToEnum(_operation->getValueAtTime(args.time), eMergeXOR);
+    if (!blendingOperator) {
+        return false; // not an option: the render fails on it
+    }
+    if ( !isIdentityForBOnlyVersioned( *blendingOperator, getMajorVersion() ) ) {
         // For most operators, we cannot be identity on regions where the A RoD does not intersect the render window.
         // E.g: multiply should produce black and transparent in B regions that do not intersect A
         return false;
@@ -2420,7 +2420,7 @@ MergePluginFactory<majorVersion,plugin>::describeInContext(ImageEffectDescriptor
         }
     }
 
-    ofxsMaskMixDescribeParams(desc, page);
+    ofxsMaskMixDescribeParams(desc, page, /*maskFringe=*/ true);
 } // >::describeInContext
 
 template<unsigned int majorVersion, MergePluginEnum plugin>

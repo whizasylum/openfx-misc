@@ -9,6 +9,8 @@
 # RENDERTEST_ONLY=ERE: only the renders whose label (the first field of the test
 # list below) matches the extended regular expression ERE, e.g. ^CImgConvolve.
 # RENDERTEST_TIMEOUT=N: kill a hostDemo run after N seconds (default 300).
+# RENDERTEST_MERGE_ALL=1: render every Merge operator in each of the Merge operator cases (about 400 renders
+# instead of 20, for .github/tools/crc-compare.sh, which sets it).
 # RENDERTEST_GPU=require: fail if hostDemo can't render with OpenGL (by default, the renders with
 # --gpu=opengl in their arguments are skipped then, see below).
 # RENDERTEST_KEEP=DIR (an empty or new DIR: the renders of an earlier run would stay mixed in):
@@ -19,7 +21,7 @@
 # RENDERTEST_KEEP_IMAGES=1 also keeps its output images (out.*). The status is "label (depth)|"
 # followed by ok=1 or ok=0 (whether the render passed its checks, before the known bugs and the
 # expected errors are applied), ref=failed (a reference render failed: not rendered, no report) or
-# skipped (no OpenGL: not rendered, no report).
+# skipped (no OpenGL, or no generator context: not rendered, no report).
 # .github/tools/crc-compare.sh uses it to check that two builds render bit-identical outputs.
 # The plugins are the *.ofx.bundle found under the DIRs, e.g. a CMake install prefix
 # (cmake --install build --prefix DIR). A bundle found twice is an error.
@@ -187,11 +189,11 @@ cd "$work"
 # PF (RGB, so opaque), black except a white 32x16 rectangle at (10,8).
 python3 -I - << 'EOF2'
 import struct
-def pfm(name, w, h, val):
-    # a W x H PF whose channel C at pixel (X, Y) is VAL(X, Y, C)
-    pix = [val(x, y, c) for y in range(h) for x in range(w) for c in range(3)]
+def pfm(name, w, h, val, nc=3):
+    # a W x H PF (or Pf if NC is 1) whose channel C at pixel (X, Y) is VAL(X, Y, C)
+    pix = [val(x, y, c) for y in range(h) for x in range(w) for c in range(nc)]
     with open(name, "wb") as f:
-        f.write(b"PF\n%d %d\n-1.0\n" % (w, h) + struct.pack("<%df" % len(pix), *pix))
+        f.write(b"%s\n%d %d\n-1.0\n" % (b"PF" if nc == 3 else b"Pf", w, h) + struct.pack("<%df" % len(pix), *pix))
 pfm("autocrop.pfm", 64, 48, lambda x, y, c: 1. if 10 <= x < 42 and 8 <= y < 24 else 0.)
 # convsrc.pfm: a 720x576 PF (not a power of two) with pseudo-random values in [0,1), different in
 # each channel; convk.pfm: a 7x5 PF kernel, positive, not symmetric, different in each channel
@@ -200,6 +202,8 @@ pfm("convsrc.pfm", 720, 576, lambda x, y, c: ((x * 7919 + y * 104729 + c * 4099)
 pfm("convk.pfm", 7, 5, lambda x, y, c: 1. + ((x * 3 + y * 5 + c * 7) % 11))
 # vramp.pfm: a 720x576 PF vertical ramp, (y + 0.5) / 576 at row y (for the Y axis of GodRays scale 0)
 pfm("vramp.pfm", 720, 576, lambda x, y, c: (y + 0.5) / 576.)
+# vramp32.pfm: a 32x32 PF vertical ramp, (y + 0.5) / 32 at row y (the quarter turns at PAR 16/15, #492)
+pfm("vramp32.pfm", 32, 32, lambda x, y, c: (y + 0.5) / 32.)
 # impulse.pfm: a 64x48 PF, black except a white pixel at (32,24) (for the "max" check of a blur);
 # delta.pfm: a 1x1 PF kernel (for the "conv" check of an output that must be its input)
 pfm("impulse.pfm", 64, 48, lambda x, y, c: 1. if (x, y) == (32, 24) else 0.)
@@ -214,6 +218,14 @@ pfm("diffb.pfm", 64, 48, lambda x, y, c: (0.5, 0.5, 0.25)[c])
 pfm("kimpulse.pfm", 64, 64, lambda x, y, c: 1. if (x, y) == (32, 32) else 0.)
 # mirror65.pfm: a 65x8 PF (an odd width), white at x 0 to 9, black elsewhere (Mirror at render scale 0.5)
 pfm("mirror65.pfm", 65, 8, lambda x, y, c: 1. if x < 10 else 0.)
+# mergea.pfm, mergeb.pfm (and their alphas, mergea.alpha.pfm, mergeb.alpha.pfm): 48x32 PF pseudo-random
+# colours from -1 to 3 and alphas from -0.5 to 1.5, different in each channel; mergem.alpha.pfm: a 48x32 Pf mask
+# from 0 to 1 (the Merge operators, below)
+pfm("mergea.pfm", 48, 32, lambda x, y, c: -1. + 4. * ((x * 7919 + y * 104729 + c * 4099) % 101) / 100.)
+pfm("mergea.alpha.pfm", 48, 32, lambda x, y, c: -0.5 + 2. * ((x * 3571 + y * 7) % 41) / 40., 1)
+pfm("mergeb.pfm", 48, 32, lambda x, y, c: -1. + 4. * ((x * 104729 + y * 7919 + c * 6007) % 103) / 102.)
+pfm("mergeb.alpha.pfm", 48, 32, lambda x, y, c: -0.5 + 2. * ((x * 13 + y * 3571) % 43) / 42., 1)
+pfm("mergem.alpha.pfm", 48, 32, lambda x, y, c: ((x * 31 + y * 17) % 37) / 36., 1)
 # bilat.pfm: a 64x48 PF, a white line at x 30 to 33 on a textured grey (0.2 to 0.3, mean 0.25), for
 # the edge-preserving smoothing of the bilateral filters
 pfm("bilat.pfm", 64, 48,
@@ -258,9 +270,9 @@ for m in r.get("messages") or []:
 renders = r.get("renders") or []
 nframes = int(refs.get("frames", 2))
 # hostDemo is built with the OFX_EXTENSIONS_* of the plugins (by -DOFX_BUILD_HOSTDEMO=ON,
-# or above with openfx's defaults): it always renders views 0 and 1 of each frame (the
-# report has no view count; one view with --ofx14 and --ofx11). The expectations are checked
-# on view 0.
+# or above with openfx's defaults): it renders views 0 and 1 of each frame (the report has no
+# view count; one view with --ofx14 and --ofx11, the given views with --views). The expectations
+# are checked on view 0.
 nviews = int(refs.get("views", 2))
 views = [k.get("view") or 0 for k in renders]
 if len(renders) != nframes * nviews or views != list(range(nviews)) * nframes:
@@ -535,6 +547,15 @@ hostdemo() {
     return "$status"
 }
 
+# Does hostDemo have the generator context (-c generator, openfx#484)? Its usage says so. Without
+# it, the renders in the generator context are skipped.
+gen_ok=0
+if ( run_with_timeout "$RENDERTEST_TIMEOUT" "$HOSTDEMO" -h 2>&1 || true ) | grep -q 'filter|general|generator'; then
+    gen_ok=1
+else
+    echo "note: hostDemo has no -c generator: the renders in the generator context are skipped"
+fi
+
 # Does hostDemo render with OpenGL here (--gpu=opengl: openfx#367, built with
 # OFX_HOSTSUPPORT_OPENGL, with an OpenGL context)? An older hostDemo rejects the option, one built
 # without it says so, one without a context warns: all name the option. A capable one only says
@@ -561,8 +582,10 @@ fi
 # the three depths, except the CImg plugins (float only: the other depths are
 # mapped to float, which the float render already tests).
 # Generators are rendered in the general context with their optional Source
-# clip disconnected (hostDemo has no generator context). Optional Mask clips
-# are disconnected, except where a mask is tested.
+# clip disconnected, and a few in the generator context too (hostDemo -c
+# generator, openfx#484: skipped with an older hostDemo), where the RoD
+# defaults to the project extent. Optional Mask clips are disconnected, except
+# where a mask is tested.
 # Parameters are set in canonical coordinates (the normalized coordinate
 # system only applies to their defaults).
 # Filters that could pass by copying an input are checked with changed:Clip
@@ -656,6 +679,20 @@ tests=(
     "Radial|net.sf.openfx.Radial|general|*|nonconst||-i Source=none -i Mask=none"
     "Ramp|net.sf.openfx.Ramp|general|*|nonconst||-i Source=none -i Mask=none"
     "DiscBlades|net.sf.openfx.DiscBlades|general|*|nonconst||-i Source=none"
+    # the generator context (hostDemo -c generator): the optional Source is disconnected, and the
+    # RoD is the project extent (720x576 pixels), as in the general context without Source
+    "Constant generator|net.sf.openfx.ConstantPlugin|generator|*|mean=1,0,1,0.5+bounds=0,0,720,576||-i Source=none color=1,0,1,0.5"
+    "CheckerBoard generator|net.sf.openfx.CheckerBoardPlugin|generator|*|nonconst+bounds=0,0,720,576||-i Source=none"
+    "ColorBars generator|net.sf.openfx.ColorBars|generator|*|nonconst+bounds=0,0,720,576||-i Source=none"
+    "ColorWheel generator|net.sf.openfx.ColorWheel|generator|*|nonconst||-i Source=none"
+    "Rand generator|net.sf.openfx.Noise|generator|*|nonconst||-i Source=none"
+    "Rectangle generator|net.sf.openfx.Rectangle|generator|*|nonconst||-i Source=none -i Mask=none bottomLeft=100,100 size=300,200"
+    "Radial generator|net.sf.openfx.Radial|generator|*|nonconst||-i Source=none -i Mask=none"
+    "Ramp generator|net.sf.openfx.Ramp|generator|*|nonconst||-i Source=none -i Mask=none"
+    "DiscBlades generator|net.sf.openfx.DiscBlades|generator|*|nonconst||-i Source=none"
+    # Plasma has no Source in the generator context (CImgFilter), and its Offset defaults to 0.5
+    # there: the plasma is around grey, not added to an input
+    "Plasma generator|net.sf.cimg.CImgPlasma|generator|float|nonconst+bounds=0,0,720,576||"
     # filters. Invert also inverts alpha by default.
     "Invert solid|net.sf.openfx.Invert|filter|*|mean=0.75,0.5,0,0||-i Source=solid:0.25,0.5,1,1 -i Mask=none"
     "Invert checker|net.sf.openfx.Invert|filter|*|nonconst+changed:Source||-i Source=checker:16 -i Mask=none"
@@ -1083,6 +1120,10 @@ tests=(
     # transparent) inside and Color 1 (white) outside; Premultiply sets the Source RGB to black outside of the
     # shape (with nothing drawn), or inside with Invert; Replace draws on black in the drawn channels (here inside
     # and outside). With Replace and an opaque Source, the output is premultiplied (UnPremultiplied without Replace).
+    # Expand RoD with a connected Source (#533), as Rectangle below: Radial 3 gives the union of the Source RoD and
+    # the ellipse's bounding box, with no transparent 1-pixel border; version 2 kept the border
+    "Radial expand RoD over Source|net.sf.openfx.Radial|general|*|bounds=90,100,450,300||-i Source=rod:96,100,384,300 -i Mask=none bottomLeft=192,100 size=288,200 --frames 0"
+    "Radial 2 expand RoD over Source|net.sf.openfx.Radial|general|*|bounds=90,99,451,301||-m 2 -i Source=rod:96,100,384,300 -i Mask=none bottomLeft=192,100 size=288,200 --frames 0"
     "Radial invert inside|net.sf.openfx.Radial|general|*|mean=0.5,0.5,0.5,1||-i Source=solid:0.5,0.5,0.5,1 -i Mask=none bottomLeft=100,100 size=200,200 softness=0 invert=1 --frames 0 --window 199,199,201,201"
     "Radial invert outside|net.sf.openfx.Radial|general|*|mean=1,1,1,1||-i Source=solid:0.5,0.5,0.5,1 -i Mask=none bottomLeft=100,100 size=200,200 softness=0 invert=1 --frames 0 --window 400,400,410,410"
     "Radial premultiply outside|net.sf.openfx.Radial|general|*|notidentity+mean=0,0,0,1||-i Source=solid:0.5,0.5,0.5,1 -i Mask=none bottomLeft=100,100 size=200,200 softness=0 color1=0,0,0,0 premultiply=1 --frames 0 --window 400,400,410,410"
@@ -1097,6 +1138,11 @@ tests=(
     "Rectangle premultiply outside|net.sf.openfx.Rectangle|general|*|notidentity+mean=0,0,0,1||-i Source=solid:0.5,0.5,0.5,1 -i Mask=none bottomLeft=100,100 size=200,200 color1=0,0,0,0 premultiply=1 --frames 0 --window 400,400,410,410"
     "Rectangle premultiply invert inside|net.sf.openfx.Rectangle|general|*|notidentity+mean=0,0,0,1||-i Source=solid:0.5,0.5,0.5,1 -i Mask=none bottomLeft=100,100 size=200,200 color1=0,0,0,0 premultiply=1 invert=1 --frames 0 --window 199,199,201,201"
     "Rectangle premultiply invert outside|net.sf.openfx.Rectangle|general|*|mean=0.5,0.5,0.5,1||-i Source=solid:0.5,0.5,0.5,1 -i Mask=none bottomLeft=100,100 size=200,200 color1=0,0,0,0 premultiply=1 invert=1 --frames 0 --window 400,400,410,410"
+    # Expand RoD with a connected Source (#533): a rectangle that reaches the Source bottom and top edges and passes
+    # its right edge (Source canonical 96,100,384,300, rectangle 192,100,480,300; PAR 16/15). Version 3 gives the
+    # union of both, with no transparent 1-pixel border around the rectangle; version 2 kept the border
+    "Rectangle expand RoD over Source|net.sf.openfx.Rectangle|general|*|bounds=90,100,450,300||-i Source=rod:96,100,384,300 -i Mask=none bottomLeft=192,100 size=288,200 --frames 0"
+    "Rectangle 2 expand RoD over Source|net.sf.openfx.Rectangle|general|*|bounds=90,99,451,301||-m 2 -i Source=rod:96,100,384,300 -i Mask=none bottomLeft=192,100 size=288,200 --frames 0"
     "Rectangle replace inside|net.sf.openfx.Rectangle|general|*|mean=0.2,0.2,0.2,0.5||-i Source=solid:0.5,0.5,0.5,1 -i Mask=none bottomLeft=100,100 size=200,200 color1=0.2,0.2,0.2,0.5 replace=1 --frames 0 --window 199,199,201,201"
     "Rectangle replace outside|net.sf.openfx.Rectangle|general|*|notidentity+mean=0,0,0,0||-i Source=solid:0.5,0.5,0.5,1 -i Mask=none bottomLeft=100,100 size=200,200 color1=0.2,0.2,0.2,0.5 replace=1 --frames 0 --window 400,400,410,410"
     "Rectangle premultiply replace opaque|net.sf.openfx.Rectangle|general|*|premult=PreMultiplied+notidentity||-i Source=file:autocrop.pfm#opaque -i Mask=none bottomLeft=10,8 size=32,16 premultiply=1 replace=1"
@@ -1202,6 +1248,39 @@ tests=(
     "Transform Sinc4 impulse row 34|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=-0.14423,-0.14423,-0.14423,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Sinc4 --frames 0 --window 32,34,33,35"
     "Transform Sinc4 clamp impulse|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=1,1,1,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Sinc4 clamp=1 --frames 0 --window 32,32,33,33"
     "Transform Sinc4 clamp impulse row 31|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0,0,0,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Sinc4 clamp=1 --frames 0 --window 32,31,33,32"
+    # the 2- and 4-tap filters, the same impulse: row 32 is the weight of the next pixel at d = 0.75, row 33
+    # that of the current one, times the x weight of the current pixel at d = 0 (1, but 8/9 for Mitchell,
+    # 2/3 for Parzen and 1/2 for Notch, which do not interpolate): the formulas of ofxsFilter.h. Transform
+    # renders this translation in two separable passes; IDistort, with a constant UV of (0, -0.25) (uvOffset
+    # subtracts 0.25), samples each pixel with ofxsFilterInterpolate2D (four channels at once, float RGBA)
+    "Transform Bilinear impulse|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0.75,0.75,0.75,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Bilinear --frames 0 --window 32,32,33,33"
+    "Transform Bilinear impulse row 33|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0.25,0.25,0.25,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Bilinear --frames 0 --window 32,33,33,34"
+    "Transform Keys impulse|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0.86719,0.86719,0.86719,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Keys --frames 0 --window 32,32,33,33"
+    "Transform Keys impulse row 33|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0.22656,0.22656,0.22656,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Keys --frames 0 --window 32,33,33,34"
+    "Transform Simon impulse|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0.87891,0.87891,0.87891,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Simon --frames 0 --window 32,32,33,33"
+    "Transform Simon impulse row 33|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0.26172,0.26172,0.26172,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Simon --frames 0 --window 32,33,33,34"
+    "Transform Rifman impulse|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0.89062,0.89062,0.89062,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Rifman --frames 0 --window 32,32,33,33"
+    "Transform Rifman impulse row 33|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0.29688,0.29688,0.29688,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Rifman --frames 0 --window 32,33,33,34"
+    "Transform Mitchell impulse|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0.69522,0.69522,0.69522,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Mitchell --frames 0 --window 32,32,33,33"
+    "Transform Mitchell impulse row 33|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0.22762,0.22762,0.22762,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Mitchell --frames 0 --window 32,33,33,34"
+    "Transform Parzen impulse|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0.40799,0.40799,0.40799,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Parzen --frames 0 --window 32,32,33,33"
+    "Transform Parzen impulse row 33|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0.21007,0.21007,0.21007,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Parzen --frames 0 --window 32,33,33,34"
+    "Transform Notch impulse|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0.24219,0.24219,0.24219,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Notch --frames 0 --window 32,32,33,33"
+    "Transform Notch impulse row 33|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0.17969,0.17969,0.17969,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Notch --frames 0 --window 32,33,33,34"
+    "IDistort Bilinear impulse|net.sf.openfx.IDistort|general|float|tol=1e-4+mean=0.75,0.75,0.75,1||-i Source=file:kimpulse.pfm -i UV=solid:0,0,0,1 -i Mask=none uvOffset=0,0.25 filter=Bilinear clamp=0 --frames 0 --window 32,32,33,33"
+    "IDistort Bilinear impulse row 33|net.sf.openfx.IDistort|general|float|tol=1e-4+mean=0.25,0.25,0.25,1||-i Source=file:kimpulse.pfm -i UV=solid:0,0,0,1 -i Mask=none uvOffset=0,0.25 filter=Bilinear clamp=0 --frames 0 --window 32,33,33,34"
+    "IDistort Keys impulse|net.sf.openfx.IDistort|general|float|tol=1e-4+mean=0.86719,0.86719,0.86719,1||-i Source=file:kimpulse.pfm -i UV=solid:0,0,0,1 -i Mask=none uvOffset=0,0.25 filter=Keys clamp=0 --frames 0 --window 32,32,33,33"
+    "IDistort Keys impulse row 33|net.sf.openfx.IDistort|general|float|tol=1e-4+mean=0.22656,0.22656,0.22656,1||-i Source=file:kimpulse.pfm -i UV=solid:0,0,0,1 -i Mask=none uvOffset=0,0.25 filter=Keys clamp=0 --frames 0 --window 32,33,33,34"
+    "IDistort Simon impulse|net.sf.openfx.IDistort|general|float|tol=1e-4+mean=0.87891,0.87891,0.87891,1||-i Source=file:kimpulse.pfm -i UV=solid:0,0,0,1 -i Mask=none uvOffset=0,0.25 filter=Simon clamp=0 --frames 0 --window 32,32,33,33"
+    "IDistort Simon impulse row 33|net.sf.openfx.IDistort|general|float|tol=1e-4+mean=0.26172,0.26172,0.26172,1||-i Source=file:kimpulse.pfm -i UV=solid:0,0,0,1 -i Mask=none uvOffset=0,0.25 filter=Simon clamp=0 --frames 0 --window 32,33,33,34"
+    "IDistort Rifman impulse|net.sf.openfx.IDistort|general|float|tol=1e-4+mean=0.89062,0.89062,0.89062,1||-i Source=file:kimpulse.pfm -i UV=solid:0,0,0,1 -i Mask=none uvOffset=0,0.25 filter=Rifman clamp=0 --frames 0 --window 32,32,33,33"
+    "IDistort Rifman impulse row 33|net.sf.openfx.IDistort|general|float|tol=1e-4+mean=0.29688,0.29688,0.29688,1||-i Source=file:kimpulse.pfm -i UV=solid:0,0,0,1 -i Mask=none uvOffset=0,0.25 filter=Rifman clamp=0 --frames 0 --window 32,33,33,34"
+    "IDistort Mitchell impulse|net.sf.openfx.IDistort|general|float|tol=1e-4+mean=0.69522,0.69522,0.69522,1||-i Source=file:kimpulse.pfm -i UV=solid:0,0,0,1 -i Mask=none uvOffset=0,0.25 filter=Mitchell clamp=0 --frames 0 --window 32,32,33,33"
+    "IDistort Mitchell impulse row 33|net.sf.openfx.IDistort|general|float|tol=1e-4+mean=0.22762,0.22762,0.22762,1||-i Source=file:kimpulse.pfm -i UV=solid:0,0,0,1 -i Mask=none uvOffset=0,0.25 filter=Mitchell clamp=0 --frames 0 --window 32,33,33,34"
+    "IDistort Parzen impulse|net.sf.openfx.IDistort|general|float|tol=1e-4+mean=0.40799,0.40799,0.40799,1||-i Source=file:kimpulse.pfm -i UV=solid:0,0,0,1 -i Mask=none uvOffset=0,0.25 filter=Parzen clamp=0 --frames 0 --window 32,32,33,33"
+    "IDistort Parzen impulse row 33|net.sf.openfx.IDistort|general|float|tol=1e-4+mean=0.21007,0.21007,0.21007,1||-i Source=file:kimpulse.pfm -i UV=solid:0,0,0,1 -i Mask=none uvOffset=0,0.25 filter=Parzen clamp=0 --frames 0 --window 32,33,33,34"
+    "IDistort Notch impulse|net.sf.openfx.IDistort|general|float|tol=1e-4+mean=0.24219,0.24219,0.24219,1||-i Source=file:kimpulse.pfm -i UV=solid:0,0,0,1 -i Mask=none uvOffset=0,0.25 filter=Notch clamp=0 --frames 0 --window 32,32,33,33"
+    "IDistort Notch impulse row 33|net.sf.openfx.IDistort|general|float|tol=1e-4+mean=0.17969,0.17969,0.17969,1||-i Source=file:kimpulse.pfm -i UV=solid:0,0,0,1 -i Mask=none uvOffset=0,0.25 filter=Notch clamp=0 --frames 0 --window 32,33,33,34"
     # a constant image stays constant (the weights sum to 1), also through CornerPin, Card3D and Reformat
     "Transform Lanczos6 rotate solid|net.sf.openfx.TransformPlugin|filter|*|mean=0.25,0.5,0.75,1||-i Source=solid:0.25,0.5,0.75,1 rotate=30 filter=Lanczos6 --frames 0 --window 200,200,400,300"
     "CornerPin Sinc4 solid|net.sf.openfx.CornerPinPlugin|filter|float|mean=0.25,0.5,0.75,1||-i Source=solid:0.25,0.5,0.75,1 filter=Sinc4 to2=700,30 --frames 0 --window 200,200,400,300"
@@ -1277,15 +1356,23 @@ tests=(
     #   sample falls on a pixel corner (the source x is 1798 - 4 x), with the same parity, 0. Before the
     #   exact quarter turns, the rounding of the translation gave a mix of 0 and 1 (mean 0.975) (#473);
     # - Impulse, rotation by 90 about the frame centre: the bounds are the exact ones (the RoD x edges,
-    #   94.9333 and 673.0667, are not ties) and the output is the rotated checker. With PAR 1.0667, some
-    #   samples fall exactly on a source pixel edge, where the tests/nuke reference takes the other pixel
-    #   (#492): the mean pins our choice, so update it when #492 is fixed.
+    #   94.9333 and 673.0667, are not ties) and the output is the rotated checker (no sample of this
+    #   one falls on a source pixel edge: #492 doesn't change it);
+    # - Impulse, rotation by 90 about the centre of a 32x32 image at PAR 16/15 (16 * 16/15, 16), as in
+    #   tests/nuke: output columns 8 and 23 sample source rows 24 and 8 exactly on their bottom edge.
+    #   The double rounding of the PAR put these positions just below the edge (23.999999999999996),
+    #   and Impulse took rows 23 and 7 (0.734375 and 0.234375), unlike the tests/nuke reference; a
+    #   position within 1e-9 pixel of an edge is now on it (SupportExt #334, #492).
     # Card3D builds its own rotations (Rotate, and the camera's Window Roll) with the same exact sine
     # and cosine (#473); with its defaults, it renders these as Transform does.
     "Transform rotate 180 scale 0.25 impulse checker|net.sf.openfx.TransformPlugin|filter|float|range=0,0||-i Source=checker:1 rotate=180 scale=0.25,0.25 center=0,0 filter=Impulse --frames 0 --window -100,-100,-60,-60"
     "Transform rotate 270 box checker|net.sf.openfx.TransformPlugin|filter|float|tol=2e-6+mean=0.4972376,0.4972376,0.4972376,0.4972376||-i Source=checker:1 rotate=270 center=360.5,288 filter=Box --frames 0"
     "Transform rotate 180 scale 0.25 centred impulse checker|net.sf.openfx.TransformPlugin|filter|float|range=0,0+bounds=269,215,451,361||-i Source=checker:1 rotate=180 scale=0.25,0.25 filter=Impulse --frames 0"
     "Transform rotate 90 centred impulse checker|net.sf.openfx.TransformPlugin|filter|float|bounds=89,0,631,576+tol=1e-6+mean=0.4981550,0.4981550,0.4981550,0.4981550||-i Source=checker:1 rotate=90 filter=Impulse --frames 0"
+    "Transform rotate 90 PAR tie impulse column 8|net.sf.openfx.TransformPlugin|filter|float|tol=1e-6+mean=0.765625,0.765625,0.765625,1||-i Source=file:vramp32.pfm rotate=90 center=17.066666666666666,16 filter=Impulse --frames 0 --window 8,4,9,28"
+    "Transform rotate 90 PAR tie impulse column 23|net.sf.openfx.TransformPlugin|filter|float|tol=1e-6+mean=0.265625,0.265625,0.265625,1||-i Source=file:vramp32.pfm rotate=90 center=17.066666666666666,16 filter=Impulse --frames 0 --window 23,4,24,28"
+    "Card3D rotate 90 PAR tie impulse column 8|net.sf.openfx.Card3D|filter|float|tol=1e-6+mean=0.765625,0.765625,0.765625,1||-i Source=file:vramp32.pfm format=Size size=34.13333333333333,32 cardRotate=0,0,90 filter=Impulse --frames 0 --window 8,4,9,28"
+    "Card3D rotate 90 PAR tie impulse column 23|net.sf.openfx.Card3D|filter|float|tol=1e-6+mean=0.265625,0.265625,0.265625,1||-i Source=file:vramp32.pfm format=Size size=34.13333333333333,32 cardRotate=0,0,90 filter=Impulse --frames 0 --window 23,4,24,28"
     "Card3D rotate 180 scale 0.25 impulse checker|net.sf.openfx.Card3D|filter|float|range=0,0+bounds=269,215,451,361||-i Source=checker:1 cardRotate=0,0,180 cardUniformScale=0.25 filter=Impulse --frames 0"
     "Card3D rotate 90 impulse checker|net.sf.openfx.Card3D|filter|float|bounds=89,0,631,576+tol=1e-6+mean=0.4981550,0.4981550,0.4981550,0.4981550||-i Source=checker:1 cardRotate=0,0,90 filter=Impulse --frames 0"
     # Regression (SupportExt #257, fixed in #261): a transform that can't be computed renders black:
@@ -1315,6 +1402,23 @@ tests=(
     "Transform prefilter Lanczos6 edge RoD corner tile|net.sf.openfx.TransformPlugin|filter|float|nonconst+tile||-i Source=checker:3 scale=0.3,0.3 rotate=15 filter=Lanczos6 downscaleFiltering=Exact black_outside=0 --frames 0 --window 234,375,254,398"
     "CornerPin prefilter Lanczos6 black outside tile|net.sf.openfx.CornerPinPlugin|filter|float|nonconst+tile||-i Source=checker:3 to1=250,200 to2=470,190 to3=460,380 to4=260,370 filter=Lanczos6 downscaleFiltering=Exact black_outside=1 --frames 0 --window 0,0,300,250"
     "CornerPin prefilter Lanczos6 edge tile|net.sf.openfx.CornerPinPlugin|filter|float|nonconst+tile||-i Source=checker:3 to1=250,200 to2=470,190 to3=460,380 to4=260,370 filter=Lanczos6 downscaleFiltering=Exact black_outside=0 --frames 0 --window 230,180,330,260"
+    # Extend Edges (#534, https://github.com/NatronGitHub/openfx-supportext/pull/346), off by default: with Black
+    # Outside off, the RoD is the transformed source RoD, here the 720x576 source scaled by 0.5 about its centre
+    # (180,144,540,432). Checked, the RoD also covers the source RoD (0,0,720,576), filled by repeating the edge
+    # pixels of the transformed image: a solid source gives a solid output, also in the corner outside the
+    # transformed image, and a tile there matches the full render. With Black Outside on, Extend Edges changes
+    # nothing. hostDemo's pixel aspect ratio is 16/15, so a translation of 200 is 187.5 pixels (the RoD ends at
+    # 908), and the CornerPin "to" points at x 200 and 560 are pixels 187.5 and 525.
+    "Transform extend edges default off|net.sf.openfx.TransformPlugin|filter|float|value:extendEdges=0+bounds=180,144,540,432||-i Source=solid:0.25,0.5,0.75,1 scale=0.5,0.5 black_outside=0 --frames 0"
+    "Transform extend edges scale 0.5|net.sf.openfx.TransformPlugin|filter|float|bounds=0,0,720,576+tol=1e-6+mean=0.25,0.5,0.75,1||-i Source=solid:0.25,0.5,0.75,1 scale=0.5,0.5 black_outside=0 extendEdges=1 --frames 0"
+    "Transform extend edges corner|net.sf.openfx.TransformPlugin|filter|float|bounds=0,0,100,80+tol=1e-6+mean=0.25,0.5,0.75,1||-i Source=solid:0.25,0.5,0.75,1 scale=0.5,0.5 black_outside=0 extendEdges=1 --frames 0 --window 0,0,100,80"
+    "Transform extend edges translate|net.sf.openfx.TransformPlugin|filter|float|bounds=0,0,908,576+tol=1e-6+mean=0.25,0.5,0.75,1||-i Source=solid:0.25,0.5,0.75,1 translate=200,0 black_outside=0 extendEdges=1 --frames 0 --window -100,-100,1100,700"
+    "Transform extend edges tile|net.sf.openfx.TransformPlugin|filter|float|nonconst+tile+bounds=0,0,200,150||-i Source=checker:3 scale=0.5,0.5 rotate=15 filter=Lanczos6 black_outside=0 extendEdges=1 --frames 0 --window 0,0,200,150"
+    "Transform extend edges black outside|net.sf.openfx.TransformPlugin|filter|float|bounds=179,143,541,433||-i Source=solid:0.25,0.5,0.75,1 scale=0.5,0.5 black_outside=1 extendEdges=1 --frames 0"
+    "TransformMasked extend edges scale 0.5|net.sf.openfx.TransformMaskedPlugin|general|float|value:extendEdges=1+bounds=0,0,720,576+tol=1e-6+mean=0.25,0.5,0.75,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none scale=0.5,0.5 black_outside=0 extendEdges=1 --frames 0"
+    "CornerPin extend edges default off|net.sf.openfx.CornerPinPlugin|filter|float|value:extendEdges=0+bounds=187,150,525,430||-i Source=solid:0.25,0.5,0.75,1 to1=200,150 to2=560,150 to3=560,430 to4=200,430 black_outside=0 --frames 0"
+    "CornerPin extend edges|net.sf.openfx.CornerPinPlugin|filter|float|bounds=0,0,720,576+tol=1e-6+mean=0.25,0.5,0.75,1||-i Source=solid:0.25,0.5,0.75,1 to1=200,150 to2=560,150 to3=560,430 to4=200,430 black_outside=0 extendEdges=1 --frames 0"
+    "CornerPinMasked extend edges|net.sf.openfx.CornerPinMaskedPlugin|general|float|bounds=0,0,720,576+tol=1e-6+mean=0.25,0.5,0.75,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none to1=200,150 to2=560,150 to3=560,430 to4=200,430 black_outside=0 extendEdges=1 --frames 0"
     "CImgBlur scale 0.5|net.sf.cimg.CImgBlur|filter|float|mean=0.497,0.497,0.497,0.497||-i Source=checker:8 -i Mask=none size=5,5 expandRoD=0 --scale 0.5"
     # filter=2: Box (FIR). The default IIR filters have an infinite support, so
     # their tiles differ slightly (up to 0.003) from the full render.
@@ -1426,6 +1530,22 @@ tests=(
     "Merge range from A, no A|net.sf.openfx.MergePlugin|general|float|timedomain=default||-i A=none -i B=ramp -i Mask=none rangeFrom=A --frames 0"
     "Merge range, filter context (host default: getTimeDomain is general context only)|net.sf.openfx.MergePlugin|filter|float|timedomain=default||-i A=checker:16 -i Source=ramp -i Mask=none --frames 0"
     "Merge 2 range, host default|net.sf.openfx.MergePlugin|general|float|timedomain=default||-m 2 -i A=checker:16 -i B=ramp -i Mask=none --frames 0"
+    # Merge in the general context (#487): Alpha inputs alone give an Alpha Output (A over B, alpha 0.5 +
+    # 0.6 x 0.5 = 0.8); an Alpha A with an RGBA B gives RGBA, with A mapped to RGBA by the host (hostDemo
+    # maps Alpha to (a, a, a, a): 0.5 + 0.3 x 0.5 = 0.65).
+    "Merge general Alpha inputs|net.sf.openfx.MergePlugin|general|float|comps=Alpha+mean=0.8||-i A=solid:0.4,0.4,0.4,0.5#alpha -i B=solid:0.3,0.3,0.3,0.6#alpha -i Mask=none --frames 0"
+    "Merge general Alpha A, RGBA B|net.sf.openfx.MergePlugin|general|*|comps=RGBA+mean=0.65,0.65,0.65,0.8||-i A=solid:0.4,0.4,0.4,0.5#alpha -i B=solid:0.3,0.3,0.3,0.6 -i Mask=none --frames 0"
+    # A host that doesn't remap the inputs (hostDemo --keep-components=inputs, openfx#478): Merge reads each
+    # input in the Output's components (before, the render failed with kOfxStatErrImageFormat). An unmapped
+    # Alpha input is (0, 0, 0, a), so its RGB is 0, not the (a, a, a, a) of hostDemo's own mapping above:
+    # an Alpha A over an RGBA B is 0 + 0.3 x 0.5 = 0.15 (0.65 mapped), alpha 0.8; an RGBA A over an Alpha B
+    # is 0.4 + 0 x 0.5 = 0.4, alpha 0.8. An unmapped RGB B is opaque: 0.4 + 0.3 x 0.5 = 0.55, alpha 1. In the
+    # filter context, the Output has the Source's components (Alpha), and an unmapped RGBA A gives its alpha:
+    # 0.5 + 0.6 x 0.5 = 0.8.
+    "Merge general unmapped Alpha A, RGBA B|net.sf.openfx.MergePlugin|general|*|comps=RGBA+mean=0.15,0.15,0.15,0.8||--keep-components=inputs -i A=solid:0.4,0.4,0.4,0.5#alpha -i B=solid:0.3,0.3,0.3,0.6 -i Mask=none --frames 0"
+    "Merge general RGBA A, unmapped Alpha B|net.sf.openfx.MergePlugin|general|*|comps=RGBA+mean=0.4,0.4,0.4,0.8||--keep-components=inputs -i A=solid:0.4,0.4,0.4,0.5 -i B=solid:0.3,0.3,0.3,0.6#alpha -i Mask=none --frames 0"
+    "Merge general RGBA A, unmapped RGB B|net.sf.openfx.MergePlugin|general|*|comps=RGBA+mean=0.55,0.55,0.55,1||--keep-components=inputs -i A=solid:0.4,0.4,0.4,0.5 -i B=solid:0.3,0.3,0.3,0.6#rgb -i Mask=none --frames 0"
+    "Merge filter unmapped RGBA A, Alpha Source|net.sf.openfx.MergePlugin|filter|*|comps=Alpha+mean=0.8||--keep-components=inputs -i A=solid:0.4,0.4,0.4,0.5 -i Source=solid:0.3,0.3,0.3,0.6#alpha -i Mask=none --frames 0"
     # ReConverge (checked on view 0, the left view): Shift Both, disparity 11 and offset 3: each
     # half is truncated separately (trunc(5.5) + trunc(1.5) = 6, where
     # trunc((11 + 3) / 2) would give 7), so the left view is shifted right by 6 pixels: the first
@@ -1435,6 +1555,56 @@ tests=(
     "ReConverge both per half|net.sf.openfx.reConvergePlugin|general|float|mean=0.4,0.4,0.4,0.4||-i Source=solid:1,1,1,1 -i Disparity=solid:11,0,0,1 convergeMode=2 offset=3 --frames 0 --window 0,0,10,10"
     "ReConverge tile|net.sf.openfx.reConvergePlugin|general|float|nonconst+tile||-i Source=ramp -i Disparity=solid:-2.75,0,0,1 convergeMode=2 offset=-3 --frames 0 --window 100,60,300,200"
     "ReConverge tile no disparity|net.sf.openfx.reConvergePlugin|general|*|nonconst+tile||-i Source=ramp -i Disparity=none convergeMode=1 offset=37.5 --frames 0 --window 100,60,300,200"
+    # The view params (#311), on hostDemo's default input at frame 4: view 0 is (4,0,0,1), view 1
+    # (0,4,4,1). With --ofx14, hostDemo has one view (view 0) and the view params change nothing. A
+    # view index beyond the host's views (7) is its last view (1).
+    "OneView default|net.sf.openfx.oneViewPlugin|filter|float|mean=4,0,0,1||-i Source=default --frames 4 --window 0,0,8,8"
+    "OneView view 1|net.sf.openfx.oneViewPlugin|filter|float|mean=0,4,4,1||-i Source=default view=1 --frames 4 --window 0,0,8,8"
+    "OneView view 7|net.sf.openfx.oneViewPlugin|filter|float|mean=0,4,4,1||-i Source=default view=7 --frames 4 --window 0,0,8,8"
+    "OneView view 1 one view|net.sf.openfx.oneViewPlugin|filter|float|mean=4,0,0,1||--ofx14 -i Source=default view=1 --frames 4 --window 0,0,8,8"
+    # Anaglyph's red is the luminance of the left view (0.2126*4 = 0.8504 for view 0, 3.1496 for
+    # view 1), green and blue that of the right view.
+    "Anaglyph default views|net.sf.openfx.anaglyphPlugin|filter|float|tol=0.001+mean=0.8504,3.1496,3.1496,1||-i Source=default --frames 4 --window 0,0,8,8"
+    "Anaglyph views 1 0|net.sf.openfx.anaglyphPlugin|filter|float|tol=0.001+mean=3.1496,0.8504,0.8504,1||-i Source=default views=1,0 --frames 4 --window 0,0,8,8"
+    "Anaglyph views 7 0|net.sf.openfx.anaglyphPlugin|filter|float|tol=0.001+mean=3.1496,0.8504,0.8504,1||-i Source=default views=7,0 --frames 4 --window 0,0,8,8"
+    "Anaglyph views 1 1|net.sf.openfx.anaglyphPlugin|filter|float|tol=0.001+mean=3.1496,3.1496,3.1496,1||-i Source=default views=1,1 --frames 4 --window 0,0,8,8"
+    "Anaglyph views 1 0 one view|net.sf.openfx.anaglyphPlugin|filter|float|tol=0.001+mean=0.8504,0.8504,0.8504,1||--ofx14 -i Source=default views=1,0 --frames 4 --window 0,0,8,8"
+    "MixViews 0.25|net.sf.openfx.mixViewsPlugin|filter|float|mean=3,1,1,1||-i Source=default mix=0.25 --frames 4 --window 0,0,8,8"
+    "MixViews 0.25 views 1 0|net.sf.openfx.mixViewsPlugin|filter|float|mean=1,3,3,1||-i Source=default views=1,0 mix=0.25 --frames 4 --window 0,0,8,8"
+    "MixViews 0.25 views 1 0 one view|net.sf.openfx.mixViewsPlugin|filter|float|mean=4,0,0,1||--ofx14 -i Source=default views=1,0 mix=0.25 --frames 4 --window 0,0,8,8"
+    # SideBySide: the window is in View 1's half
+    "SideBySide default views|net.sf.openfx.sideBySidePlugin|filter|float|mean=4,0,0,1||-i Source=default --frames 4 --window 0,0,8,8"
+    "SideBySide views 1 0|net.sf.openfx.sideBySidePlugin|filter|float|mean=0,4,4,1||-i Source=default view1=1 view2=0 --frames 4 --window 0,0,8,8"
+    "SideBySide swap|net.sf.openfx.sideBySidePlugin|filter|float|mean=0,4,4,1||-i Source=default -s swap --frames 4 --window 0,0,8,8"
+    "SideBySide views 1 0 one view|net.sf.openfx.sideBySidePlugin|filter|float|mean=4,0,0,1||--ofx14 -i Source=default view1=1 view2=0 --frames 4 --window 0,0,8,8"
+    # SideBySide vertical, two views of 576 rows: view 2 (cyan) in rows 0-575, a black row 576, then
+    # view 1 (red) from row 577, cut at row 1152 (its top row is not shown)
+    "SideBySide vertical, last row of view 2|net.sf.openfx.sideBySidePlugin|filter|float|mean=0,4,4,1||-i Source=default vertical=1 --frames 4 --window 0,575,8,576"
+    "SideBySide vertical, the row between the views|net.sf.openfx.sideBySidePlugin|filter|float|mean=0,0,0,0||-i Source=default vertical=1 --frames 4 --window 0,576,8,577"
+    "SideBySide vertical, second row of view 1|net.sf.openfx.sideBySidePlugin|filter|float|mean=4,0,0,1||-i Source=default vertical=1 --frames 4 --window 0,578,8,579"
+    "SideBySide vertical, top row|net.sf.openfx.sideBySidePlugin|filter|float|mean=4,0,0,1||-i Source=default vertical=1 --frames 4 --window 0,1151,8,1152"
+    "SideBySide views 7 0|net.sf.openfx.sideBySidePlugin|filter|float|mean=0,4,4,1||-i Source=default view1=7 view2=0 --frames 4 --window 0,0,8,8"
+    # Three views (hostDemo --views): view 2 is (0,4,0,1) at frame 4. Anaglyph's red is then
+    # 0.7152*4 = 2.8608. SideBySide with views of different sizes: view 2 (center, 32x32 canonical,
+    # 30 pixels wide) on the left, then view 1 (right, cyan) from x = 30.
+    "OneView 3 views, view 2|net.sf.openfx.oneViewPlugin|filter|float|mean=0,4,0,1||--views=left,right,center -i Source=default view=2 --frames 4 --window 0,0,8,8"
+    "OneView 3 views, view 7|net.sf.openfx.oneViewPlugin|filter|float|mean=0,4,0,1||--views=left,right,center -i Source=default view=7 --frames 4 --window 0,0,8,8"
+    "Anaglyph 3 views, views 2 0|net.sf.openfx.anaglyphPlugin|filter|float|tol=0.001+mean=2.8608,0.8504,0.8504,1||--views=left,right,center -i Source=default views=2,0 --frames 4 --window 0,0,8,8"
+    "MixViews 3 views, views 2 1, 0.25|net.sf.openfx.mixViewsPlugin|filter|float|mean=0,4,1,1||--views=left,right,center -i Source=default views=2,1 mix=0.25 --frames 4 --window 0,0,8,8"
+    "SideBySide 3 views, views 2 0|net.sf.openfx.sideBySidePlugin|filter|float|mean=0,4,0,1||--views=left,right,center -i Source=default view1=2 view2=0 --frames 4 --window 0,0,8,8"
+    "SideBySide 3 views of different sizes, view 2|net.sf.openfx.sideBySidePlugin|filter|float|mean=0,4,0,1||--views=left:64x64,right:128x32,center:32x32 -i Source=default view1=2 view2=1 --frames 4 --window 20,20,28,28"
+    "SideBySide 3 views of different sizes, view 1|net.sf.openfx.sideBySidePlugin|filter|float|mean=0,4,4,1||--views=left:64x64,right:128x32,center:32x32 -i Source=default view1=2 view2=1 --frames 4 --window 40,20,48,28"
+    # With --view-params, hostDemo has the view chooser and view pair params, so the plug-ins
+    # define them instead of their index fallback; the values are the same view indices.
+    "OneView view 1 view params|net.sf.openfx.oneViewPlugin|filter|float|mean=0,4,4,1||--view-params -i Source=default view=1 --frames 4 --window 0,0,8,8"
+    "OneView view 1 view params one view|net.sf.openfx.oneViewPlugin|filter|float|mean=4,0,0,1||--view-params --ofx14 -i Source=default view=1 --frames 4 --window 0,0,8,8"
+    "Anaglyph views 1 0 view params|net.sf.openfx.anaglyphPlugin|filter|float|tol=0.001+mean=3.1496,0.8504,0.8504,1||--view-params -i Source=default views=1,0 --frames 4 --window 0,0,8,8"
+    "MixViews 0.25 views 1 0 view params|net.sf.openfx.mixViewsPlugin|filter|float|mean=1,3,3,1||--view-params -i Source=default views=1,0 mix=0.25 --frames 4 --window 0,0,8,8"
+    "SideBySide views 1 0 view params|net.sf.openfx.sideBySidePlugin|filter|float|mean=0,4,4,1||--view-params -i Source=default view1=1 view2=0 --frames 4 --window 0,0,8,8"
+    "SideBySide swap view params|net.sf.openfx.sideBySidePlugin|filter|float|mean=0,4,4,1||--view-params -i Source=default -s swap --frames 4 --window 0,0,8,8"
+    "OneView 3 views, view 2, view params|net.sf.openfx.oneViewPlugin|filter|float|mean=0,4,0,1||--views=left,right,center --view-params -i Source=default view=2 --frames 4 --window 0,0,8,8"
+    "Anaglyph 3 views, views 2 0, view params|net.sf.openfx.anaglyphPlugin|filter|float|tol=0.001+mean=2.8608,0.8504,0.8504,1||--views=left,right,center --view-params -i Source=default views=2,0 --frames 4 --window 0,0,8,8"
+    "SideBySide 3 views, views 2 0, view params|net.sf.openfx.sideBySidePlugin|filter|float|mean=0,4,0,1||--views=left,right,center --view-params -i Source=default view1=2 view2=0 --frames 4 --window 0,0,8,8"
     "Rand t=0,0.5|net.sf.openfx.Noise|general|float|nonconst+framesdiffer||-i Source=none --frames 0,0.5"
     # Shuffle (version 4 unless -m) swaps R and B (outputR=8: B.b, outputB=6:
     # B.r; 0-3: A.r-A.a, 6-9: B.r-B.a). After the first test, the A and B
@@ -1651,6 +1821,15 @@ tests=(
     # used that code path.
     "Shuffle multiplane alpha-only A|net.sf.openfx.ShufflePlugin|general|float|notidentity+comps=RGBA+mean=0.1,0.2,0.3,0.4||--multiplane -i A=solid:0.9,0.8,0.7,0.4#alpha -i B=solid:0.1,0.2,0.3,1#rgb -s outputR=B.Color.R -s outputG=B.Color.G -s outputB=B.Color.B -s outputA=A.Color.A"
     "Shuffle alpha-only A|net.sf.openfx.ShufflePlugin|general|*|notidentity+comps=RGBA+mean=0.1,0.2,0.3,0.4||-i A=solid:0.9,0.8,0.7,0.4#alpha -i B=solid:0.1,0.2,0.3,1#rgb outputA=3"
+    # a disconnected input reads 0 in every channel, alpha included, as the OFX spec says of a
+    # missing image (black and transparent) (#504, SupportExt #326): the alpha from the disconnected
+    # B, or the colour from the disconnected A, is 0 (it was 1 for the alpha on multiplane hosts), in
+    # version 4 and in the obsolete versions 3 and 2
+    "Shuffle multiplane B none, alpha from B|net.sf.openfx.ShufflePlugin|general|float|mean=0.1,0.2,0.3,0||--multiplane -i A=solid:0.1,0.2,0.3,0.4 -i B=none -s outputR=A.Color.R -s outputG=A.Color.G -s outputB=A.Color.B -s outputA=B.Color.A"
+    "Shuffle 3 multiplane B none, alpha from B|net.sf.openfx.ShufflePlugin|general|float|mean=0.1,0.2,0.3,0||-m 3 --multiplane -i A=solid:0.1,0.2,0.3,0.4 -i B=none -s outputR=A.Color.R -s outputG=A.Color.G -s outputB=A.Color.B -s outputA=B.Color.A"
+    "Shuffle 2 multiplane B none, alpha from B|net.sf.openfx.ShufflePlugin|general|float|mean=0.1,0.2,0.3,0||-m 2 --multiplane -i A=solid:0.1,0.2,0.3,0.4 -i B=none -s outputR=A.Color.R -s outputG=A.Color.G -s outputB=A.Color.B -s outputA=B.Color.A"
+    "Shuffle multiplane A none, colour from A|net.sf.openfx.ShufflePlugin|general|float|mean=0,0,0,0.8||--multiplane -i A=none -i B=solid:0.5,0.6,0.7,0.8 -s outputR=A.Color.R -s outputG=A.Color.G -s outputB=A.Color.B -s outputA=B.Color.A"
+    "Shuffle multiplane A none, alpha from A|net.sf.openfx.ShufflePlugin|general|float|mean=0.5,0.6,0.7,0||--multiplane -i A=none -i B=solid:0.5,0.6,0.7,0.8 -s outputA=A.Color.A"
     # isIdentity is false where the render does not copy the input (a host would pass the input
     # through instead of rendering). KeyMix: out of A, but in the mask, the output is
     # B * (1 - mask * mix), here 0, not B (issue #321).
@@ -1690,66 +1869,73 @@ tests=(
     # 0; Clamp Black (on by default in HSVTool 1, issue #272) clamps float images; a gain other than 1 adjusts (saturation
     # 2/3 -> 0.5 here); outside the mask, a non-Source Output Alpha is 0. With Output Alpha = Source,
     # the alpha is the source alpha (it was 0), also with Premultiply.
-    "HSVTool default alpha|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.25,0.5,0.75,1||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none"
-    "HSVTool mix 0 alpha|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.25,0.5,0.75,1||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none mix=0"
-    "HSVTool clamp black|net.sf.openfx.HSVToolPlugin|filter|float|notidentity+mean=0,0.5,0.75,1||-i Source=solid:-0.25,0.5,0.75,1 -i Mask=none outputAlpha=0 clampBlack=1"
+    "HSVTool default alpha|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.25,0.5,0.75,1||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none -i HMask=none -i SMask=none -i BMask=none"
+    "HSVTool mix 0 alpha|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.25,0.5,0.75,1||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none -i HMask=none -i SMask=none -i BMask=none mix=0"
+    "HSVTool clamp black|net.sf.openfx.HSVToolPlugin|filter|float|notidentity+mean=0,0.5,0.75,1||-i Source=solid:-0.25,0.5,0.75,1 -i Mask=none -i HMask=none -i SMask=none -i BMask=none outputAlpha=0 clampBlack=1"
     "HSVTool 1 default clamp black|net.sf.openfx.HSVToolPlugin|filter|float|notidentity+mean=0,0.5,0.75,1||-m 1 -i Source=solid:-0.25,0.5,0.75,1 -i Mask=none outputAlpha=0"
-    "HSVTool default negatives|net.sf.openfx.HSVToolPlugin|filter|float|identity+mean=-0.25,0.5,0.75,1||-i Source=solid:-0.25,0.5,0.75,1 -i Mask=none outputAlpha=0"
-    "HSVTool gain|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.375,0.5625,0.75,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none outputAlpha=0 clampBlack=0 saturationAdjustmentGain=0"
-    "HSVTool out of mask|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.25,0.5,0.75,0||-i Source=solid:0.25,0.5,0.75,1 -i Mask=file:autocrop.pfm hueRotation=120 --frames 0 --window 100,100,200,200"
+    "HSVTool default negatives|net.sf.openfx.HSVToolPlugin|filter|float|identity+mean=-0.25,0.5,0.75,1||-i Source=solid:-0.25,0.5,0.75,1 -i Mask=none -i HMask=none -i SMask=none -i BMask=none outputAlpha=0"
+    "HSVTool gain|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.375,0.5625,0.75,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none -i HMask=none -i SMask=none -i BMask=none outputAlpha=0 clampBlack=0 saturationAdjustmentGain=0"
+    "HSVTool out of mask|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.25,0.5,0.75,0||-i Source=solid:0.25,0.5,0.75,1 -i Mask=file:autocrop.pfm -i HMask=none -i SMask=none -i BMask=none hueRotation=120 --frames 0 --window 100,100,200,200"
     # no adjustment, Output Alpha = Source: an identity (Clamp Black does not change byte images)
-    "HSVTool no clamp|net.sf.openfx.HSVToolPlugin|filter|*|identity+mean=0.25,0.5,0.75,0.5||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none outputAlpha=0 clampBlack=0"
-    "HSVTool clamp byte|net.sf.openfx.HSVToolPlugin|filter|byte|identity+mean=0.25,0.5,0.75,0.5||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none outputAlpha=0"
+    "HSVTool no clamp|net.sf.openfx.HSVToolPlugin|filter|*|identity+mean=0.25,0.5,0.75,0.5||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none -i HMask=none -i SMask=none -i BMask=none outputAlpha=0 clampBlack=0"
+    "HSVTool clamp byte|net.sf.openfx.HSVToolPlugin|filter|byte|identity+mean=0.25,0.5,0.75,0.5||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none -i HMask=none -i SMask=none -i BMask=none outputAlpha=0"
     # Output Alpha = Source: an identity with Mix 0 (even with Clamp Black on float), or outside the mask
-    "HSVTool source mix 0|net.sf.openfx.HSVToolPlugin|filter|*|identity+mean=0.25,0.5,0.75,0.5||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none outputAlpha=0 hueRotation=120 mix=0"
-    "HSVTool source out of mask|net.sf.openfx.HSVToolPlugin|filter|*|identity+mean=0.25,0.5,0.75,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=file:autocrop.pfm outputAlpha=0 hueRotation=120 --frames 0 --window 100,100,200,200"
+    "HSVTool source mix 0|net.sf.openfx.HSVToolPlugin|filter|*|identity+mean=0.25,0.5,0.75,0.5||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none -i HMask=none -i SMask=none -i BMask=none outputAlpha=0 hueRotation=120 mix=0"
+    "HSVTool source out of mask|net.sf.openfx.HSVToolPlugin|filter|*|identity+mean=0.25,0.5,0.75,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=file:autocrop.pfm -i HMask=none -i SMask=none -i BMask=none outputAlpha=0 hueRotation=120 --frames 0 --window 100,100,200,200"
     # byte, Premultiply, Clamp White: a colour above its alpha is clamped (R 0.5 / 0.25 = 2 -> 1)
-    "HSVTool clamp white premult|net.sf.openfx.HSVToolPlugin|filter|byte|notidentity+mean=0.25,0.25,0.25,0.25||-i Source=solid:0.5,0.25,0.25,0.25 -i Mask=none outputAlpha=0 clampBlack=0 clampWhite=1 premult=1"
-    "HSVTool source alpha|net.sf.openfx.HSVToolPlugin|filter|*|mean=0.75,0.25,0.5,0.5||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none outputAlpha=0 clampBlack=0 hueRotation=120"
-    "HSVTool premult|net.sf.openfx.HSVToolPlugin|filter|*|mean=0.375,0.125,0.25,0.5||-i Source=solid:0.125,0.25,0.375,0.5 -i Mask=none outputAlpha=0 clampBlack=0 premult=1 hueRotation=120"
+    "HSVTool clamp white premult|net.sf.openfx.HSVToolPlugin|filter|byte|notidentity+mean=0.25,0.25,0.25,0.25||-i Source=solid:0.5,0.25,0.25,0.25 -i Mask=none -i HMask=none -i SMask=none -i BMask=none outputAlpha=0 clampBlack=0 clampWhite=1 premult=1"
+    "HSVTool source alpha|net.sf.openfx.HSVToolPlugin|filter|*|mean=0.75,0.25,0.5,0.5||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none -i HMask=none -i SMask=none -i BMask=none outputAlpha=0 clampBlack=0 hueRotation=120"
+    "HSVTool premult|net.sf.openfx.HSVToolPlugin|filter|*|mean=0.375,0.125,0.25,0.5||-i Source=solid:0.125,0.25,0.375,0.5 -i Mask=none -i HMask=none -i SMask=none -i BMask=none outputAlpha=0 clampBlack=0 premult=1 hueRotation=120"
     # Set Saturation and Set Brightness (issue #293, off by default): (0.25, 0.5, 0.75) is HSV (210, 2/3,
     # 0.75); saturation set to 0.2 gives min = 0.75 * (1 - 0.2) = 0.6, and G halfway at hue 210 (an
     # offset of 0.2 would give a saturation of 0.867); brightness set to 0.5 gives max 0.5, min
     # 0.5 / 3 (an offset would give 1.25)
-    "HSVTool set saturation|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.6,0.675,0.75,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none outputAlpha=0 clampBlack=0 setSaturation=1 saturationAdjustment=0.2"
-    "HSVTool set brightness|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.16667,0.33333,0.5,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none outputAlpha=0 clampBlack=0 setBrightness=1 brightnessAdjustment=0.5"
+    "HSVTool set saturation|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.6,0.675,0.75,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none -i HMask=none -i SMask=none -i BMask=none outputAlpha=0 clampBlack=0 setSaturation=1 saturationAdjustment=0.2"
+    "HSVTool set brightness|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.16667,0.33333,0.5,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none -i HMask=none -i SMask=none -i BMask=none outputAlpha=0 clampBlack=0 setBrightness=1 brightnessAdjustment=0.5"
     # The adjustments are weighted by the Output Alpha coefficient (issue #293): the saturation range
     # (0, 0.5) with rolloff 0.5 gives (0.25, 0.5, 0.75) a saturation coefficient of 2/3 and a hue
     # coefficient of 1. With Output Alpha = Hue, the saturation is set to 0.2 (alpha 1); version 1
     # weights by min(all), 2/3: saturation 2/3 + 2/3 * (0.2 - 2/3) = 0.35556, min 0.48333, G 0.61667.
-    "HSVTool set saturation, rolloff, output hue|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.6,0.675,0.75,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none outputAlpha=1 clampBlack=0 setSaturation=1 saturationAdjustment=0.2 saturationRange=0,0.5 saturationRangeRolloff=0.5"
+    "HSVTool set saturation, rolloff, output hue|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.6,0.675,0.75,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none -i HMask=none -i SMask=none -i BMask=none outputAlpha=1 clampBlack=0 setSaturation=1 saturationAdjustment=0.2 saturationRange=0,0.5 saturationRangeRolloff=0.5"
     "HSVTool 1 set saturation, rolloff, output hue|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.48333,0.61667,0.75,1||-m 1 -i Source=solid:0.25,0.5,0.75,1 -i Mask=none outputAlpha=1 clampBlack=0 setSaturation=1 saturationAdjustment=0.2 saturationRange=0,0.5 saturationRangeRolloff=0.5"
     # Output Alpha = Source weights by the hue coefficient (1): the saturation is set to 0.2, alpha kept
-    "HSVTool set saturation, rolloff, output source|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.6,0.675,0.75,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none outputAlpha=0 clampBlack=0 setSaturation=1 saturationAdjustment=0.2 saturationRange=0,0.5 saturationRangeRolloff=0.5"
+    "HSVTool set saturation, rolloff, output source|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.6,0.675,0.75,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none -i HMask=none -i SMask=none -i BMask=none outputAlpha=0 clampBlack=0 setSaturation=1 saturationAdjustment=0.2 saturationRange=0,0.5 saturationRangeRolloff=0.5"
     # Set Brightness -0.5 in the brightness rolloff (0.6, 0.9), Output Alpha = Brightness: weight and alpha
     # 0.5, brightness 0.75 + 0.5 * (-0.5 - 0.75) = 0.125 (a target clamped to 0 would give 0.375), colour
     # 1/6 times the source
-    "HSVTool set brightness negative, rolloff|net.sf.openfx.HSVToolPlugin|filter|float|notidentity+mean=0.041667,0.083333,0.125,0.5||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none outputAlpha=3 clampBlack=0 setBrightness=1 brightnessAdjustment=-0.5 brightnessRange=0.9,1.1 brightnessRangeRolloff=0.3"
+    "HSVTool set brightness negative, rolloff|net.sf.openfx.HSVToolPlugin|filter|float|notidentity+mean=0.041667,0.083333,0.125,0.5||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none -i HMask=none -i SMask=none -i BMask=none outputAlpha=3 clampBlack=0 setBrightness=1 brightnessAdjustment=-0.5 brightnessRange=0.9,1.1 brightnessRangeRolloff=0.3"
     # The adjusted brightness is clamped to zero (issue #293); version 1 clamps it only with Set Brightness:
     # an offset of -1 gives the brightness -0.25, and the colour -1/3 times the source
-    "HSVTool set brightness negative|net.sf.openfx.HSVToolPlugin|filter|float|notidentity+mean=0,0,0,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none outputAlpha=0 clampBlack=0 setBrightness=1 brightnessAdjustment=-0.5"
-    "HSVTool brightness negative|net.sf.openfx.HSVToolPlugin|filter|float|notidentity+mean=0,0,0,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none outputAlpha=0 clampBlack=0 brightnessAdjustment=-1"
+    "HSVTool set brightness negative|net.sf.openfx.HSVToolPlugin|filter|float|notidentity+mean=0,0,0,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none -i HMask=none -i SMask=none -i BMask=none outputAlpha=0 clampBlack=0 setBrightness=1 brightnessAdjustment=-0.5"
+    "HSVTool brightness negative|net.sf.openfx.HSVToolPlugin|filter|float|notidentity+mean=0,0,0,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none -i HMask=none -i SMask=none -i BMask=none outputAlpha=0 clampBlack=0 brightnessAdjustment=-1"
     "HSVTool 1 set brightness negative|net.sf.openfx.HSVToolPlugin|filter|float|notidentity+mean=0,0,0,1||-m 1 -i Source=solid:0.25,0.5,0.75,1 -i Mask=none outputAlpha=0 clampBlack=0 setBrightness=1 brightnessAdjustment=-0.5"
     "HSVTool 1 brightness negative|net.sf.openfx.HSVToolPlugin|filter|float|notidentity+mean=-0.08333,-0.16667,-0.25,1||-m 1 -i Source=solid:0.25,0.5,0.75,1 -i Mask=none outputAlpha=0 clampBlack=0 brightnessAdjustment=-1"
     # Version 1 on the negative colour (-0.1, -0.2, -0.3) (saturation -2, brightness -0.1) within the
     # extended ranges: hue rotation 30 clamps the saturation to 0, and the brightness stays -0.1 (grey)
     "HSVTool 1 negative colour, hue rotation|net.sf.openfx.HSVToolPlugin|filter|float|notidentity+mean=-0.1,-0.1,-0.1,1||-m 1 -i Source=solid:-0.1,-0.2,-0.3,1 -i Mask=none outputAlpha=0 clampBlack=0 saturationRange=-3,1 brightnessRange=-1,1 hueRotation=30"
-    # Hue, Saturation and Brightness Masks (issue #293): the Source alpha 0.5 halves the coefficient. Hue
-    # Mask: the hue rotation 90 becomes 45 (hue 255) and the output alpha (Hue) is 0.5. Inverted, on R
-    # (0.25): 1 - 0.25 = 0.75, rotation 67.5 (hue 277.5), alpha 0.75 (not inverted, 0.25 would give hue
-    # 232.5). Saturation Mask with Output Alpha = Hue: the saturation coefficient does not weight the
-    # adjustments (rotation 90, hue 300), alpha 1. Brightness Mask, Output Alpha = Brightness, Set
-    # Brightness 0.5: brightness 0.75 + 0.5 * (0.5 - 0.75) = 0.625, alpha 0.5. Version 1 has no masks.
-    "HSVTool hue mask|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.375,0.25,0.75,0.5||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none hueRotation=90 hueMask=4"
-    "HSVTool hue mask inverted|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.5625,0.25,0.75,0.75||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none hueRotation=90 hueMask=1 hueMaskInvert=1"
-    # Invert of Output Alpha (issue #495): the hue mask R (0.25) gives the hue coefficient 0.25 (rotation
-    # 22.5, hue 232.5), and the written alpha is 1 - 0.25
-    "HSVTool output alpha inverted|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.25,0.3125,0.75,0.75||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none hueRotation=90 hueMask=1 outputAlphaInvert=1"
-    # The output alpha of byte images is rounded: the inverted alpha mask 1 - 128/255 = 127/255 is written as
+    # HMask, SMask and BMask inputs (issues #293, #495): the alpha of each one scales the hue, saturation or
+    # brightness coefficient (the other two inputs are disconnected). HMask 0.5: the hue rotation 90 becomes
+    # 45 (hue 255) and the output alpha (Hue) is 0.5. Inverted, 0.25: 1 - 0.25 = 0.75, rotation 67.5 (hue
+    # 277.5), alpha 0.75 (not inverted, 0.25 would give hue 232.5). SMask with Output Alpha = Hue: the
+    # saturation coefficient does not weight the adjustments (rotation 90, hue 300), alpha 1. BMask, Output
+    # Alpha = Brightness, Set Brightness 0.5: brightness 0.75 + 0.5 * (0.5 - 0.75) = 0.625, alpha 0.5. Version
+    # 1 has no such inputs.
+    "HSVTool hue mask|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.375,0.25,0.75,0.5||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none -i HMask=solid:1,1,1,0.5#alpha -i SMask=none -i BMask=none hueRotation=90"
+    "HSVTool hue mask inverted|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.5625,0.25,0.75,0.75||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none -i HMask=solid:1,1,1,0.25#alpha -i SMask=none -i BMask=none hueRotation=90 hueMaskInvert=1"
+    # Invert of Output Alpha (issue #495): HMask 0.25 gives the hue coefficient 0.25 (rotation 22.5, hue
+    # 232.5), and the written alpha is 1 - 0.25
+    "HSVTool output alpha inverted|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.25,0.3125,0.75,0.75||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none -i HMask=solid:1,1,1,0.25#alpha -i SMask=none -i BMask=none hueRotation=90 outputAlphaInvert=1"
+    # The output alpha of byte images is rounded: the inverted hue mask 1 - 128/255 = 127/255 is written as
     # 127 (truncated, 255 * a = 126.99998 gave 126); no adjustment, the colours are copied
-    "HSVTool output alpha rounding|net.sf.openfx.HSVToolPlugin|filter|byte|mean=0.25098,0.50196,0.74902,0.49804+tol=0.002||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none hueMask=4 hueMaskInvert=1"
-    "HSVTool saturation mask, output hue|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.75,0.25,0.75,1||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none hueRotation=90 saturationMask=4"
-    "HSVTool brightness mask, output brightness|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.20833,0.41667,0.625,0.5||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none outputAlpha=3 setBrightness=1 brightnessAdjustment=0.5 brightnessMask=4"
+    "HSVTool output alpha rounding|net.sf.openfx.HSVToolPlugin|filter|byte|mean=0.25098,0.50196,0.74902,0.49804+tol=0.002||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none -i HMask=solid:1,1,1,0.5#alpha -i SMask=none -i BMask=none hueMaskInvert=1"
+    "HSVTool saturation mask, output hue|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.75,0.25,0.75,1||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none -i HMask=none -i SMask=solid:1,1,1,0.5#alpha -i BMask=none hueRotation=90"
+    "HSVTool brightness mask, output brightness|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.20833,0.41667,0.625,0.5||-i Source=solid:0.25,0.5,0.75,0.5 -i Mask=none -i HMask=none -i SMask=none -i BMask=solid:1,1,1,0.5#alpha outputAlpha=3 setBrightness=1 brightnessAdjustment=0.5"
+    # The Mask still masks the whole effect: HMask 0.5 gives the hue (255) of (0.375, 0.25, 0.75), mixed
+    # half with Source by the Mask 0.5
+    "HSVTool hue mask and mask|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.3125,0.375,0.75,1||-i Source=solid:0.25,0.5,0.75,1 -i Mask=solid:1,1,1,0.5#alpha -i HMask=solid:1,1,1,0.5#alpha -i SMask=none -i BMask=none outputAlpha=0 hueRotation=90"
+    # Outside the HMask image (autocrop.pfm is 64x48), the hue coefficient is 0: no rotation, and the output
+    # alpha (Hue) is 0
+    "HSVTool hue mask outside|net.sf.openfx.HSVToolPlugin|filter|*|notidentity+mean=0.25,0.5,0.75,0||-i Source=solid:0.25,0.5,0.75,1 -i Mask=none -i HMask=file:autocrop.pfm -i SMask=none -i BMask=none hueRotation=120 --frames 0 --window 100,100,200,200"
     # DenoiseSharpen, RGB color model, R unchecked: B is denoised (issue #323)
     "DenoiseSharpen B, not R|net.sf.openfx.DenoiseSharpen|filter|float|notidentity+changed:Source||--frames 0 -i Source=file:convsrc.pfm -i Mask=none analysisLock=1 colorModel=3 NatronOfxParamProcessR=0 crbbNoiseLevelHigh=0.02"
     # ImageStatistics: the analysis buttons (pressed with -s, instanceChanged with
@@ -1890,9 +2076,14 @@ tests=(
     # read 0.5 (point taps with a stride of 2 would read one colour of the checker: 0 or 1), and the tile
     # matches the full render, whatever blur the rest of the frame has.
     "IDistort blur stride tile|net.sf.openfx.IDistort|general|float|tile+range=0.45,0.55+tol=0.02+mean=0.5,0.5,0.5,0.5||-i Source=checker:1 -i UV=ramp -i Mask=none uvOffset=0.5,0.5 uvScale=14400,14400 channelBlur=2 blurScale=40 --frames 0 --window 350,200,370,230"
-    # Unpremult UV with a UV alpha of 0: no UV, transparent black (version 3; version 2 multiplies by 0)
+    # Premultiplied (unpremultUV) with a UV alpha of 0: no UV, transparent black (version 3; version 2 multiplies by 0)
     "IDistort unpremult alpha 0|net.sf.openfx.IDistort|general|float|mean=0,0,0,0||-i Source=solid:0.5,0.5,0.5,1 -i UV=solid:0,0,0,0 -i Mask=none unpremultUV=1 --frames 0"
     "STMap unpremult alpha 0|net.sf.openfx.STMap|general|float|mean=0,0,0,0||-i Source=solid:0.5,0.5,0.5,1 -i UV=solid:0,0,0,0 -i Mask=none unpremultUV=1 --frames 0"
+    # Premultiplied with a fractional UV alpha (#271): the UV values, premultiplied by 0.25, are divided by it
+    # (exactly: a power of two), so these sample as "IDistort sub-pixel U through the PAR" and "STMap
+    # sub-pixel 1/64" below (unchecked: 0.25 x the offset or position)
+    "IDistort premultiplied alpha 0.25|net.sf.openfx.IDistort|general|float|tol=1e-6+mean=0.296875,0.296875,0.296875,0.296875||-i Source=checker:64 -i UV=solid:0.08,0,0,0.25 -i Mask=none unpremultUV=1 filter=2 --frames 0 --window 63,10,64,11"
+    "STMap premultiplied alpha 0.25|net.sf.openfx.STMap|general|float|tol=1e-6+mean=0.296875,0.296875,0.296875,0.296875||-i Source=checker:64 -i UV=solid:0.00364583325,0.0276909725,0,0.25 -i Mask=none unpremultUV=1 filter=2 --frames 0 --window 10,63,11,64"
     # STMap and IDistort 3 without a blur (#302): where the UV map minifies (U scaled by 3.3, a ramp UV: 3.3
     # source pixels per output pixel along x), the filter's kernel is stretched over the footprint, so a
     # one-pixel checker averages to about 0.5 (supersampling gave up to 0.12 away from it); tiled renders are
@@ -1949,7 +2140,11 @@ tests=(
     "Retime speed 1|net.sf.openfx.Retime|general|float|identity+timedomain=0,25+tol=0.05+mean=10,0,0,1||--frames 10"
     # (version 2's default filter is Box, which blends frames at speed 2: Linear here)
     "Retime speed 2|net.sf.openfx.Retime|general|float|identity+timedomain=0,25+tol=0.05+mean=20,0,0,1||filter=2 speed=2 --frames 10"
-    "Retime duration 2|net.sf.openfx.Retime|general|float|identity+timedomain=0,50+tol=0.05+mean=5,0,0,1||filter=2 speed=0.5 duration=2 --frames 10"
+    # Duration counts the input as whole frames in version 2 (26 frames at Duration 2: 0 to 51; at 0.5,
+    # 13 frames: 0 to 12), and its length (25) in version 1 (0 to 50)
+    "Retime duration 2|net.sf.openfx.Retime|general|float|identity+timedomain=0,51+tol=0.05+mean=5,0,0,1||filter=2 speed=0.5 duration=2 --frames 10"
+    "Retime duration 0.5|net.sf.openfx.Retime|general|float|timedomain=0,12||speed=2 duration=0.5 --frames 0"
+    "Retime v1 duration 2|net.sf.openfx.Retime|general|float|timedomain=0,50||-m 1 speed=0.5 duration=2 --frames 0"
     # Box filter (filter=3): the source frames from the output time to Shutter (default 1) frames after
     # it, source frame n covering n to n+1. At speed 1, the input frame; at speed 10, t=2 covers the
     # source frames 20 to 29, a tenth each, and 26 to 29 are transparent black (After = Black): the
@@ -2210,6 +2405,9 @@ tests=(
     # the A input at the same time (hostDemo's default pattern: red = t at t > 1, except the text),
     # at frame 5 weighted by 1 - 0.432 (x = 5/11)
     "TimeDissolve default input|net.sf.openfx.TimeDissolvePlugin|filter|float|mean=2.834,0,0,1+framesdiffer||-i A=default -i Source=solid:0,0,0,1 --frames 5,1,10"
+    # an unconnected input (#535): no image, transparent black, and none of its components or depth (debug
+    # builds asserted on them, in the constructor and in render)
+    "TimeDissolve A disconnected at In|net.sf.openfx.TimeDissolvePlugin|filter|short float|mean=0.02329,0.02329,0.02329,0.02329+tol=0.0005||-i A=none -i Source=solid:1,1,1,1 --frames 1"
     # AppendClip (issue #319), on hostDemo's default pattern (clip 1, frames 0 to 25: red = t except
     # the text, 0.002 at t=0, 1 - 0.002 at t=1, float only above 1) then a solid (clip 2): the first
     # frame of the first clip is at First Frame (frame 1 shows its frame 0), clip 2 follows its last
@@ -2218,6 +2416,8 @@ tests=(
     "AppendClip first frame 5|net.sf.openfx.AppendClip|general|float|identity+mean=0.002,0,0,1+framesdiffer||-i 1=default -i 2=solid:0.5,0.5,0.5,1 firstFrame=5 --frames 5,6,30"
     "AppendClip end of clip 1|net.sf.openfx.AppendClip|general|float|identity+mean=24.949,0,0,1||-i 1=default -i 2=solid:0.5,0.5,0.5,1 --frames 26"
     "AppendClip start of clip 2|net.sf.openfx.AppendClip|general|*|identity+mean=0.5,0.5,0.5,1||-i 1=default -i 2=solid:0.5,0.5,0.5,1 --frames 27"
+    # clip 2 unconnected (#535): debug builds asserted on its components when the instance was created
+    "AppendClip clip 2 disconnected|net.sf.openfx.AppendClip|general|*|identity+mean=1,1,1,1||-i 1=solid:1,1,1,1 -i 2=none --frames 1"
     # quadratic fades over N frames (version 2): (1/(N+1))^2... (N/(N+1))^2; Fade In 3 at frames 1 and 3
     # (1/16 and 9/16), then not faded; version 1: linear, 1/(N+1)... N/(N+1)
     "AppendClip fade in 3 first|net.sf.openfx.AppendClip|general|*|mean=0.0625,0.0625,0.0625,0.0625||-i 1=solid:1,1,1,1 -i 2=solid:0.5,0.5,0.5,1 fadeIn=3 --frames 1"
@@ -2279,6 +2479,26 @@ tests=(
     # https://github.com/NatronGitHub/openfx/pull/387
     "Shadertoy OpenGL RGB input|net.sf.openfx.Shadertoy|general|*|mean=0.511,0.505,0.5,1||--gpu=opengl -i iChannel0=ramp#rgb"
     "TestOpenGL OpenGL RGB input|net.sf.openfx.TestOpenGL|filter|*|mean=0.489,0.443,0.443,1||--gpu=opengl -i Source=ramp#rgb"
+    # #271: Fringe applies the effect only at the edge of the mask, with the weight 4 m (1 - m) for a mask m
+    # (1 at 0.5: the whole effect; 0.75 at 0.25), and with Invert Mask 1 - 4 m (1 - m) (0.25 at 0.25)
+    "Grade fringe mask 0.5|net.sf.openfx.GradePlugin|filter|*|mean=0.5,1,0.25,1||-i Source=solid:0.25,0.5,0.125,1 -i Mask=solid:0.5,0.5,0.5,0.5 multiply=2,2,2,2 maskFringe=1"
+    "Grade fringe mask 0.25|net.sf.openfx.GradePlugin|filter|*|mean=0.4375,0.875,0.21875,1||-i Source=solid:0.25,0.5,0.125,1 -i Mask=solid:0.25,0.25,0.25,0.25 multiply=2,2,2,2 maskFringe=1"
+    "Grade fringe inverted mask 0.25|net.sf.openfx.GradePlugin|filter|*|mean=0.3125,0.625,0.15625,1||-i Source=solid:0.25,0.5,0.125,1 -i Mask=solid:0.25,0.25,0.25,0.25 multiply=2,2,2,2 maskFringe=1 maskInvert=1"
+    # Fringe through the shared blenders and transforms: Dissolve (the whole dissolve at mask 0.5, 0.25 without
+    # Fringe) and TransformMasked (the whole transform: 0.74 of the project is covered, see "mix 0.5" above)
+    "Dissolve fringe mask 0.5|net.sf.openfx.DissolvePlugin|general|*|mean=0.5,0.5,0.5,1||-i 0=solid:0,0,0,1 -i 1=solid:1,1,1,1 -i Mask=solid:0.5,0.5,0.5,0.5 which=0.5 maskFringe=1 --frames 0"
+    "TransformMasked fringe mask 0.5|net.sf.openfx.TransformMaskedPlugin|general|*|mean=0.740,0.740,0.740,0.740+tol=0.005||-i Source=solid:1,1,1,1 -i Mask=solid:0.5,0.5,0.5,0.5 translate=200,0 maskFringe=1 --frames 0"
+    # #271: the (un)premult Invert divides by 1 - alpha (0.4 here) and re-multiplies by it: the square root
+    # (gamma 2) of 0.4, 0.1, 0.9, times 0.4
+    "Grade invert (un)premult gamma 2|net.sf.openfx.GradePlugin|filter|float|mean=0.252982,0.126491,0.379473,0.6+tol=0.0001||-i Source=solid:0.16,0.04,0.36,0.6 -i Mask=none gamma=2,2,2,2 premult=1 premultInvert=1"
+    # #271: the channel selectors of TransformMasked, GodRays and Dissolve leave the other channels as in the
+    # source (input 0 for Dissolve): alpha stays 1 (TransformMasked: 0.74 of the project is covered), 0.5 (GodRays,
+    # 0.365 with A), and 1 (Dissolve 0.5 and 1 of an opaque input 0 and a transparent input 1). ColorLookup and
+    # HueCorrect need parametric parameters, which hostDemo does not have (smoketest.sh SKIP): tests/nuke only
+    "TransformMasked channels RGB|net.sf.openfx.TransformMaskedPlugin|general|*|mean=0.740,0.740,0.740,1+tol=0.005||-i Source=solid:1,1,1,1 -i Mask=none translate=200,0 NatronOfxParamProcessA=0 --frames 0"
+    "GodRays channels RGB|net.sf.openfx.GodRays|filter|float|mean=0.2548,0.2962,0.3321,0.5+tol=0.001||-i Source=solid:0.5,0.5,0.5,0.5 scale=0.7,0.7 toColor=0.2,0.3,0.4,0.5 NatronOfxParamProcessA=0 --frames 0"
+    "Dissolve 0.5 channels RGB|net.sf.openfx.DissolvePlugin|general|*|mean=0.5,0.5,0.5,1||-i 0=solid:0,0,0,1 -i 1=solid:1,1,1,0 -i Mask=none which=0.5 NatronOfxParamProcessA=0 --frames 0"
+    "Dissolve 1 channels RGB|net.sf.openfx.DissolvePlugin|general|*|mean=1,1,1,1||-i 0=solid:0,0,0,1 -i 1=solid:1,1,1,0 -i Mask=none which=1 NatronOfxParamProcessA=0 --frames 0"
 )
 # Tiles against the full render (https://github.com/NatronGitHub/openfx-supportext/issues/281), next
 # to the Lanczos6 prefilter tiles above: Transform (rotated, RoD 234,174,486,402 with Black Outside
@@ -2319,6 +2539,43 @@ for _p in "Transform|TransformPlugin|TransformMaskedPlugin|scale=0.3,0.3 rotate=
     done
 done
 unset _p _name _plain _masked _params _tiles _masked_tiles _bo _tile _where _args _expect
+# Merge operators (0 to 38, in the order of the Operation choice), for .github/tools/crc-compare.sh, which checks
+# that two builds render the same (#522: the operator is chosen at run time). A and B have colours from -1 to 3
+# and alphas from -0.5 to 1.5 (clamped on byte and short), A at (16,8) over B at (0,0), so that some pixels have
+# only A, only B or neither, masked (from 0 to 1) at Mix 0.7. The checks are only nonconst. By default: over and
+# multiply in Merge 3 at all depths, one operator of each other group in float, over in Merge 2, and over with
+# Alpha masking, some channel checkboxes off and Invert Mask, with Alpha inputs, with RGB inputs, and with A
+# disconnected (B alone, Merge 3 and Merge 1). RENDERTEST_MERGE_ALL=1 renders every operator in each of these
+# (all depths in Merge 3 and Merge 2, float for the others except multiply and over).
+_merge_a=file:mergea.pfm+mergea.alpha.pfm@16,8
+_merge_b=file:mergeb.pfm+mergeb.alpha.pfm
+_merge_m=file:mergea.pfm+mergem.alpha.pfm
+for _op in $(seq 0 38); do
+    _in="-i Mask=$_merge_m mix=0.7 operation=$_op --frames 0"
+    # the depths of the Merge 3 and Merge 2 cases ($_d3, $_d2) and of the other cases ($_dv), none if empty
+    _d3= _d2= _dv=
+    if [ "${RENDERTEST_MERGE_ALL:-0}" = 1 ]; then
+        _d3='*' _d2='*' _dv=float
+        case $_op in 26|28) _dv='*' ;; esac
+    else
+        case $_op in
+            28) _d3='*' _d2='*' _dv=float ;;
+            26) _d3='*' ;;
+            4|9|13|17|35|38) _d3=float ;; # color-dodge, divide, geometric, hue, soft-light, xor
+        esac
+    fi
+    [ -z "$_d3" ] || tests+=("Merge operator $_op|net.sf.openfx.MergePlugin|filter|$_d3|nonconst||-i A=$_merge_a -i Source=$_merge_b $_in")
+    [ -z "$_d2" ] || tests+=("Merge 2 operator $_op|net.sf.openfx.MergePlugin|filter|$_d2|nonconst||-m 2 -i A=$_merge_a -i Source=$_merge_b $_in")
+    if [ -n "$_dv" ]; then
+        tests+=("Merge operator $_op alpha masking, channels|net.sf.openfx.MergePlugin|filter|$_dv|nonconst||-i A=$_merge_a -i Source=$_merge_b $_in screenAlpha=1 AChannelsG=0 BChannelsB=0 OutputChannelsR=0 maskInvert=1")
+        tests+=("Merge operator $_op Alpha|net.sf.openfx.MergePlugin|filter|$_dv|nonconst||-i A=$_merge_a#alpha -i Source=$_merge_b#alpha $_in")
+        tests+=("Merge operator $_op RGB|net.sf.openfx.MergePlugin|filter|$_dv|nonconst||--components rgba,rgb,alpha -i A=$_merge_a#rgb -i Source=$_merge_b#rgb $_in")
+        tests+=("Merge operator $_op B alone|net.sf.openfx.MergePlugin|filter|$_dv|nonconst||-i A=none -i Source=$_merge_b $_in")
+    fi
+done
+# Merge 1 with A disconnected takes B alone whatever the operator
+tests+=("Merge 1 operator 28 B alone|net.sf.openfx.MergePlugin|filter|float|nonconst||-m 1 -i A=none -i Source=$_merge_b -i Mask=$_merge_m mix=0.7 operation=28 --frames 0 BChannelsG=0")
+unset _merge_a _merge_b _merge_m _op _in _d3 _d2 _dv
 # Every Shadertoy preset (the "Load from Preset" choice, lib.sh's shadertoy_presets) compiles and
 # renders, with OpenGL, without NaN (hostDemo fails a float output with NaN): MergeOut and Color
 # Grid did not compile, Glitch A and B rendered NaN. A quarter-scale float frame 0 each, with a ramp
@@ -2403,6 +2660,8 @@ print(str(json.load(open(sys.argv[1]))["contexts"][c]["flags"]["supportsMultiple
                 --gpu=opengl) gpu=1 ;;
                 # hostDemo --ofx14 and --ofx11 render one view
                 --ofx14|--ofx11) views=1 ;;
+                # hostDemo --views=name[:WxH],... renders those views
+                --views=*) v=${1#--views=}; v=${v//[^,]/}; views=$(( ${#v} + 1 )) ;;
                 --scale) scale=(--scale "$2") ;;
             esac
             if [ "$1" = --window ]; then shift; else nowindow+=("$1"); fi
@@ -2410,6 +2669,12 @@ print(str(json.load(open(sys.argv[1]))["contexts"][c]["flags"]["supportsMultiple
         done
         if [ $gpu = 1 ] && [ $gpu_ok = 0 ]; then
             printf 'SKIP  %-26s hostDemo does not render with OpenGL here\n' "$name"
+            skipped+=("$name")
+            keep_render skipped
+            continue
+        fi
+        if [ "$ctx" = generator ] && [ $gen_ok = 0 ]; then
+            printf 'SKIP  %-26s hostDemo has no generator context (-c generator)\n' "$name"
             skipped+=("$name")
             keep_render skipped
             continue
@@ -2514,7 +2779,7 @@ if [ $n = 0 ]; then
     exit 1
 fi
 echo
-echo "rendertest: $((n - ${#failed[@]} - ${#xfailed[@]} - ${#skipped[@]})) passed, ${#xfailed[@]} known bugs (XFAIL), ${#failed[@]} failed, ${#skipped[@]} skipped (no OpenGL), $n renders in $(( $(date +%s) - start ))s"
+echo "rendertest: $((n - ${#failed[@]} - ${#xfailed[@]} - ${#skipped[@]})) passed, ${#xfailed[@]} known bugs (XFAIL), ${#failed[@]} failed, ${#skipped[@]} skipped (no OpenGL or no generator context), $n renders in $(( $(date +%s) - start ))s"
 if [ ${#failed[@]} -ne 0 ]; then
     printf 'failed: %s\n' "${failed[@]}"
     exit 1

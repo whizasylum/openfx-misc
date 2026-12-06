@@ -31,6 +31,7 @@
 #include "ofxsCoords.h"
 #include "ofxsLut.h"
 #include "ofxsMacros.h"
+#include "ofxsChoiceToEnum.h"
 #ifdef OFX_EXTENSIONS_NATRON
 #include "ofxNatron.h"
 #endif
@@ -42,8 +43,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 #define kPluginName "SaturationOFX"
 #define kPluginGrouping "Color"
 #define kPluginDescription "Modify the color saturation of an image.\n" \
-    "The luminance is computed with the Luminance Math formula; the default, Rec. 709, is 0.2126729 R + 0.7151522 G + 0.0721750 B.\n" \
-    "See also: https://web.archive.org/web/20220627030455/http://www.opticalenquiry.com/nuke/index.php?title=Saturation"
+    "The luminance is computed with the Luminance Math formula; the default, Rec. 709, is 0.2126729 R + 0.7151522 G + 0.0721750 B."
 
 #define kPluginIdentifier "net.sf.openfx.SaturationPlugin"
 // History:
@@ -54,6 +54,12 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              false for a non-RGBA source (#240); the saturation can be negative (complementary colours) (#292)
 // version 3.0: fix ACES AP1 luminance math (version 2 used CCIR 601); Clamp Black is off by default, so that
 //              the default node keeps negative values (#272); as 2.1 otherwise. Version 2.1 is kept, obsolete.
+// versions 2.1 and 3.0: a Luminance Math value that is not an option (a corrupt project) fails the render with an
+//              error (#506)
+// #271, in the current minor versions: a Fringe checkbox on the mask (off by default) applies the
+//      effect only at the edge of the mask
+// #271, in the current minor versions: an Invert checkbox next to (Un)premult (off by default)
+//      divides and re-multiplies by 1 - alpha
 #define kPluginVersionMajor 3 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
 #define kPluginVersionMinor 0 // Increment this when you have fixed a bug or made it faster.
 #define kPluginVersionMinorV2 1 // the minor version of the obsolete version 2
@@ -123,9 +129,11 @@ protected:
     const Image *_maskImg;
     bool _premult;
     int _premultChannel;
+    bool _premultInvert; // (un)premult by 1 - alpha (ofxsPremult)
     bool _doMasking;
     double _mix;
     bool _maskInvert;
+    bool _maskFringe; // apply the effect only at the edge of the mask (ofxsMaskFringe)
     bool _processR, _processG, _processB, _processA;
 
 public:
@@ -136,9 +144,11 @@ public:
         , _maskImg(NULL)
         , _premult(false)
         , _premultChannel(3)
+        , _premultInvert(false)
         , _doMasking(false)
         , _mix(1.)
         , _maskInvert(false)
+        , _maskFringe(false)
         , _processR(false)
         , _processG(false)
         , _processB(false)
@@ -156,10 +166,14 @@ public:
     }
 
     void setMaskImg(const Image *v,
-                    bool maskInvert)
+                    bool maskInvert,
+                    bool maskFringe)
     {
-        _maskImg = v; _maskInvert = maskInvert;
+        _maskImg = v; _maskInvert = maskInvert; _maskFringe = maskFringe;
     }
+
+
+    void setPremultInvert(bool v) { _premultInvert = v; }
 
     void doMasking(bool v)
     {
@@ -311,7 +325,7 @@ public:
 
             for (int x = procWindow.x1; x < procWindow.x2; x++) {
                 const PIX *srcPix = (const PIX *)  (_srcImg ? _srcImg->getPixelAddress(x, y) : 0);
-                ofxsUnPremult<PIX, nComponents, maxValue>(srcPix, unpPix, _premult, _premultChannel);
+                ofxsUnPremult<PIX, nComponents, maxValue>(srcPix, unpPix, _premult, _premultChannel, _premultInvert);
                 double t_r = unpPix[0];
                 double t_g = unpPix[1];
                 double t_b = unpPix[2];
@@ -321,7 +335,7 @@ public:
                 tmpPix[1] = (float)t_g;
                 tmpPix[2] = (float)t_b;
                 tmpPix[3] = (float)t_a;
-                ofxsPremultMaskMixPix<PIX, nComponents, maxValue, true>(tmpPix, _premult, _premultChannel, x, y, srcPix, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix);
+                ofxsPremultMaskMixPix<PIX, nComponents, maxValue, true>(tmpPix, _premult, _premultChannel, _premultInvert, x, y, srcPix, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe);
                 // copy back original values from unprocessed channels
                 ofxsCopyBackUnprocessedChannels<PIX, nComponents, processR, processG, processB, processA>(srcPix, dstPix);
                 // increment the dst pixel
@@ -355,9 +369,11 @@ public:
         , _clampWhite(NULL)
         , _premult(NULL)
         , _premultChannel(NULL)
+        , _premultInvert(NULL)
         , _mix(NULL)
         , _maskApply(NULL)
         , _maskInvert(NULL)
+        , _maskFringe(NULL)
         , _premultChanged(NULL)
         , _legacyAcesAp1(majorVersion < kVersionAcesAp1Fixed)
     {
@@ -378,10 +394,12 @@ public:
         assert(_saturation && _luminanceMath && _clampBlack && _clampWhite);
         _premult = fetchBooleanParam(kParamPremult);
         _premultChannel = fetchChoiceParam(kParamPremultChannel);
+        _premultInvert = ( paramExists(kParamPremultInvert) ? fetchBooleanParam(kParamPremultInvert) : NULL );
         assert(_premult && _premultChannel);
         _mix = fetchDoubleParam(kParamMix);
         _maskApply = ( ofxsMaskIsAlwaysConnected( OFX::getImageEffectHostDescription() ) && paramExists(kParamMaskApply) ) ? fetchBooleanParam(kParamMaskApply) : 0;
         _maskInvert = fetchBooleanParam(kParamMaskInvert);
+        _maskFringe = ( paramExists(kParamMaskFringe) ? fetchBooleanParam(kParamMaskFringe) : NULL );
         assert(_mix && _maskInvert);
         _premultChanged = fetchBooleanParam(kParamPremultChanged);
         assert(_premultChanged);
@@ -421,9 +439,11 @@ private:
     BooleanParam* _clampWhite;
     BooleanParam* _premult;
     ChoiceParam* _premultChannel;
+    BooleanParam* _premultInvert; // NULL if there is none (kParamPremultInvert is opt-in)
     DoubleParam* _mix;
     BooleanParam* _maskApply;
     BooleanParam* _maskInvert;
+    BooleanParam* _maskFringe; // NULL if there is none (kParamMaskFringe is opt-in)
     BooleanParam* _premultChanged; // set to true the first time the user connects src
     bool _legacyAcesAp1; // versions 1 and 2 computed "ACES AP1" luminance as CCIR 601, keep it so that old projects render the same
 };
@@ -475,15 +495,23 @@ SaturationPlugin::setupAndProcess(SaturationProcessorBase &processor,
         checkBadRenderScaleOrField(mask, args);
         bool maskInvert = _maskInvert->getValueAtTime(time);
         processor.doMasking(true);
-        processor.setMaskImg(mask.get(), maskInvert);
+        processor.setMaskImg( mask.get(), maskInvert, (_maskFringe && _maskFringe->getValueAtTime(time)) );
     }
 
     processor.setDstImg( dst.get() );
     processor.setSrcImg( src.get() );
+    processor.setPremultInvert( (_premultInvert && _premultInvert->getValueAtTime(args.time)) );
     processor.setRenderWindow(args.renderWindow, args.renderScale);
 
     double saturation = _saturation->getValueAtTime(time);
-    LuminanceMathEnum luminanceMath = (LuminanceMathEnum)_luminanceMath->getValueAtTime(time);
+    const std::optional<LuminanceMathEnum> luminanceMathChoice = ofxsChoiceToEnum(_luminanceMath->getValueAtTime(time), eLuminanceMathMaximum);
+    if (!luminanceMathChoice) {
+        // not an option (a corrupt project, a buggy host): fail, rather than use an uninitialised luminance (#506)
+        setPersistentMessage(Message::eMessageError, "", "Unknown luminance math");
+        throwSuiteStatusException(kOfxStatFailed);
+    }
+    clearPersistentMessage(); // the error above, if a previous render posted it
+    LuminanceMathEnum luminanceMath = *luminanceMathChoice;
     if ( _legacyAcesAp1 && (luminanceMath == eLuminanceMathACESAP1) ) {
         // Before version 3, ACES AP1 fell through to CCIR 601 (missing break)
         luminanceMath = eLuminanceMathCcir601;
@@ -634,7 +662,7 @@ SaturationPluginFactory<majorVersion>::describe(ImageEffectDescriptor &desc)
     // basic labels
     desc.setLabel(kPluginName);
     desc.setPluginGrouping(kPluginGrouping);
-    desc.setPluginDescription(kPluginDescription);
+    desc.setPluginDescription(kPluginDescription kParamPremultAutoDescription);
     desc.setIsObsolete(majorVersion < kPluginVersionMajor);
 
     desc.addSupportedContext(eContextFilter);
@@ -787,8 +815,8 @@ SaturationPluginFactory<majorVersion>::describeInContext(ImageEffectDescriptor &
         }
     }
 
-    ofxsMaskDescribeParams(desc, page);
-    ofxsPremultDescribeParams(desc, page);
+    ofxsMaskDescribeParams(desc, page, /*maskFringe=*/ true);
+    ofxsPremultDescribeParams(desc, page, /*premultInvert=*/ true);
     ofxsMixDescribeParams(desc, page);
 
     {

@@ -347,7 +347,7 @@ LayerContactSheetPlugin::getSheet(double time) const
     const OfxPointD rs1 = {1., 1.};
     {
         const OfxRectI rodpixel = {0, 0, w, h};
-        Coords::toCanonical(rodpixel, rs1, s.dstPar, &s.rod);
+        s.rod = Coords::formatToCanonical(rodpixel, s.dstPar);
     }
     s.gap = _gap->getValueAtTime(time);
     s.center = _center->getValueAtTime(time);
@@ -363,7 +363,7 @@ LayerContactSheetPlugin::getSheet(double time) const
                 s.sf.format = OfxRectI{0, 0, 0, 0};
             }
         } else {
-            Coords::toCanonical(s.sf.format, rs1, s.sf.par, &s.sf.canonical);
+            s.sf.canonical = Coords::formatToCanonical(s.sf.format, s.sf.par);
         }
         _srcClip->getPlanesPresent(&s.planes);
     }

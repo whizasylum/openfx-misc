@@ -60,6 +60,7 @@
 #include "ofxOpenGLRender.h"
 #include "ofxsCoords.h"
 #include "ofxsFormatResolution.h"
+#include "ofxsChoiceToEnum.h"
 
 using namespace OFX;
 
@@ -279,7 +280,7 @@ namespace Shadertoy {
     "\n" \
     "In Natron, create a new project, create a Shadertoy node, connect the input 1 of the Viewer to the output of the Shadertoy node. This should give you a blurry color image that corresponds to the default Shadertoy source code. The Shadertoy node should have four inputs, named \"iChannel0\" to \"iChannel3\".\n" \
     "\n" \
-    "In the Shadertoy node parameters, open the \"Image Shader\" group. You should see the GLSL source code. Now in the \"Load from Preset\" choice, select \"Blur/Gaussian Blur\". The viewer should display a black image, but you should also notice that the Shadertoy node now has two visible inputs: \"Source\" and \"Modulate\" (in Nuke, these inputs are still called iChannel0 and iChannel1). Create a Read node that reads a still image or a video, and connect it to the \"Source\" input. A blurred version of the image should now appear in the viewer. You should also notice that two parameters appeared at the top of the parameters for the Shadertoy node: \"Size\" and \"Modulate\". Play with the \"Size\" parameter and see how it affects the blur size (you may have to zoom on the image to see precisely the effect).\n" \
+    "In the Shadertoy node parameters, open the \"Image Shader\" group. You should see the GLSL source code. Now in the \"Load from Preset\" choice, select \"Blur/Gaussian Blur\". The viewer should display a black image, but you should also notice that the Shadertoy node now has two visible inputs: \"Source\" and \"Modulate\" (on hosts that do not let a plug-in rename its inputs, these inputs are still called iChannel0 and iChannel1). Create a Read node that reads a still image or a video, and connect it to the \"Source\" input. A blurred version of the image should now appear in the viewer. You should also notice that two parameters appeared at the top of the parameters for the Shadertoy node: \"Size\" and \"Modulate\". Play with the \"Size\" parameter and see how it affects the blur size (you may have to zoom on the image to see precisely the effect).\n" \
     "\n" \
     "Now let us examine the modifications that were brought to the original GLSL code https://www.shadertoy.com/view/XdfGDH:\n" \
     "\n" \
@@ -321,7 +322,7 @@ namespace Shadertoy {
     "2. Render with OpenGL\n" \
     "3. Gamma-compress the linear framebuffer for display\n" \
     "\n" \
-    "When processing floating-point buffers in OpenFX, the color representation is usually linear, which means that the OpenFX host usually performs steps 1 and 3 anyway (that includes Natron and Nuke): the images given to an OpenFX plugins are in linear color space, and their output is also supposed to be linear.\n" \
+    "When processing floating-point buffers in OpenFX, the color representation is usually linear, which means that the OpenFX host usually performs steps 1 and 3 anyway (Natron does): the images given to an OpenFX plugins are in linear color space, and their output is also supposed to be linear.\n" \
     "\n" \
     "However, many OpenGL applications, including Shadertoy and most games, skip steps 1 and 3 (mainly for performance issue): they process gamma-compressed textures as if they were linear, and sometimes have to boost their output by gamma compression so that it looks nice on a standard display (which usually accepts a sRGB-compressed framebuffer).\n" \
     "\n" \
@@ -570,7 +571,7 @@ namespace Shadertoy {
     "\n" \
     "In Natron, create a new project, create a Shadertoy node, connect the input 1 of the Viewer to the output of the Shadertoy node. This should give you a blurry color image that corresponds to the default Shadertoy source code. The Shadertoy node should have four inputs, named \"iChannel0\" to \"iChannel3\".\n" \
     "\n" \
-    "In the Shadertoy node parameters, open the \"Image Shader\" group. You should see the GLSL source code. Now in the \"Load from Preset\" choice, select \"Blur/Gaussian Blur\". The viewer should display a black image, but you should also notice that the Shadertoy node now has two visible inputs: \"Source\" and \"Modulate\" (in Nuke, these inputs are still called iChannel0 and iChannel1). Create a Read node that reads a still image or a video, and connect it to the \"Source\" input. A blurred version of the image should now appear in the viewer. You should also notice that two parameters appeared at the top of the parameters for the Shadertoy node: \"Size\" and \"Modulate\". Play with the \"Size\" parameter and see how it affects the blur size (you may have to zoom on the image to see precisely the effect).\n" \
+    "In the Shadertoy node parameters, open the \"Image Shader\" group. You should see the GLSL source code. Now in the \"Load from Preset\" choice, select \"Blur/Gaussian Blur\". The viewer should display a black image, but you should also notice that the Shadertoy node now has two visible inputs: \"Source\" and \"Modulate\" (on hosts that do not let a plug-in rename its inputs, these inputs are still called iChannel0 and iChannel1). Create a Read node that reads a still image or a video, and connect it to the \"Source\" input. A blurred version of the image should now appear in the viewer. You should also notice that two parameters appeared at the top of the parameters for the Shadertoy node: \"Size\" and \"Modulate\". Play with the \"Size\" parameter and see how it affects the blur size (you may have to zoom on the image to see precisely the effect).\n" \
     "\n" \
     "Now let us examine the modifications that were brought to the [original GLSL code](https://www.shadertoy.com/view/XdfGDH):\n" \
     "\n" \
@@ -612,7 +613,7 @@ namespace Shadertoy {
     "2. Render with OpenGL\n" \
     "3. Gamma-compress the linear framebuffer for display\n" \
     "\n" \
-    "When processing floating-point buffers in OpenFX, the color representation is usually linear, which means that the OpenFX host usually performs steps 1 and 3 anyway (that includes Natron and Nuke): the images given to an OpenFX plugins are in linear color space, and their output is also supposed to be linear.\n" \
+    "When processing floating-point buffers in OpenFX, the color representation is usually linear, which means that the OpenFX host usually performs steps 1 and 3 anyway (Natron does): the images given to an OpenFX plugins are in linear color space, and their output is also supposed to be linear.\n" \
     "\n" \
     "However, many OpenGL applications, including Shadertoy and most games, skip steps 1 and 3 (mainly for performance issue): they process gamma-compressed textures as if they were linear, and sometimes have to boost their output by gamma compression so that it looks nice on a standard display (which usually accepts a sRGB-compressed framebuffer).\n" \
     "\n" \
@@ -649,7 +650,8 @@ namespace Shadertoy {
 // 1.1: the Output components are always supported ones (RGBA or Alpha): with an RGB (or other) iChannel0,
 //      the Output is RGBA (opaque for RGB, as Natron made it), instead of the unsupported RGB; the Output
 //      components are only set in the general context, since the plug-in cannot change them in the filter
-//      and generator contexts (issue #217)
+//      and generator contexts (issue #217);
+//      a Format value that is not an option (a corrupt project) leaves the format size and PAR as they are (#506)
 #define kPluginVersionMajor 1 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
 #define kPluginVersionMinor 1 // Increment this when you have fixed a bug or made it faster.
 
@@ -1121,7 +1123,8 @@ ShadertoyPlugin::ShadertoyPlugin(OfxImageEffectHandle handle)
     }
     for (unsigned i = 0; i < NBINPUTS; ++i) {
         assert( (!_srcClips[i] && getContext() == eContextGenerator) ||
-                ( _srcClips[i] && (_srcClips[i]->getPixelComponents() == ePixelComponentRGBA ||
+                ( _srcClips[i] && (!_srcClips[i]->isConnected() ||
+                                   _srcClips[i]->getPixelComponents() == ePixelComponentRGBA ||
                                    _srcClips[i]->getPixelComponents() == ePixelComponentAlpha) ) );
         string nb = unsignedToString(i);
         _inputEnable[i] = fetchBooleanParam(kParamInputEnable + nb);
@@ -1270,8 +1273,8 @@ ShadertoyPlugin::render(const RenderArguments &args)
         throwSuiteStatusException(kOfxStatFailed);
     }
     for (unsigned i = 0; i < NBINPUTS; ++i) {
-        assert( kSupportsMultipleClipPARs   || !_srcClips[i] || _srcClips[i]->getPixelAspectRatio() == _dstClip->getPixelAspectRatio() );
-        assert( kSupportsMultipleClipDepths || !_srcClips[i] || _srcClips[i]->getPixelDepth()       == _dstClip->getPixelDepth() );
+        assert( kSupportsMultipleClipPARs   || !_srcClips[i] || !_srcClips[i]->isConnected() || _srcClips[i]->getPixelAspectRatio() == _dstClip->getPixelAspectRatio() );
+        assert( kSupportsMultipleClipDepths || !_srcClips[i] || !_srcClips[i]->isConnected() || _srcClips[i]->getPixelDepth()       == _dstClip->getPixelDepth() );
     }
 
     bool openGLRender = false;
@@ -1349,16 +1352,9 @@ ShadertoyPlugin::getRegionOfDefinition(const RegionOfDefinitionArguments &args,
     if (bboxChoice == eBBoxFormat) {
         int w, h;
         _formatSize->getValueAtTime(time, w, h);
-        double par = _formatPar->getValueAtTime(time);
-        if ( !(par > 0.) ) {
-            par = 1.; // as getClipPreferences()
-        }
-        OfxRectI pixelFormat;
-        pixelFormat.x1 = pixelFormat.y1 = 0;
-        pixelFormat.x2 = w;
-        pixelFormat.y2 = h;
-        OfxPointD renderScale = {1., 1.};
-        Coords::toCanonical(pixelFormat, renderScale, par, &rod);
+        const OfxRectI pixelFormat = {0, 0, w, h};
+        // a PAR that is not > 0 is 1, as in getClipPreferences()
+        rod = Coords::formatToCanonical( pixelFormat, _formatPar->getValueAtTime(time) );
 
         return true;
     }
@@ -1470,10 +1466,6 @@ ShadertoyPlugin::getClipPreferences(ClipPreferencesSetter &clipPreferences)
         // of the first connected input, else the project's
         int w, h;
         _formatSize->getValue(w, h);
-        double formatPar = _formatPar->getValue();
-        if ( !(formatPar > 0.) ) {
-            formatPar = 1.;
-        }
         double outputPar = getProjectPixelAspectRatio();
         for (unsigned i = 0; i < NBINPUTS; ++i) {
             if ( _srcClips[i] && _srcClips[i]->isConnected() ) {
@@ -1481,13 +1473,10 @@ ShadertoyPlugin::getClipPreferences(ClipPreferencesSetter &clipPreferences)
                 break;
             }
         }
-        if ( !(outputPar > 0.) ) {
-            outputPar = 1.;
-        }
+        outputPar = Coords::parOrOne(outputPar);
         const OfxRectI format = {0, 0, w, h};
+        const OfxRectD rod = Coords::formatToCanonical( format, _formatPar->getValue() );
         const OfxPointD rsOne = {1., 1.};
-        OfxRectD rod;
-        Coords::toCanonical(format, rsOne, formatPar, &rod);
         OfxRectI pixelFormat;
         Coords::toPixelNearest(rod, rsOne, outputPar, &pixelFormat);
         clipPreferences.setOutputFormat(pixelFormat);
@@ -2131,14 +2120,16 @@ ShadertoyPlugin::changedParam(const InstanceChangedArgs &args,
     if ( (paramName == kParamBBox) && (args.reason == eChangeUserEdit) ) {
         updateVisibility();
     } else if (paramName == kParamFormat) {
-        //the host does not handle the format itself, do it ourselves
-        EParamFormat format = (EParamFormat)_format->getValueAtTime(time);
-        int w = 0, h = 0;
-        double par = -1;
-        getFormatResolution(format, &w, &h, &par);
-        assert(par != -1);
-        _formatPar->setValue(par);
-        _formatSize->setValue(w, h);
+        //the host does not handle the format itself, do it ourselves; a Format value that is not one of its
+        //options (a corrupt project, a buggy host or a script, #506) leaves the size and PAR as they are
+        if ( const std::optional<EParamFormat> format = ofxsChoiceToEnum(_format->getValueAtTime(time), (EParamFormat)(eParamFormatCount - 1)) ) {
+            int w = 0, h = 0;
+            double par = -1;
+            getFormatResolution(*format, &w, &h, &par);
+            assert(par != -1);
+            _formatPar->setValue(par);
+            _formatSize->setValue(w, h);
+        }
     } else if ( (paramName == kParamImageShaderFileName) ||
                 ( paramName == kParamImageShaderReload) ) {
         // load image shader from file

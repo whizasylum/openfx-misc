@@ -41,6 +41,7 @@
 #include "ofxsCoords.h"
 #include "ofxsCopier.h"
 #include "ofxsLut.h"
+#include "ofxsChoiceToEnum.h"
 
 #include "CImgFilter.h"
 
@@ -68,8 +69,8 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
     "[1] https://en.wikipedia.org/wiki/Gaussian_filter\n" \
     "[2] I.T. Young, L.J. van Vliet, M. van Ginkel, Recursive Gabor filtering. IEEE Trans. Sig. Proc., vol. 50, pp. 2799-2805, 2002. (this is an improvement over Young-Van Vliet, Sig. Proc. 44, 1995)\n" \
     "[3] B. Triggs and M. Sdika. Boundary conditions for Young-van Vliet recursive filtering. IEEE Trans. Signal Processing, vol. 54, pp. 2365-2367, 2006.\n" \
-    "[4] Nuke Expand Edges or how to get rid of outlines. http://franzbrandstaetter.com/?p=452\n" \
-    "[5] Colour Smear for Nuke. http://richardfrazer.com/tools-tutorials/colour-smear-for-nuke/\n" \
+    "[4] F. Brandstätter, Expand Edges or how to get rid of outlines. http://franzbrandstaetter.com/?p=452\n" \
+    "[5] R. Frazer, Colour Smear. http://richardfrazer.com/tools-tutorials/colour-smear-for-nuke/\n" \
     "\n" \
     "Uses the 'vanvliet' and 'deriche' functions from the CImg library.\n" \
     "CImg is a free, open-source library distributed under the CeCILL-C " \
@@ -201,7 +202,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 "'Size' is thus the total size of the edge extension, and 'Slices' is an indicator of the precision: the more slices there are, the sharper is the final image near the original edges.\n" \
 "Optionally, the image can be multiplied by the alpha channel on input (premultiplied), and divided by the alpha channel on output (unpremultiplied), so that if RGB contain an image and Alpha contains a mask, the output is an image where the RGB is smeared from the non-zero areas of the mask to the zero areas of the same mask.\n" \
 "To get the classical single unpremult-blur-premult, use 'Slices'=1 and set the size to the size of the blur kernel. However, near the mask borders, a frontier can be seen between the non-blurred area (this inside of the mask) and the blurred area. Using more blur sizes will give a much smoother transition.\n" \
-"The idea for the builtup blurs to expand RGB comes from the EdgeExtend effect for Nuke by Frank Rueter (except the blurs were merged from the smallest to the largest, and here it is done the other way round), with suggestions by Lucas Pfaff.\n" \
+"The idea for the builtup blurs to expand RGB comes from Frank Rueter's EdgeExtend effect (except the blurs were merged from the smallest to the largest, and here it is done the other way round), with suggestions by Lucas Pfaff.\n" \
 "This is not the built-in EdgeExtend node of other compositing applications, which has different controls.\n" \
 "CImg is a free, open-source library distributed under the CeCILL-C " \
 "(close to the GNU LGPL) or CeCILL (compatible with the GNU GPL) licenses. " \
@@ -276,6 +277,10 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              -0.25 with Blur 3), the values equal to them are kept instead of becoming NaN (#497)
 // all versions not in Natron 2.5 (3.1, 4.1, 5.0): a Filter, Colorspace, Multichannel Operation or Output value
 //              that is not an option (a corrupt project) fails the render with an error (#499)
+// #271, in the current minor versions: a Fringe checkbox on the mask of the plug-ins with a Mask input
+//      (off by default) applies the effect only at the edge of the mask
+// #271, in the current minor versions: an Invert checkbox next to (Un)premult, where there is one
+//      (off by default), divides and re-multiplies by 1 - alpha
 #define kPluginVersionMajorEdgeDetect 5
 #define kPluginVersionMajorErodeBlur 5
 #define kPluginVersionMajorFIR 5 // Blur, Laplacian, Sharpen, Soften
@@ -443,25 +448,6 @@ inline bool
 filterIsGaussian(FilterEnum filter)
 {
     return filter == eFilterQuasiGaussian || filter == eFilterGaussian || filter == eFilterGaussianFIR;
-}
-
-// The Choice value v as the enum E, whose options are 0 to last, or fallback if v is not one of them (a
-// corrupt project, a buggy host): casting an int outside an enum's range is undefined (#499). If v is not an
-// option, *error is set to message (the render then fails with it); the other actions use fallback.
-template<typename E>
-E
-choiceToEnum(int v,
-             E last,
-             E fallback,
-             const char *message,
-             const char **error)
-{
-    if ( (0 <= v) && ( v <= static_cast<int>(last) ) ) {
-        return static_cast<E>(v);
-    }
-    *error = message;
-
-    return fallback;
 }
 
 // an upper bound on the FIR Gaussian radius, so that the int arithmetic on it cannot overflow
@@ -2201,10 +2187,9 @@ public:
                 params.sizey = params.sizex;
             }
         }
-        params.par = (_srcClip && _srcClip->isConnected()) ? _srcClip->getPixelAspectRatio() : 0.;
-        if (params.par != 0.) {
-            params.sizex /= params.par;
-        }
+        // a PAR that is not > 0 (or a disconnected Source) is 1
+        params.par = Coords::parOrOne( (_srcClip && _srcClip->isConnected()) ? _srcClip->getPixelAspectRatio() : 0. );
+        params.sizex /= params.par;
         if (_blurPlugin == eBlurPluginBlur) {
             params.orderX = (std::max)( 0, _orderX->getValueAtTime(time) );
             params.orderY = (std::max)( 0, _orderY->getValueAtTime(time) );
@@ -2247,8 +2232,13 @@ public:
             params.count = 1;
         }
         if (_blurPlugin == eBlurPluginChromaBlur) {
-            params.colorspace = choiceToEnum(_colorspace->getValueAtTime(time), eColorspaceACESAP1, eColorspaceRec709,
-                                             "Unknown colorspace", &params.unknownChoice);
+            // here and below, a value that is not an option (a corrupt project, a buggy host) is the default of
+            // the version, and fails the render (#499)
+            const auto colorspace = ofxsChoiceToEnum(_colorspace->getValueAtTime(time), eColorspaceACESAP1);
+            params.colorspace = colorspace.value_or(eColorspaceRec709);
+            if (!colorspace) {
+                params.unknownChoice = "Unknown colorspace";
+            }
         } else {
             assert(_blurPlugin == eBlurPluginBlur ||
                    _blurPlugin == eBlurPluginLaplacian ||
@@ -2277,9 +2267,11 @@ public:
             params.boundary_i = 1; // nearest
         }
         if (_blurPlugin == eBlurPluginEdgeDetect) {
-            params.edgeDetectFilter = choiceToEnum(_edgeDetectFilter->getValueAtTime(time), eEdgeDetectFilterPrewitt,
-                                                   _edgeDetectV5 ? kParamEdgeDetectFilterDefault : kParamEdgeDetectFilterDefaultV4,
-                                                   "Unknown filter", &params.unknownChoice);
+            const auto edgeDetectFilter = ofxsChoiceToEnum(_edgeDetectFilter->getValueAtTime(time), eEdgeDetectFilterPrewitt);
+            params.edgeDetectFilter = edgeDetectFilter.value_or(_edgeDetectV5 ? kParamEdgeDetectFilterDefault : kParamEdgeDetectFilterDefaultV4);
+            if (!edgeDetectFilter) {
+                params.unknownChoice = "Unknown filter";
+            }
             // set params.orderX, orderY, filter for RoD computation
             assert(!_orderX && !_orderY);
             params.orderX = params.orderY = 1;
@@ -2321,8 +2313,11 @@ public:
                    _blurPlugin == eBlurPluginBloom ||
                    _blurPlugin == eBlurPluginEdgeExtend);
 
-            params.filter = choiceToEnum(_filter->getValueAtTime(time), _lastFilter, kParamFilterDefault,
-                                         "Unknown filter", &params.unknownChoice);
+            const auto filter = ofxsChoiceToEnum(_filter->getValueAtTime(time), _lastFilter);
+            params.filter = filter.value_or(kParamFilterDefault);
+            if (!filter) {
+                params.unknownChoice = "Unknown filter";
+            }
             assert(!_edgeDetectFilter && !_edgeDetectMultiChannel);
             params.edgeDetectFilter = eEdgeDetectFilterSimple;
             params.edgeDetectMultiChannel = eEdgeDetectMultiChannelSeparate;
@@ -2341,19 +2336,24 @@ public:
             params.expandRoD = false;
         }
         if (_blurPlugin == eBlurPluginEdgeDetect) {
-            params.edgeDetectMultiChannel = choiceToEnum(_edgeDetectMultiChannel->getValueAtTime(time),
-                                                         _edgeDetectV5 ? eEdgeDetectMultiChannelSum : eEdgeDetectMultiChannelTensor,
-                                                         _edgeDetectV5 ? kParamEdgeDetectMultiChannelDefault :
-                                                         kParamEdgeDetectMultiChannelDefaultV4,
-                                                         "Unknown multichannel operation", &params.unknownChoice);
+            const auto multiChannel = ofxsChoiceToEnum(_edgeDetectMultiChannel->getValueAtTime(time),
+                                                       _edgeDetectV5 ? eEdgeDetectMultiChannelSum : eEdgeDetectMultiChannelTensor);
+            params.edgeDetectMultiChannel = multiChannel.value_or(_edgeDetectV5 ? kParamEdgeDetectMultiChannelDefault :
+                                                                  kParamEdgeDetectMultiChannelDefaultV4);
+            if (!multiChannel) {
+                params.unknownChoice = "Unknown multichannel operation";
+            }
             // _edgeDetectErode already used as params.erodeSize
             // _edgeDetectBlur already used for params.sizex/y
             params.edgeDetectNMS = _edgeDetectNMS->getValueAtTime(time);
             params.edgeDetectThreshold = _edgeDetectThreshold->getValueAtTime(time);
-            params.edgeDetectOutputAlpha = _edgeDetectOutput &&
-                                           (choiceToEnum(_edgeDetectOutput->getValueAtTime(time), eEdgeDetectOutputAlpha,
-                                                         eEdgeDetectOutputAlpha, "Unknown output", &params.unknownChoice)
-                                            == eEdgeDetectOutputAlpha);
+            const std::optional<EdgeDetectOutputEnum> edgeDetectOutput =
+                _edgeDetectOutput ? ofxsChoiceToEnum(_edgeDetectOutput->getValueAtTime(time), eEdgeDetectOutputAlpha) :
+                std::optional<EdgeDetectOutputEnum>(eEdgeDetectOutputProcessed);
+            if (!edgeDetectOutput) {
+                params.unknownChoice = "Unknown output";
+            }
+            params.edgeDetectOutputAlpha = (edgeDetectOutput.value_or(eEdgeDetectOutputAlpha) == eEdgeDetectOutputAlpha);
             params.edgeDetectAlphaIsInput = !_processA || _processA->getValueAtTime(time);
             // version 4 always normalizes the Sobel and Prewitt kernels
             params.edgeDetectNormalize = !_edgeDetectNormalize || _edgeDetectNormalize->getValueAtTime(time);
@@ -2514,7 +2514,7 @@ public:
         if (_blurPlugin == eBlurPluginEdgeDetect) {
             // EdgeDetect applies an erosion/dilation and non-maxima suppression after edge detection
             // (orderX = orderY = 1, so we did not return early above)
-            const double par = (params.par != 0.) ? params.par : 1.;
+            const double par = params.par;
             const int nms = params.edgeDetectNMS ? 1 : 0;
             const int erodeX = (int)std::floor(std::abs(params.erodeSize) / par * renderScale.x) + nms;
             const int erodeY = (int)std::floor(std::abs(params.erodeSize) * renderScale.y) + nms;
@@ -3014,7 +3014,7 @@ public:
     static ErodeBlurGeometry erodeGeometry(const CImgBlurParams& params,
                                            const OfxPointD& renderScale)
     {
-        const double par = (params.par != 0.) ? params.par : 1.;
+        const double par = params.par;
 
         return erodeBlurGeometry(params.erodeSizeX * renderScale.x / par, params.erodeSizeY * renderScale.y);
     }
@@ -3547,7 +3547,7 @@ public:
         if ( abort() ) { return; }
 
         // par is 0 if the source is not connected
-        const double par = (params.par != 0.) ? params.par : 1.;
+        const double par = params.par;
         if ( params.erodeSize > 0 ) {
             cimg.erode( (unsigned int)std::floor((std::max)(0., params.erodeSize / par) * args.renderScale.x) * 2 + 1,
                        (unsigned int)std::floor((std::max)(0., params.erodeSize) * args.renderScale.y) * 2 + 1 );

@@ -41,6 +41,7 @@
 #include "ofxsFormatResolution.h"
 #include "ofxsFileOpen.h"
 #include "ofxsMacros.h"
+#include "ofxsChoiceToEnum.h"
 
 using namespace OFX;
 using std::string;
@@ -68,9 +69,9 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 #define kPluginName "Card3DOFX"
 #define kPluginGrouping "Transform"
 #define kPluginDescription "Card3D.\n" \
-    "This effect applies a transform that corresponds to projection the source image onto a 3D card in space. The 3D card is positioned with relative to the Axis position, and the Camera position may also be given. The Axis may be used to apply the same global motion to several cards.\n" \
-    "This plugin concatenates transforms.\n" \
-    "See also https://web.archive.org/web/20210727235824/opticalenquiry.com/nuke/index.php?title=Card3D"
+    "This effect applies a transform that corresponds to projecting the source image onto a 3D card in space. The 3D card is positioned relative to the Axis position, and the Camera position may also be given. The Axis may be used to apply the same global motion to several cards.\n" \
+    "The Z of the card's Translate sets its depth: the card is at distance 1 in front of the camera by default (Z = -1), and with the Perspective projection, moving it away (e.g. Z = -2) makes it look smaller, as an object further away would. To put several elements at different depths, use one Card3D per element, give each one its own Translate Z, give them all the same Axis and Camera (link these parameters, or, on hosts with camera inputs, connect the same camera), and merge the results. Changing the camera's focal length then scales all the cards alike, while moving the shared Camera or Axis in Z scales each card according to its depth.\n" \
+    "This plugin concatenates transforms."
 
 #define kPluginIdentifier "net.sf.openfx.Card3D"
 // SupportExt#179, in the current minor versions: with the Box
@@ -580,7 +581,7 @@ enum PosMatTypeEnum {
 
 #define kParamPosMatImportFormat "ImportFormat"
 #define kParamPosMatImportFormatLabel "Import Format", "The format of the file to import."
-#define kParamPosMatImportFormatOptionChan "chan", "Chan format, each line is FRAME TX TY TZ RX RY RZ VFOV. Can be created using Natron, Nuke, 3D-Equalizer, Maya and other 3D tracking software. Be careful that the rotation order must be exactly the same when exporting and importing the chan file.", "chan"
+#define kParamPosMatImportFormatOptionChan "chan", "Chan format, each line is FRAME TX TY TZ RX RY RZ VFOV. Can be created by Natron, other compositing applications, and 3D tracking software such as 3D-Equalizer or Maya. Be careful that the rotation order must be exactly the same when exporting and importing the chan file.", "chan"
 #define kParamPosMatImportFormatOptionBoujou "Boujou", "Boujou text export. In Boujou, after finishing the track and solving, go to Export > Export Camera Solve (Or press F12) > choose where to save the data and give it a name, click he drop down Export Type and make sure it will save as a .txt, then click Save. Each camera line is R(0,0) R(0,1) R(0,2) R(1,0) R(1,1) R(1,2) R(2,0) R(2,1) R(2,2) Tx Ty Tz F(mm).", "boujou"
 enum ImportFormatEnum {
     eImportFormatChan = 0,
@@ -588,7 +589,7 @@ enum ImportFormatEnum {
 };
 
 #define kParamPosMatExportChan "ExportChan"
-#define kParamPosMatExportChanLabel "Export", "Export a .chan file which can be used in Natron, Nuke or 3D tracking software, such as 3D-Equalizer, Maya, or Boujou. Be careful that the rotation order must be exactly the same when exporting and importing the chan file."
+#define kParamPosMatExportChanLabel "Export", "Export a .chan file which can be used in Natron, other compositing applications, or 3D tracking software such as 3D-Equalizer, Maya or Boujou. Be careful that the rotation order must be exactly the same when exporting and importing the chan file."
 
 #define kParamPosMatExportChanRewrite "ExportChanRewrite"
 #define kParamPosMatExportChanRewriteLabel "Rewrite", "Rewrite the .chan file."
@@ -1768,10 +1769,7 @@ Card3DPlugin::getOutputFormat(double /*time*/,
             _btmLeft->getValue(rod.x1, rod.y1);
             rod.x2 += rod.x1;
             rod.y2 += rod.y1;
-            *par = _srcClip ? _srcClip->getPixelAspectRatio() : 1.;
-            if ( !(*par > 0.) ) {
-                *par = 1.; // also NaN
-            }
+            *par = Coords::parOrOne( _srcClip ? _srcClip->getPixelAspectRatio() : 1. );
             Coords::toPixelNearest(rod, renderScale, *par, format);
 
             return true;
@@ -1951,16 +1949,11 @@ Card3DPlugin::getInverseTransformCanonical(double time,
     {
         OfxRectI srcFormat;
         _srcClip->getFormat(srcFormat);
-        double par = _srcClip->getPixelAspectRatio();
-        if ( !(par > 0.) ) {
-            par = 1.; // also NaN
-        }
         if ( OFX::Coords::rectIsEmpty(srcFormat) ) {
             // no format is available, use the RoD instead
             srcFormatCanonical = _srcClip->getRegionOfDefinition(time);
         } else {
-            const OfxPointD rs1 = {1., 1.};
-            Coords::toCanonical(srcFormat, rs1, par, &srcFormatCanonical);
+            srcFormatCanonical = Coords::formatToCanonical( srcFormat, _srcClip->getPixelAspectRatio() );
         }
     }
 
@@ -1968,8 +1961,7 @@ Card3DPlugin::getInverseTransformCanonical(double time,
     double dstPar = 1.;
     const OfxPointD rs1 = {1., 1.};
     getOutputFormat(time, rs1, &dstFormat, &dstPar);
-    OfxRectD dstFormatCanonical;
-    OFX::Coords::toCanonical(dstFormat, rs1, dstPar, &dstFormatCanonical);
+    const OfxRectD dstFormatCanonical = OFX::Coords::formatToCanonical(dstFormat, dstPar);
 
     Matrix3x3 N; // normalize source
     {
@@ -2044,14 +2036,16 @@ Card3DPlugin::changedParam(const InstanceChangedArgs &args,
     } else if (paramName == kParamOutputFormat) {
         updateVisibility();
     } else if (paramName == kParamGeneratorFormat) {
-        //the host does not handle the format itself, do it ourselves
-        EParamFormat format = (EParamFormat)_format->getValue();
-        int w = 0, h = 0;
-        double par = -1;
-        getFormatResolution(format, &w, &h, &par);
-        assert(par != -1);
-        _formatPar->setValue(par);
-        _formatSize->setValue(w, h);
+        //the host does not handle the format itself, do it ourselves; a Format value that is not one of its
+        //options (a corrupt project, a buggy host or a script, #506) leaves the size and PAR as they are
+        if ( const std::optional<EParamFormat> format = ofxsChoiceToEnum(_format->getValue(), (EParamFormat)(eParamFormatCount - 1)) ) {
+            int w = 0, h = 0;
+            double par = -1;
+            getFormatResolution(*format, &w, &h, &par);
+            assert(par != -1);
+            _formatPar->setValue(par);
+            _formatSize->setValue(w, h);
+        }
     } else if (paramName == kParamGeneratorCenter) {
         Clip* srcClip = _srcClip;
         OfxRectD srcRoD;

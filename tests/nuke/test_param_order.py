@@ -30,7 +30,9 @@ import harness
 # The plug-ins that are not compared, with the reason.
 EXCLUDED = {
     "net.sf.openfx.NoOpPlugin": "Nuke's NoOp has no knobs",
-    "net.sf.openfx.joinViewsPlugin": "no params on either side",
+    "net.sf.openfx.joinViewsPlugin":
+        "no params in common (Nuke's viewassoc names the view of each input)",
+    "net.sf.openfx.oneViewPlugin": "one param in common (view)",
     "net.sf.openfx.ShufflePlugin":
         "Nuke's Shuffle has one channel-routing knob, not one param per "
         "output channel",
@@ -47,7 +49,6 @@ EXCLUDED = {
     "net.sf.openfx.switchPlugin": "one param in common (which)",
     "net.sf.openfx.AdjustRoDPlugin": "one param in common (numpixels)",
     "net.sf.openfx.Position": "one param in common (translate)",
-    "net.sf.openfx.mixViewsPlugin": "one param in common (mix)",
 }
 
 # Our param name -> Nuke knob name, for all plug-ins, where they differ by
@@ -61,6 +62,9 @@ COMMON_NAMES = {
     # The output components of a generator.
     "outputComponents": "channels",
     "maskInvert": "invert_mask",
+    "maskFringe": "fringe",
+    # The (un)premult Invert is Nuke's invert_unpremult.
+    "premultInvert": "invert_unpremult",
     # The (Un)premult checkbox is Nuke's "unpremult by" channel.
     "premult": "unpremult",
     "NatronParamFormatChoice": "format",
@@ -92,9 +96,10 @@ NAMES = {
         "saturationRangeRolloff": "satrolloffrange",
         "brightnessRange": "brtsrcs", "brightnessAdjustment": "brightness",
         "brightnessRangeRolloff": "brtrolloffrange",
-        "hueMask": "HMask", "hueMaskInvert": "invert_hue_mask",
-        "saturationMask": "SMask", "saturationMaskInvert": "invert_sat_mask",
-        "brightnessMask": "BMask",
+        # The reference's HMask, SMask and BMask channel knobs are our
+        # HMask, SMask and BMask inputs.
+        "hueMaskInvert": "invert_hue_mask",
+        "saturationMaskInvert": "invert_sat_mask",
         "brightnessMaskInvert": "invert_bright_mask",
         "outputAlpha": "output", "outputAlphaInvert": "invert_alpha_mask"},
     "net.sf.openfx.Premult": {"premultChannel": "alpha"},
@@ -141,13 +146,15 @@ NAMES = {
          "axisUseMatrix": "useMatrix"},
         **{"axisMatrix%d%d" % (_i, _j): "matrix"
            for _i in range(1, 5) for _j in range(1, 5)}),
-    "net.sf.openfx.IDistort": {"channelU": "uv", "channelV": "uv"},
+    "net.sf.openfx.IDistort": {"channelU": "uv", "channelV": "uv",
+                               "unpremultUV": "premultiplied"},
     # the Nuke model's coefficients are LensDistortion2's NukeX Classic
     # knobs; Direction is its Mode (output)
     "net.sf.openfx.LensDistortion": {
         "k1": "distortionDenominator0", "k2": "distortionDenominator1",
         "center": "centre", "direction": "output"},
-    "net.sf.openfx.STMap": {"channelU": "uv", "channelV": "uv"},
+    "net.sf.openfx.STMap": {"channelU": "uv", "channelV": "uv",
+                            "unpremultUV": "premultiplied"},
     "net.sf.openfx.GodRays": {"skewX": "skew", "skewY": "skew"},
     "eu.cimg.EdgeDetect": {"filter": "edgedetector"},
     "eu.cimg.CImgMatrix3x3": {

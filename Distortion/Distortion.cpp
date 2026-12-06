@@ -77,6 +77,7 @@
 #include "ofxsMaskMix.h"
 #include "ofxsRGBAProcessing.h"
 #include "ofxsFilter.h"
+#include "ofxsChoiceToEnum.h"
 #include "ofxsMatrix2D.h"
 #include "ofxsCopier.h"
 #include "ofxsMacros.h"
@@ -97,7 +98,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
     "The U and V channels give the offset in pixels in the destination image to the pixel where the color is taken. " \
     "For example, if at pixel (45,12) the UV value is (-1.5,3.2), then the color at this pixel is taken from (43.5,15.2) in the source image. " \
     "The U offset is in square pixels: it is divided by the pixel aspect ratio to give a number of pixels along x. " \
-    "An optional Blur Channel adds blur. The Alpha Channel from UV is only used to unpremultiply UV (Unpremult UV). " \
+    "An optional Blur Channel adds blur. The Alpha Channel from UV is only used when the UV values are premultiplied (Premultiplied). " \
     "This plugin concatenates transforms upstream, so that if the nodes upstream output a 3x3 transform " \
     "(e.g. Transform, CornerPin, Dot, NoOp, Switch), the original image is sampled only once.\n" \
     "In version 3, the Impulse filter takes the pixel that contains the sample position plus 0.01 pixel, and the Box " \
@@ -113,12 +114,12 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
     "Move pixels around an image, based on a UVmap.\n" \
     "The U and V channels give, for each pixel in the destination image, the normalized position of the pixel where the color is taken. " \
     "(0,0) is the bottom left corner of the input image, while (1,1) is the top right corner. " \
-    "An optional Blur Channel adds blur. The Alpha Channel from UV is only used to unpremultiply UV (Unpremult UV). " \
+    "An optional Blur Channel adds blur. The Alpha Channel from UV is only used when the UV values are premultiplied (Premultiplied). " \
     "This plugin concatenates transforms upstream, so that if the nodes upstream output a 3x3 transform " \
     "(e.g. Transform, CornerPin, Dot, NoOp, Switch), the original image is sampled only once.\n" \
     "In version 3, the Impulse filter takes the pixel that contains the sample position plus 0.01 pixel, and the Box " \
     "filter interpolates like Cubic without a blur (with a blur, it averages the blurred area).\n" \
-    "Version 2 (obsolete, kept for old projects) multiplies the output by the Alpha Channel from UV.\n" \
+    "Version 2 (obsolete, kept for old projects) multiplies the output by the Alpha Channel from UV, and has Black Outside on by default (version 3 repeats the edge pixels outside the source by default).\n" \
     "This plugin concatenates transforms upstream." \
 
 #define kPluginSTMapIdentifier "net.sf.openfx.STMap"
@@ -195,6 +196,18 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              by that length for the other axis (it was the length of both rows: more blur than Nuke where the
 //              map shears along both axes); each side of IDistort's footprint is the shorter of the step to
 //              the next pixel and the step from the previous one (it was the step to the next pixel).
+//              (#271, in version 3.0 and the obsolete 2.1, not released yet) Unpremult UV is labelled
+//              Premultiplied and comes after the mask params, as the reference's premultiplied knob; the
+//              shared (Un)premult checkbox, which did nothing, is secret. Rendered pixels are unchanged.
+//              (in version 3.0, not released yet) STMap: Black Outside is off by default (on in the obsolete
+//              2.1): the edge pixels repeat outside the source, as in the tests/nuke reference renders, also
+//              at a U or V of exactly 0 or 1 (black outside took half or a quarter of the edge pixel there).
+//              (in version 3.0, not released yet) with Premultiplied, a neighbouring UV pixel whose alpha is 0
+//              has no UV: the UV derivative towards it is 0 (its UV of 0 gave a footprint as large as the UV
+//              value, a blurred right or top edge of an object over a transparent background). Version 2.1
+//              is unchanged.
+// LensDistortion 5.0, IDistort and STMap 3.0: an Output Mode, Direction, Extent or U/V Wrap Mode value that is not
+//              an option (a corrupt project) fails the render with an error (#506)
 #define kPluginVersionMajor 3 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
 #define kPluginVersionMinor 0 // Increment this when you have fixed a bug or made it faster.
 #define kPluginVersionMinorV2 1 // the minor version of the obsolete version 2 (IDistort and STMap)
@@ -237,6 +250,8 @@ constexpr int kPluginVersionUVSquarePixels = 3;
 //              model, and the filter's kernel is stretched over it (a separable kernel, evaluated exactly,
 //              where IDistort and STMap 3 without a blur quantize its argument; Box: the mean over the
 //              footprint; Impulse: still a point sample).
+//              (#271, in versions 5.0 and the obsolete 2.1, 3.1 and 4.1, not released yet) the (Un)premult
+//              checkbox, which did nothing, is secret (no minor bump: rendered pixels are unchanged).
 #define kPluginVersionLensDistortionMajor 5 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
 #define kPluginVersionLensDistortionMinor 0 // Increment this when you have fixed a bug or made it faster.
 #define kPluginVersionLensDistortionMinorV4 1 // the minor version of the obsolete versions 2, 3 and 4
@@ -299,20 +314,20 @@ pluginSupportsMultipleClipPARs(DistortionPluginEnum plugin)
 #define kParamChannelVChoice kParamChannelV "Choice"
 
 #define kParamChannelA "channelA"
-#define kParamChannelALabel "Alpha Channel", "Input Alpha channel from UV. If \"Unpremult UV\" is checked, the UV (and blur) values are divided by alpha, and the output is transparent black where alpha is 0. Version 2 (obsolete) also multiplies the output by this value."
+#define kParamChannelALabel "Alpha Channel", "Input Alpha channel from UV. If \"Premultiplied\" is checked, the UV (and blur) values are divided by alpha, and the output is transparent black where alpha is 0. Version 2 (obsolete) also multiplies the output by this value."
 
 #define kParamChannelAChoice kParamChannelA "Choice"
 
 #define kParamChannelUnpremultUV "unpremultUV"
-#define kParamChannelUnpremultUVLabel "Unpremult UV", "Divide the U, V and Blur Channel values by the Alpha from UV (where it is not zero); a zero Alpha gives transparent black. Check if UV values look small for small values of Alpha (3D software sometimes write premultiplied UV values)."
+// the param name is kept for saved projects; its label and place are those of the premultiplied
+// control of the same-named reference nodes (after the mask params, before the filter)
+#define kParamChannelUnpremultUVLabel "Premultiplied", "Check this if the UV and Blur Channel values are premultiplied by the Alpha Channel from UV (e.g. a renderer's UV pass): this plug-in then divides them by that alpha before use (where it is not zero), and the output is transparent black where it is zero. UV values that look small where the alpha is small are a sign of premultiplied UV."
 
 #define kParamChannelBlur "channelBlur"
-#define kParamChannelBlurLabel "Blur Channel", "Input blur channel from UV. Its values, multiplied by Blur Scale, are added to the size of the area of the source image that is sampled for each output pixel, to add extra blur or diffusion to the distortion. They are in square pixels (as tall as a pixel). The filter's kernel is stretched to that size (the Box filter averages that area, and the Impulse filter does not blur). If \"Unpremult UV\" is checked, they are divided by alpha, like UV. Negative values are taken as 0, and values larger than the source image as its size. A channel that the UV input does not have (e.g. A of an RGB input) is 0. 0 (the default): no blur. Version 2 (obsolete) takes them in pixels along x and adds them to the sampled area, which the filters other than Box supersample by steps (3x3, 9x9... samples)."
+#define kParamChannelBlurLabel "Blur Channel", "Input blur channel from UV. Its values, multiplied by Blur Scale, are added to the size of the area of the source image that is sampled for each output pixel, to add extra blur or diffusion to the distortion. They are in square pixels (as tall as a pixel). The filter's kernel is stretched to that size (the Box filter averages that area, and the Impulse filter does not blur). If \"Premultiplied\" is checked, they are divided by alpha, like UV. Negative values are taken as 0, and values larger than the source image as its size. A channel that the UV input does not have (e.g. A of an RGB input) is 0. 0 (the default): no blur. Version 2 (obsolete) takes them in pixels along x and adds them to the sampled area, which the filters other than Box supersample by steps (3x3, 9x9... samples)."
 
 #define kParamBlurScale "blurScale"
 #define kParamBlurScaleLabel "Blur Scale", "The values of the Blur Channel are multiplied by this."
-
-#define kParamPremultChanged "premultChanged"
 
 #define kClipUV "UV"
 
@@ -888,7 +903,7 @@ enum UVBehaviourEnum
     // version 2 (obsolete): the output is multiplied by the UV alpha, IDistort's U is in pixels along x, and
     // the blur is added to the sampled footprint
     eUVBehaviourV2,
-    // version 3: the UV alpha is only used by Unpremult UV, U and the blur are in square pixels, and the
+    // version 3: the UV alpha is only used by Premultiplied (unpremultUV), U and the blur are in square pixels, and the
     // blur is a separable kernel
     eUVBehaviourV3,
 };
@@ -2160,8 +2175,24 @@ DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::multiThr
                     double v_xn = getVal(eUVChannelV, vPix_xn, vPix);
                     double v_yn = getVal(eUVChannelV, vPix_yn, vPix);
                     if (_unpremultUV) {
-                        unpremult(getVal(eUVChannelAlpha, aPix_xn, aPix), &u_xn, &v_xn);
-                        unpremult(getVal(eUVChannelAlpha, aPix_yn, aPix), &u_yn, &v_yn);
+                        const double a_xn = getVal(eUVChannelAlpha, aPix_xn, aPix);
+                        const double a_yn = getVal(eUVChannelAlpha, aPix_yn, aPix);
+                        unpremult(a_xn, &u_xn, &v_xn);
+                        unpremult(a_yn, &u_yn, &v_yn);
+                        if (_uvBehaviour == eUVBehaviourV3) {
+                            // version 3: a neighbour with a zero UV alpha has no UV (premultiplied, its UV is
+                            // 0, which would give a footprint as large as the UV value at the right or top edge
+                            // of an object over a transparent background): its derivative is 0, as on the
+                            // last column (row). Version 2 keeps the neighbour's UV.
+                            if (a_xn == 0.) {
+                                u_xn = u;
+                                v_xn = v;
+                            }
+                            if (a_yn == 0.) {
+                                u_yn = u;
+                                v_yn = v;
+                            }
+                        }
                     }
                     if (_uvBehaviour == eUVBehaviourV3) {
                         // forward differences, as the tests/nuke reference: on the last column (row),
@@ -2631,7 +2662,7 @@ public:
                                _srcClip->getPixelComponents() == ePixelComponentAlpha) ) );
         if ( (_plugin == eDistortionPluginIDistort) || (_plugin == eDistortionPluginSTMap) ) {
             _uvClip = fetchClip(kClipUV);
-            assert( _uvClip && (_uvClip->getPixelComponents() == ePixelComponentRGB || _uvClip->getPixelComponents() == ePixelComponentRGBA || _uvClip->getPixelComponents() == ePixelComponentAlpha) );
+            assert( _uvClip && (!_uvClip->isConnected() || _uvClip->getPixelComponents() == ePixelComponentRGB || _uvClip->getPixelComponents() == ePixelComponentRGBA || _uvClip->getPixelComponents() == ePixelComponentAlpha) );
         }
         _maskClip = fetchClip(getContext() == eContextPaint ? "Brush" : "Mask");
         assert(!_maskClip || !_maskClip->isConnected() || _maskClip->getPixelComponents() == ePixelComponentAlpha);
@@ -3165,9 +3196,7 @@ DistortionPlugin::getDistortionModel(const OfxRectD& format, const OfxPointD& re
     }
     // a value that is not an option (a corrupt project) is not cast: the render fails on it (#499), and the RoD
     // and RoI use the first model
-    const int distortionModelI = _distortionModel->getValueAtTime(time);
-    const DistortionModelEnum distortionModelE = (0 <= distortionModelI && distortionModelI <= eDistortionModelPanoTools) ?
-                                                 static_cast<DistortionModelEnum>(distortionModelI) : eDistortionModelNuke;
+    DistortionModelEnum distortionModelE = ofxsChoiceToEnum(_distortionModel->getValueAtTime(time), eDistortionModelPanoTools).value_or(eDistortionModelNuke);
     switch (distortionModelE) {
     case eDistortionModelNuke: {
         double par = 1.;
@@ -3502,29 +3531,25 @@ DistortionPlugin::getLensDistortionFormat(double time,
 {
     assert(_plugin == eDistortionPluginLensDistortion);
 
-    GeneratorExtentEnum extent = (GeneratorExtentEnum)_extent->getValue();
+    // a value that is not an option (a corrupt project, a buggy host) is the default, Default: the render
+    // fails on it (#506)
+    GeneratorExtentEnum extent = ofxsChoiceToEnum(_extent->getValue(), eGeneratorExtentDefault).value_or(eGeneratorExtentDefault);
 
     // LensDistortion does not support multiple clip PARs, so it can't set the output PAR: "the host will
     // transparently map all of an effect's input and output clips to a single pixel aspect ratio" ("the
     // smallest on all the inputs", ofxClipPreferences.rst; Natron: the first connected input's). Source
     // has that PAR, as the output; without Source, the output has the project's. A format or the project
     // keeps its size in canonical coordinates, in pixels of that PAR.
-    double outputPar = ( _srcClip && _srcClip->isConnected() ) ? _srcClip->getPixelAspectRatio() : getProjectPixelAspectRatio();
-    if ( !(outputPar > 0.) ) {
-        outputPar = 1.;
-    }
+    const double outputPar = Coords::parOrOne( ( _srcClip && _srcClip->isConnected() ) ? _srcClip->getPixelAspectRatio() : getProjectPixelAspectRatio() );
 
     switch (extent) {
         case eGeneratorExtentFormat: {
             int w, h;
             _formatSize->getValue(w, h);
-            double formatPar = _formatPar->getValue();
-            if ( !(formatPar > 0.) ) {
-                // the range of the hidden format PAR is [0,DBL_MAX]: 0 would be a division by zero
-                // (toPixelEnclosing, canonical coordinates), and NaN undefined behaviour (the conversions
-                // to int): use the default PAR, as the generators do
-                formatPar = 1.;
-            }
+            // the range of the hidden format PAR is [0,DBL_MAX]: 0 would be a division by zero
+            // (toPixelEnclosing, canonical coordinates), and NaN undefined behaviour (the conversions
+            // to int): use the default PAR, as the generators do
+            const double formatPar = Coords::parOrOne( _formatPar->getValue() );
             *par = outputPar;
             format->x1 = format->y1 = 0;
             format->x2 = w * formatPar / *par * renderScale.x;
@@ -3663,6 +3688,38 @@ DistortionPlugin::setupAndProcess(DistortionProcessorBase &processor,
 {
     const double time = args.time;
 
+    // the Choice values the render uses: a value that is not an option (a corrupt project, a buggy host) fails
+    // the render, rather than render another option, since casting it would be undefined (#499, #506; the
+    // Filter is checked in renderInternalForBitDepth)
+    // (the parameters a plug-in doesn't have take their default)
+    const std::optional<OutputModeEnum> outputModeChoice = _outputMode ? ofxsChoiceToEnum(_outputMode->getValue(), eOutputModeSTMap) :
+                                                           std::optional<OutputModeEnum>(eOutputModeImage);
+    const std::optional<DirectionEnum> directionChoice = _direction ? ofxsChoiceToEnum(_direction->getValue(), eDirectionUndistort) :
+                                                         std::optional<DirectionEnum>(eDirectionDistort);
+    const bool lens = (_plugin == eDistortionPluginLensDistortion);
+    const bool stmap = (_plugin == eDistortionPluginSTMap);
+    const std::optional<WrapEnum> uWrapChoice = stmap ? ofxsChoiceToEnum(_uWrap->getValueAtTime(time), eWrapMirror) :
+                                                std::optional<WrapEnum>(eWrapClamp);
+    const std::optional<WrapEnum> vWrapChoice = stmap ? ofxsChoiceToEnum(_vWrap->getValueAtTime(time), eWrapMirror) :
+                                                std::optional<WrapEnum>(eWrapClamp);
+    {
+        const char *error = !outputModeChoice ? "Unknown output mode" :
+                            !directionChoice ? "Unknown direction" :
+                            ( lens && !ofxsChoiceToEnum(_extent->getValue(), eGeneratorExtentDefault) ) ? "Unknown extent" :
+                            ( lens && !ofxsChoiceToEnum(_distortionModel->getValueAtTime(time), eDistortionModelPanoTools) ) ? "Unknown model" :
+                            (!uWrapChoice || !vWrapChoice) ? "Unknown wrap mode" :
+                            nullptr;
+        if (error) {
+            setPersistentMessage(Message::eMessageError, "", error);
+            throwSuiteStatusException(kOfxStatFailed);
+        }
+        clearPersistentMessage(); // the error above, if a previous render posted it
+    }
+    const OutputModeEnum outputMode = *outputModeChoice;
+    const DirectionEnum direction = *directionChoice;
+    const WrapEnum uWrap = *uWrapChoice;
+    const WrapEnum vWrap = *vWrapChoice;
+
     auto_ptr<Image> dst( _dstClip->fetchImage(time) );
 
     if ( !dst.get() ) {
@@ -3678,8 +3735,6 @@ DistortionPlugin::setupAndProcess(DistortionProcessorBase &processor,
 # ifndef NDEBUG
     checkBadRenderScaleOrField(dst, args);
 # endif
-
-    OutputModeEnum outputMode = _outputMode ? (OutputModeEnum)_outputMode->getValue() : eOutputModeImage;
 
     auto_ptr<const Image> src( ( (outputMode == eOutputModeImage) && _srcClip && _srcClip->isConnected() ) ?
                                     _srcClip->fetchImage(time) : 0 );
@@ -3865,15 +3920,10 @@ DistortionPlugin::setupAndProcess(DistortionProcessorBase &processor,
     double maxBlur = 1.;
     // the blur and the IDistort displacement are in Source pixels (STMap: Source may have another PAR
     // than UV and the output)
-    double srcPar = (_srcClip && _srcClip->isConnected()) ? _srcClip->getPixelAspectRatio() : _dstClip->getPixelAspectRatio();
-    if ( !(srcPar > 0.) ) {
-        srcPar = 1.;
-    }
+    const double srcPar = Coords::parOrOne( (_srcClip && _srcClip->isConnected()) ? _srcClip->getPixelAspectRatio() : _dstClip->getPixelAspectRatio() );
     double uScale = 1., vScale = 1.;
     double uPar = 1.;
     double uOffset = 0., vOffset = 0.;
-    WrapEnum uWrap = eWrapClamp;
-    WrapEnum vWrap = eWrapClamp;
     if ( (_plugin == eDistortionPluginIDistort) || (_plugin == eDistortionPluginSTMap) ) {
         unpremultUV = _unpremultUV->getValueAtTime(time);
         // the blur is in full-scale pixels, like the IDistort displacement: in square pixels in version 3
@@ -3888,10 +3938,6 @@ DistortionPlugin::setupAndProcess(DistortionProcessorBase &processor,
         }
         _uvOffset->getValueAtTime(time, uOffset, vOffset);
         _uvScale->getValueAtTime(time, uScale, vScale);
-        if (_plugin == eDistortionPluginSTMap) {
-            uWrap = (WrapEnum)_uWrap->getValueAtTime(time);
-            vWrap = (WrapEnum)_vWrap->getValueAtTime(time);
-        }
     }
     // the largest blur (IDistort, STMap; LensDistortion 5: the widest kernel is 2 * maxBlur + 1 pixels): the
     // size of the source RoD, in pixels at the render scale (at least 1, and finite for an infinite RoD)
@@ -3962,16 +4008,6 @@ DistortionPlugin::setupAndProcess(DistortionProcessorBase &processor,
         }
     }
 
-    if (_plugin == eDistortionPluginLensDistortion) {
-        const int distortionModelI = _distortionModel->getValueAtTime(time);
-        if (distortionModelI < 0 || distortionModelI > eDistortionModelPanoTools) {
-            // not an option (a corrupt project): fail, rather than render with another model (#499)
-            setPersistentMessage(Message::eMessageError, "", "Unknown model");
-            throwSuiteStatusException(kOfxStatFailed);
-        }
-        clearPersistentMessage(); // the error above, if a previous render posted it
-    }
-    DirectionEnum direction = _direction ? (DirectionEnum)_direction->getValue() : eDirectionDistort;
     auto_ptr<DistortionModel> distortionModel( getDistortionModel(format, args.renderScale, time) );
     processor.setLensBehaviour( ( (_plugin == eDistortionPluginLensDistortion) && (_majorVersion >= kPluginVersionLensDistortion5) ) ?
                                 LensBehaviour::eV5 : LensBehaviour::eV4 );
@@ -4130,7 +4166,10 @@ DistortionPlugin::isIdentity(const IsIdentityArguments &args,
         return false;
     }
     if (_plugin == eDistortionPluginLensDistortion) {
-        OutputModeEnum outputMode = _outputMode ? (OutputModeEnum)_outputMode->getValue() : eOutputModeImage;
+        OutputModeEnum outputMode = eOutputModeImage; // also for a value that is not an option: the render fails
+        if (_outputMode) {
+            outputMode = ofxsChoiceToEnum(_outputMode->getValue(), eOutputModeSTMap).value_or(outputMode);
+        }
         if (outputMode == eOutputModeSTMap) {
             return false;
         }
@@ -4326,7 +4365,10 @@ DistortionPlugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
         double par = 1.;
         getLensDistortionFormat(time, args.renderScale, &format, &par);
 
-        DirectionEnum direction = _direction ? (DirectionEnum)_direction->getValue() : eDirectionDistort;
+        DirectionEnum direction = eDirectionDistort; // also for a value that is not an option: the render fails
+        if (_direction) {
+            direction = ofxsChoiceToEnum(_direction->getValue(), eDirectionUndistort).value_or(direction);
+        }
         auto_ptr<DistortionModel> distortionModel( getDistortionModel(format, args.renderScale, time) );
 
         // empty, enlarged by each point below (+-DBL_MAX, since infinity is undefined behaviour with -ffinite-math-only)
@@ -4344,7 +4386,10 @@ DistortionPlugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
         // version 5 with the Image output: the filter's kernel is stretched over the source footprint where
         // the model minifies, so the margin grows with the widest footprint at the points below (in source
         // pixels, at most 2 * maxBlur + 1 as in the render)
-        const OutputModeEnum outputMode = _outputMode ? (OutputModeEnum)_outputMode->getValue() : eOutputModeImage;
+        OutputModeEnum outputMode = eOutputModeImage; // also for a value that is not an option: the render fails
+        if (_outputMode) {
+            outputMode = ofxsChoiceToEnum(_outputMode->getValue(), eOutputModeSTMap).value_or(outputMode);
+        }
         FilterEnum filter = eFilterCubic; // also for an unknown value: the render then fails
         if (_filter) {
             const int value = _filter->getValueAtTime(time);
@@ -4357,9 +4402,8 @@ DistortionPlugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
         double maxWidth = 1.;
         if (stretchable) {
             // as in setupAndProcess (the source's PAR)
-            const double srcPar = _srcClip->getPixelAspectRatio();
-            maxWidth = separableMaxWidth( sourceSizePixels(_srcClip->getRegionOfDefinition(time), args.renderScale,
-                                                           (srcPar > 0.) ? srcPar : 1.) );
+            maxWidth = separableMaxWidth( sourceSizePixels( _srcClip->getRegionOfDefinition(time), args.renderScale,
+                                                            Coords::parOrOne( _srcClip->getPixelAspectRatio() ) ) );
         }
         double widest = 1.; // the widest kernel (in source pixels) at the points below
         // undistort/distort take pixel coordinates, do not divide by renderScale
@@ -4437,7 +4481,7 @@ DistortionPlugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
         const double uvPar = _uvClip->getPixelAspectRatio();
         OfxRectD window = args.regionOfInterest;
         if ( (args.renderScale.x > 0.) && (args.renderScale.y > 0.) ) {
-            const double dx = ( (uvPar > 0.) ? uvPar : 1. ) / args.renderScale.x; // one pixel, in canonical coordinates
+            const double dx = Coords::parOrOne(uvPar) / args.renderScale.x; // one pixel, in canonical coordinates
             const double dy = 1. / args.renderScale.y;
             window.x1 -= dx;
             window.x2 += dx;
@@ -4683,7 +4727,10 @@ DistortionPlugin::getRegionOfDefinition(const RegionOfDefinitionArguments &args,
         double par = 1.;
         getLensDistortionFormat(time, args.renderScale, &format, &par);
 
-        DirectionEnum direction = _direction ? (DirectionEnum)_direction->getValue() : eDirectionDistort;
+        DirectionEnum direction = eDirectionDistort; // also for a value that is not an option: the render fails
+        if (_direction) {
+            direction = ofxsChoiceToEnum(_direction->getValue(), eDirectionUndistort).value_or(direction);
+        }
         auto_ptr<DistortionModel> distortionModel( getDistortionModel(format, args.renderScale, time) );
 
         // empty, enlarged by each point below (+-DBL_MAX, since infinity is undefined behaviour with -ffinite-math-only)
@@ -4693,7 +4740,7 @@ DistortionPlugin::getRegionOfDefinition(const RegionOfDefinitionArguments &args,
         OfxRectD srcRodPixel;
         if (_srcClip && _srcClip->isConnected()) {
             OfxRectD srcRod = _srcClip->getRegionOfDefinition(time);
-            double srcPar = _srcClip->getPixelAspectRatio();
+            const double srcPar = Coords::parOrOne( _srcClip->getPixelAspectRatio() );
             srcRodPixel.x1 = srcRod.x1 * args.renderScale.x / srcPar;
             srcRodPixel.y1 = srcRod.y1 * args.renderScale.y;
             srcRodPixel.x2 = srcRod.x2 * args.renderScale.x / srcPar;
@@ -4874,7 +4921,7 @@ DistortionPlugin::updateVisibility()
 {
     if (_plugin == eDistortionPluginLensDistortion) {
         {
-            GeneratorExtentEnum extent = (GeneratorExtentEnum)_extent->getValue();
+            GeneratorExtentEnum extent = ofxsChoiceToEnum(_extent->getValue(), eGeneratorExtentDefault).value_or(eGeneratorExtentDefault);
             bool hasFormat = (extent == eGeneratorExtentFormat);
             bool hasSize = (extent == eGeneratorExtentSize);
 
@@ -5027,14 +5074,16 @@ DistortionPlugin::changedParam(const InstanceChangedArgs &args,
         } else if (paramName == kParamGeneratorExtent) {
             updateVisibility();
         } else if (paramName == kParamGeneratorFormat) {
-            //the host does not handle the format itself, do it ourselves
-            EParamFormat format = (EParamFormat)_format->getValue();
-            int w = 0, h = 0;
-            double par = -1;
-            getFormatResolution(format, &w, &h, &par);
-            assert(par != -1);
-            _formatPar->setValue(par);
-            _formatSize->setValue(w, h);
+            //the host does not handle the format itself, do it ourselves; a Format value that is not one of its
+            //options (a corrupt project, a buggy host or a script, #506) leaves the size and PAR as they are
+            if ( const std::optional<EParamFormat> format = ofxsChoiceToEnum(_format->getValue(), (EParamFormat)(eParamFormatCount - 1)) ) {
+                int w = 0, h = 0;
+                double par = -1;
+                getFormatResolution(*format, &w, &h, &par);
+                assert(par != -1);
+                _formatPar->setValue(par);
+                _formatSize->setValue(w, h);
+            }
         } else if (paramName == kParamGeneratorCenter) {
             Clip* srcClip = _srcClip;
             OfxRectD srcRoD;
@@ -5200,6 +5249,20 @@ addWrapOptions(ChoiceParamDescriptor* channel,
     assert(channel->getNOptions() == eWrapMirror);
     channel->appendOption(kParamWrapOptionMirror);
     channel->setDefault(def);
+}
+
+// The shared (Un)premult params, which the render never read: kept for saved projects, but secret.
+// IDistort and STMap have Premultiplied (kParamChannelUnpremultUV) instead.
+static void
+describeUnusedPremultParams(ImageEffectDescriptor &desc,
+                            PageParamDescriptor *page)
+{
+    ofxsPremultDescribeParams(desc, page);
+    ParamDescriptor* premult = desc.getParamDescriptor(kParamPremult);
+    assert(premult);
+    if (premult) {
+        premult->setIsSecret(true);
+    }
 }
 
 template<DistortionPluginEnum plugin, int majorVersion>
@@ -5377,14 +5440,6 @@ DistortionPluginFactory<plugin, majorVersion>::describeInContext(ImageEffectDesc
                 if (page) {
                     page->addChild(*param);
                 }
-            }
-        }
-        {
-            BooleanParamDescriptor* param = desc.defineBooleanParam(kParamChannelUnpremultUV);
-            param->setLabelAndHint(kParamChannelUnpremultUVLabel);
-            param->setDefault(false);
-            if (page) {
-                page->addChild(*param);
             }
         }
         {
@@ -6142,11 +6197,24 @@ DistortionPluginFactory<plugin, majorVersion>::describeInContext(ImageEffectDesc
     }
 
     if (plugin != eDistortionPluginLensDistortion) {
-        // IDistort, STMap: the mask controls and (Un)premult come before the filter (#386)
+        // IDistort, STMap: the mask controls and Premultiplied come before the filter (#386), as the
+        // reference's premultiplied knob
         ofxsMaskDescribeParams(desc, page);
-        ofxsPremultDescribeParams(desc, page);
+        {
+            BooleanParamDescriptor* param = desc.defineBooleanParam(kParamChannelUnpremultUV);
+            param->setLabelAndHint(kParamChannelUnpremultUVLabel);
+            param->setDefault(false);
+            if (page) {
+                page->addChild(*param);
+            }
+        }
+        describeUnusedPremultParams(desc, page);
     }
-    ofxsFilterDescribeParamsInterpolate2D( desc, page, (plugin == eDistortionPluginSTMap) );
+    // Black Outside: off by default, but on for the obsolete STMap 2. STMap 3 repeats the edge pixels outside
+    // the source, as the tests/nuke reference renders show (also at a UV of exactly 0 or 1, where black
+    // outside took a half or a quarter of the edge pixel). The default changed with the other version-3
+    // behaviours, so it is keyed on the first version-3 major (kPluginVersionUVSquarePixels).
+    ofxsFilterDescribeParamsInterpolate2D( desc, page, (plugin == eDistortionPluginSTMap) && (majorVersion < kPluginVersionUVSquarePixels) );
 #ifdef OFX_EXTENSIONS_NATRON
     if (plugin == eDistortionPluginLensDistortion && majorVersion >= 4 && getImageEffectHostDescription()->isNatron) {
         BooleanParamDescriptor *param = desc.defineBooleanParam(kParamCropToFormat);
@@ -6323,7 +6391,7 @@ DistortionPluginFactory<plugin, majorVersion>::describeInContext(ImageEffectDesc
         }
 
         ofxsMaskDescribeParams(desc, page);
-        ofxsPremultDescribeParams(desc, page);
+        describeUnusedPremultParams(desc, page);
     }
     ofxsMixDescribeParams(desc, page);
 } // >::describeInContext

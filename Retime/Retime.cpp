@@ -48,6 +48,7 @@
 #include "ofxsCopier.h"
 #include "ofxsMacros.h"
 #include "ofxsCoords.h"
+#include "ofxsChoiceToEnum.h"
 #include "../FrameRange/FrameRangeBeforeAfter.h"
 
 using namespace OFX;
@@ -60,16 +61,16 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 #define kPluginDescription "Change the timing of the input clip.\n" \
     "In the general context (e.g. in Natron), the output frame range (from version 2; version 1 keeps the input frame range) starts with the input frame range, and lasts as long as it takes to play the input frame range at the given Speed (e.g. twice as long at speed 0.5), forwards, or backwards with Reverse input. It is the input frame range if the speed is 0 or negative, or so small that the output would last more than 1000 times the input or 100000 frames. An animated speed, or one driven by an expression, is integrated numerically over at most that many frames, which may take a moment with slow expressions. On hosts without parametric parameters, the Duration parameter sets it instead.\n" \
     "The Before and After parameters set what is read when the source frame falls outside the frame range of the input clip: the input frame itself (Original), the first or last frame (Hold), transparent black (Black), or frames repeated from the input range (Loop, Bounce).\n" \
-    "Before and After refer to the source frame range, not to the output: when the input is played backwards (Reverse input, or a negative speed or warp slope), Before sets what is shown at the end of the output.\n" \
-    "See also: https://web.archive.org/web/20220627032808/http://www.opticalenquiry.com/nuke/index.php?title=Retime"
+    "Before and After refer to the source frame range, not to the output: when the input is played backwards (Reverse input, or a negative speed or warp slope), Before sets what is shown at the end of the output."
 
 #define kPluginIdentifier "net.sf.openfx.Retime"
 // History:
 // version 1.0: initial version
 // version 1.1: a NULL Source image (disconnected input) renders black instead of crashing; the Box filter, and
 //              the Before and After parameters (default Original: the behaviour without them) (#309).
-// version 2.0: in the general context, the output frame range follows the speed (except with Duration); source
-//              frame n covers the times n to n+1: Box averages the source frames from the output time to Shutter
+// version 2.0: in the general context, the output frame range follows the speed (or Duration, which scales the
+//              number of input frames instead of the last minus the first frame); source frame n covers the times
+//              n to n+1: Box averages the source frames from the output time to Shutter
 //              (new, default 1) frames after it, Nearest takes the one at the middle of that interval (it was the
 //              nearest frame, half frames rounded up), and None and Linear read its start, also when the input
 //              is reversed; the defaults are Box and Hold (#309). Version 1 is kept, obsolete. Versions 2.0 and
@@ -94,11 +95,11 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 
 #define kParamSpeed "speed"
 #define kParamSpeedLabel "Speed"
-#define kParamSpeedHint "How much to change the speed of the input clip. To determine which input frame is taken at a given time, the speed is integrated from the beginning of the source frame range to the given time, so that speed can be animated to locally accelerate (speed > 1), decelerate (speed < 1) or reverse (speed < 0) the source clip. Note that this is is not the same as the speed parameter of the Nuke Retime node, which just multiplies the speed value at the current time by the time to obtain the source frame number."
+#define kParamSpeedHint "How much to change the speed of the input clip. To determine which input frame is taken at a given time, the speed is integrated from the beginning of the source frame range to the given time, so that speed can be animated to locally accelerate (speed > 1), decelerate (speed < 1) or reverse (speed < 0) the source clip. The source frame number is thus not simply the speed at the current time multiplied by the time."
 
 #define kParamDuration "duration"
 #define kParamDurationLabel "Duration"
-#define kParamDurationHint "How long the output clip should be, as a proportion of the input clip's length. Only on hosts without parametric parameters (no Warp curve), where it sets the output frame range: the speed is not used for it."
+#define kParamDurationHint "How long the output clip should be, as a proportion of the number of frames of the input clip (in version 1, of its length: the last frame minus the first one). Only on hosts without parametric parameters (no Warp curve), where it sets the output frame range: the speed is not used for it."
 
 #define kParamFilter "filter"
 #define kParamFilterLabel "Filter"
@@ -129,26 +130,6 @@ enum FilterEnum
 
 #define kParamFilterDefault eFilterBox // version 2
 #define kParamFilterDefaultV1 eFilterLinear
-
-// The Choice value v as the enum E, whose options are 0 to last, or fallback if v is not one of them (a
-// corrupt project, a buggy host): casting an int outside an enum's range is undefined (#499). If v is not an
-// option, *error is set to message (the render then fails with it); the other actions use fallback, or only
-// compare the value to the options, without a cast (it then matches none).
-template<typename E>
-E
-choiceToEnum(int v,
-             E last,
-             E fallback,
-             const char *message,
-             const char **error)
-{
-    if ( (0 <= v) && ( v <= static_cast<int>(last) ) ) {
-        return static_cast<E>(v);
-    }
-    *error = message;
-
-    return fallback;
-}
 
 // version 2 only (version 1: 1)
 #define kParamShutter "shutter"
@@ -681,14 +662,14 @@ RetimePlugin::getChoices(double time,
                          BeforeAfterEnum *before,
                          BeforeAfterEnum *after)
 {
-    const char *error = NULL;
-    *filter = choiceToEnum(_filter->getValueAtTime(time), eFilterBox,
-                           (_majorVersion >= kVersionFrameIntervals) ? kParamFilterDefault : kParamFilterDefaultV1,
-                           "Unknown filter", &error);
-    *before = choiceToEnum(_before->getValue(), eBeforeAfterBounce, eBeforeAfterOriginal, "Unknown before mode", &error);
-    *after = choiceToEnum(_after->getValue(), eBeforeAfterBounce, eBeforeAfterOriginal, "Unknown after mode", &error);
+    const std::optional<FilterEnum> f = ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterBox);
+    const std::optional<BeforeAfterEnum> b = ofxsChoiceToEnum(_before->getValue(), eBeforeAfterBounce);
+    const std::optional<BeforeAfterEnum> a = ofxsChoiceToEnum(_after->getValue(), eBeforeAfterBounce);
+    *filter = f.value_or( (_majorVersion >= kVersionFrameIntervals) ? kParamFilterDefault : kParamFilterDefaultV1 );
+    *before = b.value_or(eBeforeAfterOriginal);
+    *after = a.value_or(eBeforeAfterOriginal);
 
-    return error;
+    return !a ? "Unknown after mode" : !b ? "Unknown before mode" : !f ? "Unknown filter" : NULL;
 }
 
 void
@@ -1050,42 +1031,56 @@ RetimePlugin::getClipPreferences(ClipPreferencesSetter &clipPreferences)
     }
 }
 
-// the furthest output duration that getSpeedDuration() considers, for an input frame range of the given
-// length: a slower speed gives the host default. Hosts may evaluate an integral slowly (e.g. Natron
+// a relative tolerance on a number of output frames, so that rounding errors do not add an output frame that
+// starts at the end of the input
+static constexpr double kOutputFramesTolerance = 1e-9;
+
+// the offset of the last output frame from the first one, for an output that plays the input in outputFrames
+// frames (n / speed, or n times Duration, which may be fractional): the last output frame that starts in the
+// input, e.g. 3 for 3.33 frames and 19 for 20; 0 for less than one frame
+static double
+lastFrameOffset(double outputFrames)
+{
+    return (std::max)(std::ceil( outputFrames * (1. - kOutputFramesTolerance) ) - 1., 0.);
+}
+
+// the furthest output duration that getSpeedDuration() considers, for an input of the given number of
+// frames: a slower speed gives the host default. Hosts may evaluate an integral slowly (e.g. Natron
 // integrates an expression numerically, frame by frame), and this is called from the host's frame range
 // queries, so the search must stay short.
 static double
-maxSpeedDuration(double length)
+maxSpeedDuration(double frames)
 {
-    return (std::min)(length * 1000., 1e5);
+    return (std::min)(frames * 1000., 1e5);
 }
 
-// The output duration at the current speed: the largest whole number of frames d such that the
-// signed integral I(d) of the speed, from the start of the input frame range to that start plus d,
-// stays within the length of the input frame range, i.e. the time at which the last input frame is
-// reached (forwards, from the first input frame; with Reverse input, backwards from the last one: the
-// source time is first + I or last - I, in the input range for 0 <= I <= length). None (the host
-// default) if the input range is empty, if the integral is negative (the speed plays the frames before
-// the input, or after it with Reverse input), or if the input length is not reached within
-// maxSpeedDuration() frames (a speed that is 0, too small or not finite).
+// The offset of the last output frame from the first one, at the current speed. The input frame range
+// is n whole frames (n = max - min + 1: source frame f covers f to f+1, as in getSourceTime()), and the
+// output frame at offset d starts at the signed integral I(d) of the speed, from the start of the input
+// frame range to that start plus d, counted from the start of the input (or, with Reverse input,
+// backwards from its end). The offset is the largest whole d with I(d) < n: the last output frame that
+// starts in the input. E.g. 10 input frames give 19 at speed 0.5 (20 output frames), 9 at speed 1, 4 at
+// speed 2 and 3 at speed 3. None (the host default) if the input range is empty, if the integral is
+// negative (the speed plays the frames before the input, or after it with Reverse input), or if the
+// end of the input is not reached within maxSpeedDuration() frames (a speed that is 0, too small or NaN).
 // - A constant speed (no keys, and the same value at the start, middle and end of the input range):
-//   d = length / speed. Natron reports keys for a parameter with an expression, so an expression is
-//   searched as below; the probes guard against hosts that report no keys for a varying speed.
+//   d = ceil(n / speed) - 1 (lastFrameOffset()). Natron reports keys for a parameter with an expression, so
+//   an expression is searched as below; the probes guard against hosts that report no keys for a varying
+//   speed.
 // - An animated speed: d is searched by doubling, then by bisection on whole frames. This is exact
-//   if the integral is monotonic (the speed does not change sign). If the speed changes sign, d is the
-//   first probed duration where the integral reaches the length: frames where the integral is negative
-//   or goes back may be included.
+//   if the integral is monotonic (the speed does not change sign). If the speed changes sign, d is
+//   between the last probed duration where the integral is below n and the first one where it reaches
+//   it: frames where the integral is negative or goes back may be included.
 std::optional<double>
 RetimePlugin::getSpeedDuration(const OfxRangeD &srcRange)
 {
     const double length = srcRange.max - srcRange.min;
-    if ( !(length > 0.) || !(length < kMaxBeforeAfterFrame) ) {
+    if ( !(length >= 0.) || !(length < kMaxBeforeAfterFrame) ) {
         return std::nullopt;
     }
-    const double maxDuration = maxSpeedDuration(length);
-    // a small tolerance, so that rounding errors do not drop the last frame
-    const double target = length * (1. - 1e-9);
-    const double limit = length * (1. + 1e-9);
+    const double frames = length + 1.;
+    const double maxDuration = maxSpeedDuration(frames);
+    const double target = frames * (1. - kOutputFramesTolerance);
     const double speed = _speed->getValueAtTime(srcRange.min);
     if ( (_speed->getNumKeys() == 0) &&
          (_speed->getValueAtTime(srcRange.min + length / 2) == speed) &&
@@ -1093,14 +1088,14 @@ RetimePlugin::getSpeedDuration(const OfxRangeD &srcRange)
         if ( !(speed > 0.) ) { // also NaN
             return std::nullopt;
         }
-        const double d = length / speed;
-        if ( !(d <= maxDuration) ) {
+        const double outputFrames = frames / speed;
+        if ( !(outputFrames <= maxDuration) ) {
             return std::nullopt;
         }
 
-        return std::floor(d * (1. + 1e-9));
+        return lastFrameOffset(outputFrames); // 0 for an infinite speed
     }
-    double lo = 0.; // the integral is below the length after lo frames
+    double lo = 0.; // the integral is below the input frames after lo frames
     double hi = 1.;
     for (;;) {
         const double c = _speed->integrate(srcRange.min, srcRange.min + hi);
@@ -1113,7 +1108,7 @@ RetimePlugin::getSpeedDuration(const OfxRangeD &srcRange)
         lo = hi;
         hi = (std::min)(hi * 2, maxDuration);
     }
-    // the integral reaches the length after hi frames, not after lo frames: the last whole frame not past it
+    // the integral reaches the input frames after hi frames, not after lo frames
     while (hi - lo > 1.) {
         const double mid = std::floor( (lo + hi) / 2 );
         if (_speed->integrate(srcRange.min, srcRange.min + mid) >= target) {
@@ -1123,7 +1118,7 @@ RetimePlugin::getSpeedDuration(const OfxRangeD &srcRange)
         }
     }
 
-    return (_speed->integrate(srcRange.min, srcRange.min + hi) <= limit) ? hi : lo;
+    return lo;
 }
 
 /* override the time domain action, only for the general context */
@@ -1145,7 +1140,17 @@ RetimePlugin::getTimeDomain(OfxRangeD &range)
         _duration->getValue(duration); //don't animate
 
         range.min = srcRange.min;
-        range.max = srcRange.min + (srcRange.max - srcRange.min) * duration;
+        if (_majorVersion >= kVersionFrameIntervals) {
+            // version 2: the input as whole frames, as with the speed (see getSpeedDuration()): Duration
+            // times the input frames are shown, e.g. frames 0 to 51 for 26 input frames and Duration 2
+            const double outputFrames = (srcRange.max - srcRange.min + 1.) * duration;
+            if ( !(outputFrames >= 0.) ) { // NaN (from an expression): the host default, as for the speed
+                return false;
+            }
+            range.max = srcRange.min + lastFrameOffset(outputFrames);
+        } else {
+            range.max = srcRange.min + (srcRange.max - srcRange.min) * duration;
+        }
 
         return true;
     }
