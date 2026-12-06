@@ -1140,6 +1140,41 @@ VectorBlurPluginFactory::describeInContext(ImageEffectDescriptor &desc,
         }
     }
     {
+        Double2DParamDescriptor *param = desc.defineDouble2DParam(kParamConstant);
+        param->setLabel(kParamConstantLabel);
+        param->setHint(kParamConstantHint);
+        param->setDefault(0., 0.);
+        param->setDisplayRange(-100., -100., 100., 100.);
+        param->setUseHostNativeOverlayHandle(false);
+        if (page) {
+            page->addChild(*param);
+        }
+    }
+    {
+        Double2DParamDescriptor *param = desc.defineDouble2DParam(kParamScale);
+        param->setLabel(kParamScaleLabel);
+        param->setHint(kParamScaleHint);
+        param->setDefault(1., 1.);
+        param->setDoubleType(eDoubleTypeScale);
+        param->setDisplayRange(0., 0., 10., 10.);
+        param->setIncrement(0.05);
+        param->setUseHostNativeOverlayHandle(false);
+        if (page) {
+            page->addChild(*param);
+        }
+    }
+    {
+        DoubleParamDescriptor *param = desc.defineDoubleParam(kParamOffset);
+        param->setLabel(kParamOffsetLabel);
+        param->setHint(kParamOffsetHint);
+        param->setDefault(-0.5);
+        param->setDisplayRange(-1., 0.);
+        param->setIncrement(0.05);
+        if (page) {
+            page->addChild(*param);
+        }
+    }
+    {
         ChoiceParamDescriptor *param = desc.defineChoiceParam(kParamMethod);
         param->setLabel(kParamMethodLabel);
         param->setHint(kParamMethodHint);
@@ -1178,41 +1213,6 @@ VectorBlurPluginFactory::describeInContext(ImageEffectDescriptor &desc,
         param->setRange(0., DBL_MAX);
         param->setDisplayRange(0., 1.);
         param->setIncrement(0.01);
-        if (page) {
-            page->addChild(*param);
-        }
-    }
-    {
-        Double2DParamDescriptor *param = desc.defineDouble2DParam(kParamScale);
-        param->setLabel(kParamScaleLabel);
-        param->setHint(kParamScaleHint);
-        param->setDefault(1., 1.);
-        param->setDoubleType(eDoubleTypeScale);
-        param->setDisplayRange(0., 0., 10., 10.);
-        param->setIncrement(0.05);
-        param->setUseHostNativeOverlayHandle(false);
-        if (page) {
-            page->addChild(*param);
-        }
-    }
-    {
-        DoubleParamDescriptor *param = desc.defineDoubleParam(kParamOffset);
-        param->setLabel(kParamOffsetLabel);
-        param->setHint(kParamOffsetHint);
-        param->setDefault(-0.5);
-        param->setDisplayRange(-1., 0.);
-        param->setIncrement(0.05);
-        if (page) {
-            page->addChild(*param);
-        }
-    }
-    {
-        Double2DParamDescriptor *param = desc.defineDouble2DParam(kParamConstant);
-        param->setLabel(kParamConstantLabel);
-        param->setHint(kParamConstantHint);
-        param->setDefault(0., 0.);
-        param->setDisplayRange(-100., -100., 100., 100.);
-        param->setUseHostNativeOverlayHandle(false);
         if (page) {
             page->addChild(*param);
         }
