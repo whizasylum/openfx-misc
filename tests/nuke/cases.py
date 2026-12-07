@@ -34,7 +34,7 @@ Cases: CASES is a list of dicts with
   "clips" (OFX clip name to image; the optional clips not listed are
   disconnected); no input for a generator;
 - "context": the OFX context (default: filter, else general);
-- "frames" (default [0]; whole frames only), "views" (default ["left"]):
+- "frames" (default [0]; whole frames only), "views" (default: the first project view):
   the compared views, among "project_views" (default ["left", "right"];
   hostDemo --views when given) and "view_sizes" (view name to the (width,
   height) in pixels of its inputs: per-view formats in Nuke, hostDemo
@@ -2071,6 +2071,12 @@ CASES += [
 # Compared over the PAL project, one pixel in 8x8. Nuke positions are in
 # pixels, OFX ones canonical.
 GEN = {"region": "project", "channels": "rgba"}
+# ColorWheel's area (#287), the reference node's and ours: fill format off
+# and an area, Extent = Size with the same rectangle (canonical in x).
+_COLORWHEEL_AREA = (
+    ("ColorWheel", {"fillFormat": False, "area": [100, 100, 600, 476]}),
+    (ofx_id("ColorWheel"), {"extent": "Size", "bottomLeft": [cx(100), 100],
+                            "size": [cx(500), 376]}))
 CASES += [
     # Nuke's channels rgb leaves alpha out, and Nuke treats it as 0. Constant
     # keeps RGBA output with default alpha 0, which gives the same result
@@ -2123,33 +2129,23 @@ CASES += [
          (ofx_id("ColorWheel"), {}), **dict(GEN, tolerance=5e-3)),
     case("ColorWheel gamma 1, whole disc", ("ColorWheel", {"gamma": 1.}),
          (ofx_id("ColorWheel"), {"gamma": 1.}), **dict(GEN, tolerance=5e-3)),
-    # The area (#287): fill format off and an area, Extent = Size with the
-    # same rectangle (canonical in x). Inside the disc, then the whole
-    # project (black outside the area; the disc edge differs, as in the
-    # whole disc cases).
+    # The area (_COLORWHEEL_AREA): inside the disc, then the whole project
+    # (black outside the area; the disc edge differs, as in the whole disc
+    # cases).
     case("ColorWheel area 100,100-600,476",
-         ("ColorWheel", {"fillFormat": False, "area": [100, 100, 600, 476]}),
-         (ofx_id("ColorWheel"), {"extent": "Size",
-                                 "bottomLeft": [cx(100), 100],
-                                 "size": [cx(500), 376]}),
+         *_COLORWHEEL_AREA,
          **dict(GEN, region=(248, 192, 448, 384, 8), tolerance=5e-3)),
     # Outside the area, both are black and transparent: left of it, and
     # above it.
 ] + [
     case("ColorWheel area 100,100-600,476, outside %s" % _where,
-         ("ColorWheel", {"fillFormat": False, "area": [100, 100, 600, 476]}),
-         (ofx_id("ColorWheel"), {"extent": "Size",
-                                 "bottomLeft": [cx(100), 100],
-                                 "size": [cx(500), 376]}),
+         *_COLORWHEEL_AREA,
          **dict(GEN, region=_region, tolerance=1e-6))
     for _where, _region in (("left", (0, 0, 96, 576, 8)),
                             ("above", (0, 480, 720, 576, 8)))
 ] + [
     case("ColorWheel area 100,100-600,476, whole project",
-         ("ColorWheel", {"fillFormat": False, "area": [100, 100, 600, 476]}),
-         (ofx_id("ColorWheel"), {"extent": "Size",
-                                 "bottomLeft": [cx(100), 100],
-                                 "size": [cx(500), 376]}),
+         *_COLORWHEEL_AREA,
          **dict(GEN, tolerance=5e-3)),
     case("Ramp defaults", ("Ramp", {}), (ofx_id("Ramp"), {}),
          **dict(GEN, tolerance=1e-4)),
@@ -2272,6 +2268,11 @@ CASES += [
 # ------------------------------------------------------------- Transform
 TRANSFORM = ofx_id("TransformPlugin")
 CENTRE = {"nuke": [16, 16], "ofx": [cx(16), 16]}
+# Downscale Filtering Rows filters along the output rows, then across them,
+# and reads the kernels from tables of 64 entries per pixel, as the reference
+# does (https://github.com/NatronGitHub/openfx-supportext/pull/349). The
+# cases that differ with Exact (the default) for that reason use it.
+ROWS = {"downscaleFiltering": "Rows"}
 CASES += [
     case("Transform defaults", ("Transform", {"center": CENTRE["nuke"]}),
          (TRANSFORM, {"center": CENTRE["ofx"]}), input="checker",
@@ -2292,15 +2293,15 @@ INNER = (5, 5, 27, 27)
 for _name, _nuke, _ofx in (
         ("translate 0.5,0.25", {"translate": [.5, .25]},
          {"translate": [cx(.5), .25]}),
-        ("rotate 30", {"rotate": 30}, {"rotate": 30}),
+        ("rotate 30", {"rotate": 30}, dict(ROWS, rotate=30)),
         ("scale 1.5,0.8", {"scale": [1.5, .8]}, {"scale": [1.5, .8]}),
         ("skewX 0.3", {"skewX": .3}, {"skewX": .3}),
         ("skewY 0.3", {"skewY": .3}, {"skewY": .3}),
         ("translate, scale, skew, rotate (order)",
          {"translate": [3, -2], "scale": [1.5, .8], "skewX": .3,
           "rotate": 30},
-         {"translate": [cx(3), -2], "scale": [1.5, .8], "skewX": .3,
-          "rotate": 30})):
+         dict(ROWS, translate=[cx(3), -2], scale=[1.5, .8], skewX=.3,
+              rotate=30))):
     CASES.append(case(
         "Transform %s" % _name,
         ("Transform", dict(_nuke, center=CENTRE["nuke"])),
@@ -2322,7 +2323,17 @@ for _angle in (90, 180):
         input="ramp", channels="rgba", tolerance=0.))
 # Filters: a translation by a fraction of a pixel of the checker (no
 # minification), away from the edges: 0.3,0.6 and 0.3125,0.59375 (20/64 and
-# 38/64: sample phases that are multiples of 1/64 pixel, see DOCUMENTED).
+# 38/64: sample phases that are multiples of 1/64 pixel). The reference
+# reads its kernels at phases rounded to 1/64 pixel: the impulse responses of
+# Transform cubic, translated by k/80 pixel and scaled by 0.4 or 0.7 about
+# several centres, match that model to 4e-8. Exact samples the kernel at the
+# exact phase and widens it by the exact scale, as a brute-force filter does
+# (maintainer's decision, 2026-12-05), so off that grid it differs by design
+# (0.005-0.016 on these translations). On the grid it matches, except for
+# Mitchell (the reference's table is the cubic of B = C = 0.33) and the sinc
+# filters (their tables are corrected so that entries one pixel apart sum to
+# 1), which Rows reproduces (SupportExt/doc/filtering.md). Rows is used off
+# the grid, and on it for those four filters.
 for _nuke_filter, _ofx_filter in (("linear", "Bilinear"), ("cubic", "Cubic"),
                                   ("Keys", "Keys"), ("Simon", "Simon"),
                                   ("Rifman", "Rifman"),
@@ -2335,8 +2346,10 @@ for _nuke_filter, _ofx_filter in (("linear", "Bilinear"), ("cubic", "Cubic"),
         CASES.append(case(
             "Transform filter %s, translate %g,%g" % ((_ofx_filter,) + _t),
             ("Transform", {"translate": list(_t), "filter": _nuke_filter}),
-            (TRANSFORM, {"translate": [cx(_t[0]), _t[1]],
-                         "filter": _ofx_filter}),
+            (TRANSFORM, dict(
+                ROWS if _t == (.3, .6) or _ofx_filter in (
+                    "Mitchell", "Lanczos4", "Lanczos6", "Sinc4") else {},
+                translate=[cx(_t[0]), _t[1]], filter=_ofx_filter)),
             input="checker", region=INNER, channels="rgba", tolerance=1e-3))
 CASES.append(case(
     "Transform cubic, scale 0.5 (minification)",
@@ -2351,20 +2364,24 @@ _MINIFY = dict(input="checker", region=(9, 9, 23, 23), channels="rgba",
                tolerance=1e-3)
 # The scales 0.375,0.6875 and 1.6,0.8125 make the kernel scale and the
 # sample phases in output pixels (the source phase times the kernel scale)
-# multiples of 1/64 (see DOCUMENTED: 0.4,0.7 and 1.5,0.8 do not).
+# multiples of 1/64, where Exact matches the reference; 0.4,0.7 and 1.5,0.8
+# do not (Exact differs by 0.022 and 0.014, see the filters above), and use
+# Rows.
 # At the scale 0.375 about x = 16, the image covers pixels 10-21: pixel 9 is
 # outside our RoD (black, as at the other RoD edges, see INNER), and the
 # kernel of pixels 10 and 21 reaches past that edge, so that case compares
 # pixels 11-20.
 for _name, _nuke, _ofx, _region in (
-        ("scale 0.4,0.7", {"scale": [.4, .7]}, {"scale": [.4, .7]}, None),
-        ("scale 1.5,0.8", {"scale": [1.5, .8]}, {"scale": [1.5, .8]}, None),
+        ("scale 0.4,0.7", {"scale": [.4, .7]}, dict(ROWS, scale=[.4, .7]),
+         None),
+        ("scale 1.5,0.8", {"scale": [1.5, .8]}, dict(ROWS, scale=[1.5, .8]),
+         None),
         ("scale 0.375,0.6875", {"scale": [.375, .6875]},
          {"scale": [.375, .6875]}, (11, 9, 21, 23)),
         ("scale 1.6,0.8125", {"scale": [1.6, .8125]},
          {"scale": [1.6, .8125]}, None),
         ("Lanczos4 scale 0.5", {"scale": .5, "filter": "Lanczos4"},
-         {"scale": [.5, .5], "filter": "Lanczos4"}, None),
+         dict(ROWS, scale=[.5, .5], filter="Lanczos4"), None),
         ("Mitchell scale 0.5", {"scale": .5, "filter": "Mitchell"},
          {"scale": [.5, .5], "filter": "Mitchell"}, None)):
     CASES.append(case(
@@ -2379,8 +2396,8 @@ CASES.append(case(
     ("Transform", {"skewX": 1, "center": CENTRE["nuke"]}),
     (TRANSFORM, {"skewX": 1, "center": CENTRE["ofx"]}), **_MINIFY))
 # The same shears with the other Downscale Filtering options: Off (the
-# supersampling) matches the reference; Feline, which filters them along the
-# directions they stretch and shrink the image
+# supersampling) and Rows match the reference; Feline, which filters them
+# along the directions they stretch and shrink the image
 # (NatronGitHub/openfx-supportext#292), differs by design (DOCUMENTED).
 for _name, _knobs, _kwargs in (
         ("skewX 0.3", {"skewX": .3},
@@ -2388,7 +2405,7 @@ for _name, _knobs, _kwargs in (
         ("skewY 0.3", {"skewY": .3},
          dict(input="ramp", region=INNER, channels="rgba", tolerance=1e-3)),
         ("skewX 1, checker", {"skewX": 1}, _MINIFY)):
-    for _option in ("Off", "Feline"):
+    for _option in ("Off", "Feline", "Rows"):
         CASES.append(case(
             "Transform %s, %s" % (_name, _option),
             ("Transform", dict(_knobs, center=CENTRE["nuke"])),
@@ -2401,10 +2418,10 @@ CASES += [
                           "from3": [32, 32], "from4": [0, 32],
                           "to1": [8, 9], "to2": [22, 8], "to3": [24, 23],
                           "to4": [9, 21]}),
-         (ofx_id("CornerPinPlugin"), {
-             "from1": [0, 0], "from2": [cx(32), 0], "from3": [cx(32), 32],
-             "from4": [0, 32], "to1": [cx(8), 9], "to2": [cx(22), 8],
-             "to3": [cx(24), 23], "to4": [cx(9), 21]}),
+         (ofx_id("CornerPinPlugin"), dict(
+             ROWS, from1=[0, 0], from2=[cx(32), 0], from3=[cx(32), 32],
+             from4=[0, 32], to1=[cx(8), 9], to2=[cx(22), 8],
+             to3=[cx(24), 23], to4=[cx(9), 21])),
          input="checker", region=(10, 10, 21, 20), channels="rgba",
          tolerance=1e-3),
     case("Card3D scale 0.5",
@@ -2483,6 +2500,43 @@ for _pins in (1, 2, 3):
                 "from4": [0, 32], "to1": [cx(2), 1], "to2": [cx(30), 3],
                 "to3": [cx(29), 31], "to4": [cx(1), 30]})),
         input="ramp", region=INNER, channels="rgba", tolerance=1e-3))
+
+
+def _stmap_inputs(source, uv, ofx_uv=None):
+    """Returns the STMap inputs of a case, with RGBA compared.
+
+    Args:
+      source: the Source image, of both nodes.
+      uv: the UV image of the reference node, and of ours unless ofx_uv.
+      ofx_uv: another UV image for ours.
+
+    Returns:
+      The "nuke_inputs", "clips" and "channels" entries of the case.
+    """
+    return {"nuke_inputs": [source, uv],
+            "clips": {"Source": source, "UV": ofx_uv or uv},
+            "channels": "rgba"}
+
+
+def _idistort_inputs(uv, ofx_uv=None):
+    """Returns the IDistort inputs of a case, with RGBA compared.
+
+    The reference node reads UV from its only image input (its second input
+    is the mask), so the UV image is our Source too.
+
+    Args:
+      uv: the image input of the reference node, and our Source and UV
+        (unless ofx_uv).
+      ofx_uv: another UV image for ours.
+
+    Returns:
+      The "nuke_inputs", "clips" and "channels" entries of the case.
+    """
+    return {"nuke_inputs": [uv],
+            "clips": {"Source": uv, "UV": ofx_uv or uv},
+            "channels": "rgba"}
+
+
 CASES += [
     case("Crop 8,8-24,20 defaults",
          ("Crop", {"box": [8, 8, 24, 20]}),
@@ -2605,19 +2659,18 @@ CASES += [
          input="ramp", channels="rgba", tolerance=0.),
     case("Card3D rotate z 30",
          ("Card3D", {"rotate": [0, 0, 30]}),
-         (ofx_id("Card3D"), {"format": "Size", "size": [cx(32), 32],
-                             "cardRotate": [0, 0, 30]}),
+         (ofx_id("Card3D"), dict(ROWS, format="Size", size=[cx(32), 32],
+                                 cardRotate=[0, 0, 30])),
          input="ramp", region=INNER, channels="rgba", tolerance=1e-3),
     case("Card3D rotate y 20, z 30",
          ("Card3D", {"rotate": [0, 20, 30]}),
-         (ofx_id("Card3D"), {"format": "Size", "size": [cx(32), 32],
-                             "cardRotate": [0, 20, 30]}),
+         (ofx_id("Card3D"), dict(ROWS, format="Size", size=[cx(32), 32],
+                                 cardRotate=[0, 20, 30])),
          input="ramp", region=INNER, channels="rgba", tolerance=1e-3),
     case("Card3D skew x 20, rotate z 30",
          ("Card3D", {"skew": [20, 0, 0], "rotate": [0, 0, 30]}),
-         (ofx_id("Card3D"), {"format": "Size", "size": [cx(32), 32],
-                             "cardSkew": [20, 0, 0],
-                             "cardRotate": [0, 0, 30]}),
+         (ofx_id("Card3D"), dict(ROWS, format="Size", size=[cx(32), 32],
+                                 cardSkew=[20, 0, 0], cardRotate=[0, 0, 30])),
          input="ramp", region=INNER, channels="rgba", tolerance=1e-3),
     # the card's depth (#436): Translate Z -2 and -1.6 scale the card by 0.5
     # and 0.625 (on the 1/64 grid of the Transform minification cases)
@@ -2633,23 +2686,19 @@ CASES += [
          **_MINIFY),
     case("IDistort uv = rgb",
          ("IDistort", {"uv": "rgb"}),
-         (ofx_id("IDistort"), {}), clips={"Source": "uvwarp",
-                                          "UV": "uvwarp"},
-         nuke_inputs=["uvwarp"], channels="rgba", tolerance=1e-3),
+         (ofx_id("IDistort"), {}),
+         **_idistort_inputs("uvwarp"), tolerance=1e-3),
     case("IDistort uv = rgb, uv scale 2, impulse",
          ("IDistort", {"uv": "rgb", "uv_scale": 2, "filter": "impulse"}),
          (ofx_id("IDistort"), {"uvScale": [2, 2], "filter": "Impulse"}),
-         clips={"Source": "uvwarp", "UV": "uvwarp"},
-         nuke_inputs=["uvwarp"], channels="rgba", tolerance=1e-3),
+         **_idistort_inputs("uvwarp"), tolerance=1e-3),
     case("IDistort, alpha 0.5",
          ("IDistort", {"uv": "rgb"}),
-         (ofx_id("IDistort"), {}), clips={"Source": "uvwarp_a",
-                                          "UV": "uvwarp_a"},
-         nuke_inputs=["uvwarp_a"], channels="rgba", tolerance=1e-3),
+         (ofx_id("IDistort"), {}),
+         **_idistort_inputs("uvwarp_a"), tolerance=1e-3),
     case("STMap uv = rgb", ("STMap", {"uv": "rgb"}),
-         (ofx_id("STMap"), {}), nuke_inputs=["ramp", "stmap"],
-         clips={"Source": "ramp", "UV": "stmap"}, channels="rgba",
-         tolerance=2e-3),
+         (ofx_id("STMap"), {}),
+         **_stmap_inputs("ramp", "stmap"), tolerance=2e-3),
     # Without a blur, the plug-ins sample at the nearest 1/64 pixel, a tie
     # to the even multiple (#467): a shift by 0.3, 0.7 pixel
     # (19.2/64 and 44.8/64), and ties (1.5/64 rounds up, 0.5/64 down), with
@@ -2658,20 +2707,17 @@ CASES += [
     case("STMap shift 0.3,0.7, bilinear, checker",
          ("STMap", {"uv": "rgb", "filter": "linear"}),
          (ofx_id("STMap"), {"filter": "Bilinear"}),
-         nuke_inputs=["checker", "stmap_subpixel"],
-         clips={"Source": "checker", "UV": "stmap_subpixel"},
-         region=(0, 0, 30, 30), channels="rgba", tolerance=1e-4),
+         **_stmap_inputs("checker", "stmap_subpixel"), region=(0, 0, 30, 30),
+         tolerance=1e-4),
     case("STMap shift 0.3,0.7, checker",
          ("STMap", {"uv": "rgb"}), (ofx_id("STMap"), {}),
-         nuke_inputs=["checker", "stmap_subpixel"],
-         clips={"Source": "checker", "UV": "stmap_subpixel"},
-         region=(0, 0, 30, 30), channels="rgba", tolerance=1e-4),
+         **_stmap_inputs("checker", "stmap_subpixel"), region=(0, 0, 30, 30),
+         tolerance=1e-4),
     case("STMap shift 3/128,1/128 (ties), bilinear, checker",
          ("STMap", {"uv": "rgb", "filter": "linear"}),
          (ofx_id("STMap"), {"filter": "Bilinear"}),
-         nuke_inputs=["checker", "stmap_tie"],
-         clips={"Source": "checker", "UV": "stmap_tie"},
-         region=(0, 0, 30, 30), channels="rgba", tolerance=1e-4),
+         **_stmap_inputs("checker", "stmap_tie"), region=(0, 0, 30, 30),
+         tolerance=1e-4),
     # Impulse takes the pixel that contains the position plus 0.01 pixel
     # (#467): a sample less than 0.01 pixel before a pixel edge takes the
     # next pixel. x is 0.005 pixel before an edge (the next pixel, another
@@ -2681,29 +2727,25 @@ CASES += [
     case("STMap shift 0.495,0.505, impulse, checker",
          ("STMap", {"uv": "rgb", "filter": "impulse"}),
          (ofx_id("STMap"), {"filter": "Impulse"}),
-         nuke_inputs=["checker", "stmap_edge"],
-         clips={"Source": "checker", "UV": "stmap_edge"},
-         region=(0, 0, 30, 30), channels="rgba", tolerance=1e-4),
+         **_stmap_inputs("checker", "stmap_edge"), region=(0, 0, 30, 30),
+         tolerance=1e-4),
     case("STMap shift 0.4902,0.4898, impulse, checker",
          ("STMap", {"uv": "rgb", "filter": "impulse"}),
          (ofx_id("STMap"), {"filter": "Impulse"}),
-         nuke_inputs=["checker", "stmap_edge2"],
-         clips={"Source": "checker", "UV": "stmap_edge2"},
-         region=(0, 0, 30, 30), channels="rgba", tolerance=1e-4),
+         **_stmap_inputs("checker", "stmap_edge2"), region=(0, 0, 30, 30),
+         tolerance=1e-4),
     # Box where the map magnifies interpolates as Cubic (#467): the shift by
     # 0.3,0.7 and the positions near pixel edges above, on the checker
     case("STMap shift 0.3,0.7, box, checker",
          ("STMap", {"uv": "rgb", "filter": "box"}),
          (ofx_id("STMap"), {"filter": "Box"}),
-         nuke_inputs=["checker", "stmap_subpixel"],
-         clips={"Source": "checker", "UV": "stmap_subpixel"},
-         region=(0, 0, 30, 30), channels="rgba", tolerance=1e-4),
+         **_stmap_inputs("checker", "stmap_subpixel"), region=(0, 0, 30, 30),
+         tolerance=1e-4),
     case("STMap shift 0.4902,0.4898, box, checker",
          ("STMap", {"uv": "rgb", "filter": "box"}),
          (ofx_id("STMap"), {"filter": "Box"}),
-         nuke_inputs=["checker", "stmap_edge2"],
-         clips={"Source": "checker", "UV": "stmap_edge2"},
-         region=(0, 0, 30, 30), channels="rgba", tolerance=1e-4),
+         **_stmap_inputs("checker", "stmap_edge2"), region=(0, 0, 30, 30),
+         tolerance=1e-4),
     # the zoom by 2 with a twist (magnifies); then IDistort's uvwarp with UV
     # Scale 2 (minifies), and its shear (a footprint of 1.0078 pixel, at most
     # 64/63.5, so it magnifies: Box interpolates as Cubic at the nearest 1/64
@@ -2711,109 +2753,87 @@ CASES += [
     case("STMap uv = rgb, box, checker",
          ("STMap", {"uv": "rgb", "filter": "box"}),
          (ofx_id("STMap"), {"filter": "Box"}),
-         nuke_inputs=["checker", "stmap"],
-         clips={"Source": "checker", "UV": "stmap"}, channels="rgba",
-         tolerance=1e-3),
+         **_stmap_inputs("checker", "stmap"), tolerance=1e-3),
     case("IDistort uv = rgb, uv scale 2, box (minifies)",
          ("IDistort", {"uv": "rgb", "uv_scale": 2, "filter": "box"}),
          (ofx_id("IDistort"), {"uvScale": [2, 2], "filter": "Box"}),
-         clips={"Source": "uvwarp", "UV": "uvwarp"},
-         nuke_inputs=["uvwarp"], channels="rgba", tolerance=1e-3),
+         **_idistort_inputs("uvwarp"), tolerance=1e-3),
     case("IDistort uv = rgb, box",
          ("IDistort", {"uv": "rgb", "filter": "box"}),
          (ofx_id("IDistort"), {"filter": "Box"}),
-         clips={"Source": "uvwarp", "UV": "uvwarp"},
-         nuke_inputs=["uvwarp"], channels="rgba", tolerance=1e-3),
+         **_idistort_inputs("uvwarp"), tolerance=1e-3),
     # where the map minifies (footprints of 1.5 and 3 pixels), the kernel
     # is stretched over the footprint with a quantized argument (#467); the
     # columns whose footprint stays inside the image
     case("STMap minify 1.5, bilinear, checker",
          ("STMap", {"uv": "rgb", "filter": "linear"}),
          (ofx_id("STMap"), {"filter": "Bilinear"}),
-         nuke_inputs=["checker", "stmap_minify15"],
-         clips={"Source": "checker", "UV": "stmap_minify15"},
-         region=(7, 0, 25, 31), channels="rgba", tolerance=1e-4),
+         **_stmap_inputs("checker", "stmap_minify15"), region=(7, 0, 25, 31),
+         tolerance=1e-4),
     case("STMap minify 1.5, checker",
          ("STMap", {"uv": "rgb"}), (ofx_id("STMap"), {}),
-         nuke_inputs=["checker", "stmap_minify15"],
-         clips={"Source": "checker", "UV": "stmap_minify15"},
-         region=(7, 0, 25, 31), channels="rgba", tolerance=1e-4),
+         **_stmap_inputs("checker", "stmap_minify15"), region=(7, 0, 25, 31),
+         tolerance=1e-4),
     case("STMap minify 3, bilinear, checker",
          ("STMap", {"uv": "rgb", "filter": "linear"}),
          (ofx_id("STMap"), {"filter": "Bilinear"}),
-         nuke_inputs=["checker", "stmap_minify3"],
-         clips={"Source": "checker", "UV": "stmap_minify3"},
-         region=(12, 0, 21, 31), channels="rgba", tolerance=1e-4),
+         **_stmap_inputs("checker", "stmap_minify3"), region=(12, 0, 21, 31),
+         tolerance=1e-4),
     case("STMap minify 3, checker",
          ("STMap", {"uv": "rgb"}), (ofx_id("STMap"), {}),
-         nuke_inputs=["checker", "stmap_minify3"],
-         clips={"Source": "checker", "UV": "stmap_minify3"},
-         region=(12, 0, 21, 31), channels="rgba", tolerance=1e-4),
+         **_stmap_inputs("checker", "stmap_minify3"), region=(12, 0, 21, 31),
+         tolerance=1e-4),
     # UV premultiplied by alpha 0.5 (Premultiplied): the offsets are doubled
     case("IDistort, alpha 0.5, premultiplied",
          ("IDistort", {"uv": "rgb", "premultiplied": True}),
          (ofx_id("IDistort"), {"unpremultUV": 1}),
-         clips={"Source": "uvwarp_a", "UV": "uvwarp_a"},
-         nuke_inputs=["uvwarp_a"], channels="rgba", tolerance=1e-3),
+         **_idistort_inputs("uvwarp_a"), tolerance=1e-3),
     case("STMap uv = rgb, premultiplied, alpha 0.5",
          ("STMap", {"uv": "rgb", "premultiplied": True}),
          (ofx_id("STMap"), {"unpremultUV": 1}),
-         nuke_inputs=["ramp", "stmap_a"],
-         clips={"Source": "ramp", "UV": "stmap_a"}, channels="rgba",
-         tolerance=2e-3),
+         **_stmap_inputs("ramp", "stmap_a"), tolerance=2e-3),
     case("STMap uv = rgb, premultiplied, alpha 0 on the left",
          ("STMap", {"uv": "rgb", "premultiplied": True}),
          (ofx_id("STMap"), {"unpremultUV": 1}),
-         nuke_inputs=["ramp", "stmap_a0"],
-         clips={"Source": "ramp", "UV": "stmap_a0"}, channels="rgba",
-         tolerance=2e-3),
+         **_stmap_inputs("ramp", "stmap_a0"), tolerance=2e-3),
     # Outside the source, STMap 3 repeats the edge pixels (Black Outside is
     # off by default), as the reference renders do: positions up to 8 pixels
     # outside, and U = V = 0 (the corner of the source), where black outside
     # took a quarter of the corner pixel.
     case("STMap uv = rgb, outside the source",
          ("STMap", {"uv": "rgb"}), (ofx_id("STMap"), {}),
-         nuke_inputs=["ramp", "stmap_wide"],
-         clips={"Source": "ramp", "UV": "stmap_wide"}, channels="rgba",
-         tolerance=2e-3),
+         **_stmap_inputs("ramp", "stmap_wide"), tolerance=2e-3),
     # Not compared: the last alpha-0 column (x = 7), where U and V jump to
     # the next column's; the reference renders there are not blurred along x,
     # and ours is (over 8.6 pixels).
     case("STMap uv = rgb, alpha 0 on the left",
          ("STMap", {"uv": "rgb"}), (ofx_id("STMap"), {}),
-         nuke_inputs=["ramp", "stmap_a0"],
-         clips={"Source": "ramp", "UV": "stmap_a0"},
-         region=(0, 0, 7, HEIGHT), channels="rgba", tolerance=2e-3),
+         **_stmap_inputs("ramp", "stmap_a0"), region=(0, 0, 7, HEIGHT),
+         tolerance=2e-3),
     # UV (and, for STMap, a blur) premultiplied by an alpha that is 0 on the
     # 8 left columns, then fractional, with Premultiplied off and on (on: a
     # documented difference, the tests/nuke reference renders show no effect
     # from its premultiplied knob, #470). STMap: the columns where alpha is
-    # not 0 (the alpha-0 case above has the others). IDistort: the reference
-    # node reads UV from its only image input (its second input is the
-    # mask), so Source is the UV image, as in the other IDistort cases. With
-    # the checkbox off, ours is within 0.0013 of the reference (on one row:
+    # not 0 (the alpha-0 case above has the others). IDistort, with the
+    # checkbox off: ours is within 0.0013 of the reference (on one row:
     # y = 18, x = 27 to 30; elsewhere 1e-3).
     case("IDistort uv = rgb, alpha ramp from 0",
          ("IDistort", {"uv": "rgb"}), (ofx_id("IDistort"), {}),
-         clips={"Source": "uvwarp_pa", "UV": "uvwarp_pa"},
-         nuke_inputs=["uvwarp_pa"], channels="rgba", tolerance=2e-3),
+         **_idistort_inputs("uvwarp_pa"), tolerance=2e-3),
     case("IDistort uv = rgb, premultiplied, alpha ramp from 0",
          ("IDistort", {"uv": "rgb", "premultiplied": True}),
          (ofx_id("IDistort"), {"unpremultUV": 1}),
-         clips={"Source": "uvwarp_pa", "UV": "uvwarp_pa"},
-         nuke_inputs=["uvwarp_pa"], channels="rgba", tolerance=2e-3),
+         **_idistort_inputs("uvwarp_pa"), tolerance=2e-3),
     case("STMap uv = rgb, blur = blue, alpha ramp from 0",
          ("STMap", {"uv": "rgb", "blur": "rgba.blue"}),
          (ofx_id("STMap"), {"channelBlur": 2}),
-         nuke_inputs=["ramp", "stmap_pa"],
-         clips={"Source": "ramp", "UV": "stmap_pa"},
-         region=(8, 0, WIDTH, HEIGHT), channels="rgba", tolerance=2e-3),
+         **_stmap_inputs("ramp", "stmap_pa"), region=(8, 0, WIDTH, HEIGHT),
+         tolerance=2e-3),
     case("STMap uv = rgb, blur = blue, premultiplied, alpha ramp from 0",
          ("STMap", {"uv": "rgb", "blur": "rgba.blue", "premultiplied": True}),
          (ofx_id("STMap"), {"channelBlur": 2, "unpremultUV": 1}),
-         nuke_inputs=["ramp", "stmap_pa"],
-         clips={"Source": "ramp", "UV": "stmap_pa"},
-         region=(8, 0, WIDTH, HEIGHT), channels="rgba", tolerance=2e-3),
+         **_stmap_inputs("ramp", "stmap_pa"), region=(8, 0, WIDTH, HEIGHT),
+         tolerance=2e-3),
     # Premultiplied on a UV pass whose alpha is 0 on the right and top (an
     # object over a transparent background), against the reference with the
     # same UV map not premultiplied: where alpha is not 0 they match. On the
@@ -2823,72 +2843,47 @@ CASES += [
     case("IDistort premultiplied, alpha 0 on the right and top",
          ("IDistort", {"uv": "rgb"}),
          (ofx_id("IDistort"), {"unpremultUV": 1}),
-         clips={"Source": "uvwarp", "UV": "uvwarp_prt"},
-         nuke_inputs=["uvwarp"], region=(0, 0, 24, 24), channels="rgba",
-         tolerance=1e-3),
+         **_idistort_inputs("uvwarp", ofx_uv="uvwarp_prt"),
+         region=(0, 0, 24, 24), tolerance=1e-3),
     case("STMap premultiplied, alpha 0 on the right and top",
          ("STMap", {"uv": "rgb"}), (ofx_id("STMap"), {"unpremultUV": 1}),
-         nuke_inputs=["ramp", "stmap"],
-         clips={"Source": "ramp", "UV": "stmap_prt"}, region=(0, 0, 24, 24),
-         channels="rgba", tolerance=2e-3),
+         **_stmap_inputs("ramp", "stmap", ofx_uv="stmap_prt"),
+         region=(0, 0, 24, 24), tolerance=2e-3),
     # Blur channel: B of uvwarp goes from 1.47 (left) to -0.47 (right)
     case("IDistort uv = rgb, blur = blue",
          ("IDistort", {"uv": "rgb", "blur": "rgba.blue"}),
          (ofx_id("IDistort"), {"channelBlur": 2}),
-         clips={"Source": "uvwarp", "UV": "uvwarp"},
-         nuke_inputs=["uvwarp"], channels="rgba", tolerance=1e-3),
+         **_idistort_inputs("uvwarp"), tolerance=1e-3),
     case("IDistort uv = rgb, blur = blue, blur scale 4",
          ("IDistort", {"uv": "rgb", "blur": "rgba.blue", "blur_scale": 4}),
          (ofx_id("IDistort"), {"channelBlur": 2, "blurScale": 4}),
-         clips={"Source": "uvwarp", "UV": "uvwarp"},
-         nuke_inputs=["uvwarp"], channels="rgba", tolerance=1e-3),
-    # the blurred rows (B > 0 below y = 24), then the whole frame, with the
+         **_idistort_inputs("uvwarp"), tolerance=1e-3),
+    # the whole frame: the blurred rows (B > 0 below y = 24) and the
     # unblurred rows above (the ordinary filter at the nearest 1/64 pixel,
     # #467)
-    case("IDistort uv = rgb, blur = blue, blur scale 4, transposed",
-         ("IDistort", {"uv": "rgb", "blur": "rgba.blue", "blur_scale": 4}),
-         (ofx_id("IDistort"), {"channelBlur": 2, "blurScale": 4}),
-         clips={"Source": "uvwarp_t", "UV": "uvwarp_t"},
-         nuke_inputs=["uvwarp_t"], region=(0, 0, 32, 24), channels="rgba",
-         tolerance=1e-3),
     case("IDistort uv = rgb, blur = blue, blur scale 4, transposed, full frame",
          ("IDistort", {"uv": "rgb", "blur": "rgba.blue", "blur_scale": 4}),
          (ofx_id("IDistort"), {"channelBlur": 2, "blurScale": 4}),
-         clips={"Source": "uvwarp_t", "UV": "uvwarp_t"},
-         nuke_inputs=["uvwarp_t"], channels="rgba", tolerance=1e-3),
-    # a radius-2 filter (Keys), whose kernels are wider: the blurred columns
-    # (x < 24), then the whole frame (#467)
-    case("IDistort uv = rgb, blur = blue, blur scale 4, keys",
-         ("IDistort", {"uv": "rgb", "blur": "rgba.blue", "blur_scale": 4,
-                       "filter": "Keys"}),
-         (ofx_id("IDistort"), {"channelBlur": 2, "blurScale": 4,
-                               "filter": "Keys"}),
-         clips={"Source": "uvwarp", "UV": "uvwarp"},
-         nuke_inputs=["uvwarp"], region=(0, 0, 24, 32), channels="rgba",
-         tolerance=1e-3),
+         **_idistort_inputs("uvwarp_t"), tolerance=1e-3),
+    # a radius-2 filter (Keys), whose kernels are wider: the whole frame,
+    # with the blurred columns (x < 24) (#467)
     case("IDistort uv = rgb, blur = blue, blur scale 4, keys, full frame",
          ("IDistort", {"uv": "rgb", "blur": "rgba.blue", "blur_scale": 4,
                        "filter": "Keys"}),
          (ofx_id("IDistort"), {"channelBlur": 2, "blurScale": 4,
                                "filter": "Keys"}),
-         clips={"Source": "uvwarp", "UV": "uvwarp"},
-         nuke_inputs=["uvwarp"], channels="rgba",
-         tolerance=1e-3),
+         **_idistort_inputs("uvwarp"), tolerance=1e-3),
     # V flipped, on the checker: dv/dY is negative (a flipped footprint), and
     # the kernel near the first UV row reads a source that is not linear
     # in y (du/dY is 0 there, dv/dY is not)
     case("STMap uv = rgb, V flipped, blur = blue (1), blur scale 3, checker",
          ("STMap", {"uv": "rgb", "blur": "rgba.blue", "blur_scale": 3}),
          (ofx_id("STMap"), {"channelBlur": 2, "blurScale": 3}),
-         nuke_inputs=["checker", "stmap_flip"],
-         clips={"Source": "checker", "UV": "stmap_flip"}, channels="rgba",
-         tolerance=2e-3),
+         **_stmap_inputs("checker", "stmap_flip"), tolerance=2e-3),
     case("STMap uv = rgb, blur = blue (1), blur scale 3",
          ("STMap", {"uv": "rgb", "blur": "rgba.blue", "blur_scale": 3}),
          (ofx_id("STMap"), {"channelBlur": 2, "blurScale": 3}),
-         nuke_inputs=["ramp", "stmap"],
-         clips={"Source": "ramp", "UV": "stmap"}, channels="rgba",
-         tolerance=2e-3),
+         **_stmap_inputs("ramp", "stmap"), tolerance=2e-3),
     # LensDistortion, Nuke model: K1 and K2 are the first and second
     # radial denominator coefficients of the reference's NukeX Classic model
     # (distortionDenominator0, 1), Center its centre, Squeeze and Asymmetric
@@ -4205,56 +4200,18 @@ CASES += [
 
 # ----------------------------------------------- Known divergences, by case
 # The differences the runs found, with the issue that records each one
-# (DOCUMENTED: differences that are intentional or come from OFX, e.g.
-# black outside the RoD where the reference repeats the edge pixels).
+# (DOCUMENTED: differences that are intentional, accepted, or come from
+# OFX, e.g. black outside the RoD where the reference repeats the edge
+# pixels).
 DOCUMENTED = 318
 KNOWN = {
-    270: [
-        "Transform rotate 30",
-        "Transform translate, scale, skew, rotate (order)",
-        "CornerPin2D four pins", "CornerPin2D 2 pin(s) enabled",
-        "CornerPin2D 3 pin(s) enabled", "Card3D rotate z 30",
-        "Card3D rotate y 20, z 30", "Card3D skew x 20, rotate z 30",
-        # minification on a hard-edged checker: Lanczos4 (0.002) and a
-        # perspective shrink (0.059)
-        "Transform Lanczos4 scale 0.5, checker (minification)",
-        "CornerPin2D shrink, checker"] + [
-            # these filters still differ with the sample phases on the 1/64
-            # grid (see DOCUMENTED), cause not known: Mitchell by 0.0013,
-            # Lanczos4 by 0.014, Lanczos6 by 0.004 and Sinc4 by 0.17
-            "Transform filter %s, translate %s" % (_f, _t)
-            for _f in ("Mitchell", "Lanczos4", "Lanczos6", "Sinc4")
-            for _t in ("0.3,0.6", "0.3125,0.59375")],
     288: [
         # version 2 (obsolete): the Softness at the pixel corner nearest to the center (Radial) or without the
         # extra pixel (Rectangle), and Quadratic by default
         "Radial 2 area 100,100-600,476 softness 1", "Radial 2 softness 0.3, plinear",
         "Rectangle 2 softness 40"],
     DOCUMENTED: [
-        # The reference's weights match those of its kernel with the kernel
-        # scale (the minification factor along each axis) and the sample
-        # phase in output pixels (the source phase times the kernel scale)
-        # rounded to 1/64: the impulse responses of Transform cubic,
-        # translated by k/80 pixel and scaled by 0.4 or 0.7 about several
-        # centres, match that model to 4e-8 (rounding the source phase
-        # instead misses by 5e-3), and it gives the differences of these
-        # cases on the hard-edged checker (0.022 and 0.014 for the scales,
-        # 0.005-0.016 for the translations). Our filters sample the kernel at
-        # the exact phase, with every Downscale Filtering option, and
-        # Downscale Filtering Exact also widens it by the exact scale, as a
-        # brute-force filter does: both stay exact (maintainer's decision,
-        # 2026-12-05), so they differ off that grid by design. The same
-        # scales and translations on the grid (scale 0.375,0.6875 and
-        # 1.6,0.8125, translate 0.3125,0.59375) match. The reference's
-        # impulse responses are separable, with the same factor along x for
-        # the scales 0.4,0.7 and 0.4,1: the anisotropy itself makes no
-        # difference.
-        "Transform scale 0.4,0.7, checker (minification)",
-        "Transform scale 1.5,0.8, checker (minification)"] + [
-            "Transform filter %s, translate 0.3,0.6" % _f for _f in (
-                "Bilinear", "Cubic", "Keys", "Simon", "Rifman", "Parzen",
-                "Notch")] + [
-        # shears with Exact (the default) widen the filter on purpose; Off matches
+        # shears with Exact (the default) widen the filter on purpose; Off and Rows match
         "Transform skewX 0.3", "Transform skewY 0.3",
         "Transform skewX 1, checker",
         # Downscale Filtering Feline, an option the reference doesn't have,
@@ -4265,6 +4222,28 @@ KNOWN = {
         # is 0.37
         "Transform skewX 0.3, Feline", "Transform skewY 0.3, Feline",
         "Transform skewX 1, checker, Feline",
+        # Accepted differences (maintainer's decision on #270, 2026-12-07).
+        # CornerPin with two and three pins (a similarity and an affine
+        # transform), with Exact (the default): by 0.0013 and 0.0012 on the
+        # ramp (Rows: 0.0022 and 0.0023). Rows, which matches the
+        # reference's Transform on the rotation, skew, scale and filter cases
+        # above, does not help, so the difference is probably in the matrix
+        # CornerPin builds from the pins, not in the filter.
+        "CornerPin2D 2 pin(s) enabled", "CornerPin2D 3 pin(s) enabled",
+        # Perspectives: by 0.0016 with Exact (the default, kept; 0.0025 with
+        # Rows) for CornerPin with four pins on the ramp, 0.037 with Rows
+        # (0.059 with Exact) for the CornerPin shrink on the hard-edged
+        # checker, 0.0025 with Rows (0.2 with Exact) for the Card3D rotation
+        # out of the image plane. There, the measured width of the
+        # reference's filter across the rows differs from Rows' by a few
+        # percent, by no rule found (SupportExt/doc/filtering.md, "What
+        # still differs").
+        "CornerPin2D four pins", "CornerPin2D shrink, checker",
+        "Card3D rotate y 20, z 30",
+        # A Card3D skew with a rotation about z (affine), by 0.0027 with
+        # Rows (0.0087 with Exact), probably comes from the matrix Card3D
+        # builds, as for CornerPin.
+        "Card3D skew x 20, rotate z 30",
         # Process A is off by default on Add, Multiply and Gamma, which
         # leave alpha unchanged (their descriptions say how to process it);
         # the reference processes all channels by default (#271)
@@ -4328,7 +4307,6 @@ for _known, _names in KNOWN.items():
 # The short titles of the issues of known differences (xfail reasons).
 ISSUES = {
     266: 'ZDefocus semantics',
-    270: 'Transform family: missing sharpening filters, no prefilte...',
     272: 'ColorCorrect, ColorMatrix, Saturation, HSVTool: Clamp Bla...',
     273: 'TimeBlur and motion blur: shutter limited to 0-2 frames;...',
     274: 'DirBlur, EdgeExtend, ChromaKeyer, SmoothPatchBased: say w...',
@@ -4364,7 +4342,7 @@ ISSUES = {
     311: 'Anaglyph, MixViews, SideBySide, JoinViews: limited to the...',
     316: 'ConvolveCImg: per-channel kernels by default',
     317: 'Compatibility tests that cannot be automated yet',
-    318: 'Documented differences (intentional, or from OFX)',
+    318: 'Documented differences (intentional, from OFX, or accepted)',
     319: 'AppendClip: first output frame, fade curve, cross-dissolve',
     320: 'TimeDissolve: the dissolve starts before the In frame',
 }

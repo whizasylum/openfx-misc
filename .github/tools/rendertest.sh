@@ -13,11 +13,11 @@
 # instead of 20, for .github/tools/crc-compare.sh, which sets it).
 # RENDERTEST_GPU=require: fail if hostDemo can't render with OpenGL (by default, the renders with
 # --gpu=opengl in their arguments are skipped then, see below).
-# RENDERTEST_KEEP=DIR (an empty or new DIR: the renders of an earlier run would stay mixed in):
-# keep each render's hostDemo --report JSON (with the CRC32 of each output frame and view), the
-# reports of its reference renders (full.json: the full render of a tile case; ref-CLIP.json: the
-# copy of the CLIP input of a changed:CLIP case) and its status in DIR/NNNN_label_depth_/
-# (report.json, full.json, ref-CLIP.json, status), instead of deleting them;
+# RENDERTEST_KEEP=DIR (an empty or new DIR, else an error: the renders of an earlier run would
+# stay mixed in): keep each render's hostDemo --report JSON (with the CRC32 of each output frame
+# and view), the reports of its reference renders (full.json: the full render of a tile case;
+# ref-CLIP.json: the copy of the CLIP input of a changed:CLIP case) and its status in
+# DIR/NNNN_label_depth_/ (report.json, full.json, ref-CLIP.json, status), instead of deleting them;
 # RENDERTEST_KEEP_IMAGES=1 also keeps its output images (out.*). The status is "label (depth)|"
 # followed by ok=1 or ok=0 (whether the render passed its checks, before the known bugs and the
 # expected errors are applied), ref=failed (a reference render failed: not rendered, no report) or
@@ -57,7 +57,8 @@
 #   has values outside [lo, hi] at the first time (range=lo,hi, normalized like mean=),
 #   does not have the expected output bounds at the first time (bounds=x1,y1,x2,y2: the rendered
 #   pixels, the render window clipped to the RoD),
-#   takes more than N seconds (maxsec=N: the whole hostDemo run),
+#   takes more than N seconds (maxsec=N: the whole hostDemo run; not checked in a debug build,
+#   which only has the RENDERTEST_TIMEOUT kill),
 #   does not have the expected maximum value (max=r,g,b,a, as mean=), e.g. the peak
 #   of a blurred impulse, which gives the blur size, has values outside [lo, hi]
 #   (range=lo,hi), or
@@ -86,8 +87,15 @@ esac
 
 top=$PWD
 start=$(date +%s)
-# an absolute path: the renders run in $work
-[ -z "$RENDERTEST_KEEP" ] || { mkdir -p "$RENDERTEST_KEEP" && RENDERTEST_KEEP=$(cd "$RENDERTEST_KEEP" && pwd); }
+# an absolute path: the renders run in $work. An earlier run's renders would stay mixed in: a
+# directory that is not empty is an error.
+if [ -n "$RENDERTEST_KEEP" ]; then
+    mkdir -p "$RENDERTEST_KEEP" && RENDERTEST_KEEP=$(cd "$RENDERTEST_KEEP" && pwd)
+    if [ -n "$(ls -A "$RENDERTEST_KEEP")" ]; then
+        echo "RENDERTEST_KEEP=$RENDERTEST_KEEP is not empty (give an empty or new directory)"
+        exit 2
+    fi
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/rendertest.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
@@ -550,7 +558,10 @@ hostdemo() {
 # Does hostDemo have the generator context (-c generator, openfx#484)? Its usage says so. Without
 # it, the renders in the generator context are skipped.
 gen_ok=0
-if ( run_with_timeout "$RENDERTEST_TIMEOUT" "$HOSTDEMO" -h 2>&1 || true ) | grep -q 'filter|general|generator'; then
+# (to a file, not to a pipe: a hostDemo that survives its kill would keep a pipe open, see lib.sh's
+# run_with_watchdog)
+( run_with_timeout "$RENDERTEST_TIMEOUT" "$HOSTDEMO" -h ) > usage.log 2>&1 || true
+if grep -q 'filter|general|generator' usage.log; then
     gen_ok=1
 else
     echo "note: hostDemo has no -c generator: the renders in the generator context are skipped"
@@ -566,7 +577,8 @@ gpu_ok=0
 if gpu_probe_ok gpuprobe.log; then
     gpu_ok=1
     echo "hostDemo renders with OpenGL (--gpu=opengl)"
-    ( run_with_timeout "$RENDERTEST_TIMEOUT" "$HOSTDEMO" --gpu-renderers ) 2> /dev/null | sed 's/^/  /' || true
+    ( run_with_timeout "$RENDERTEST_TIMEOUT" "$HOSTDEMO" --gpu-renderers ) > renderers.log 2> /dev/null || true
+    sed 's/^/  /' renderers.log
 else
     echo "note: hostDemo does not render with OpenGL here (--gpu=opengl): its renders are skipped"
     gpu_probe_why gpuprobe.log | sed 's/^/  | /'
@@ -1335,6 +1347,13 @@ tests=(
     "Transform feline tile|net.sf.openfx.TransformPlugin|filter|float|nonconst+tile||-i Source=checker:4 scale=0.3,0.4 rotate=20 filter=Lanczos4 downscaleFiltering=Feline --frames 0 --window 250,200,450,330"
     "Transform feline skew tile|net.sf.openfx.TransformPlugin|filter|float|nonconst+tile||-i Source=checker:3 skewX=1 scale=0.5,0.5 filter=Cubic downscaleFiltering=Feline --frames 0 --window 280,220,420,330"
     "CornerPin feline perspective tile|net.sf.openfx.CornerPinPlugin|filter|float|nonconst+tile||-i Source=checker:3 to1=300,200 to2=420,180 to3=460,330 to4=330,300 filter=Lanczos4 downscaleFiltering=Feline --frames 0 --window 320,210,440,300"
+    # Rows (https://github.com/NatronGitHub/openfx-supportext/pull/349), the fourth option (index 3), in
+    # each plug-in of the family: its kernels sum to 1, so a rotated solid stays solid inside the image,
+    # and tiles (rendered from their RoI) match the full render
+    "Transform rows rotate solid|net.sf.openfx.TransformPlugin|filter|float|value:downscaleFiltering=3+tol=1e-5+mean=0.25,0.5,0.75,1||-i Source=solid:0.25,0.5,0.75,1 rotate=30 filter=Lanczos6 downscaleFiltering=Rows --frames 0 --window 300,250,420,330"
+    "Transform rows tile|net.sf.openfx.TransformPlugin|filter|float|nonconst+tile||-i Source=checker:4 scale=0.3,0.4 rotate=20 filter=Lanczos4 downscaleFiltering=Rows --frames 0 --window 250,200,450,330"
+    "CornerPin rows perspective tile|net.sf.openfx.CornerPinPlugin|filter|float|nonconst+tile||-i Source=checker:3 to1=300,200 to2=420,180 to3=460,330 to4=330,300 filter=Mitchell downscaleFiltering=Rows --frames 0 --window 320,210,440,300"
+    "Card3D rows tile|net.sf.openfx.Card3D|filter|float|nonconst+tile||-i Source=checker:3 cardUniformScale=0.4 cardRotate=0,25,10 downscaleFiltering=Rows --frames 0 --window 300,220,420,330"
     # Regression (https://github.com/NatronGitHub/openfx-supportext/pull/291): the linear part of a
     # rotation by 180 or 270 degrees is exactly axis-aligned (cos and sin rounded to 6e-17, not 0, gave
     # a slightly rotated matrix). The translation carried the rounding of sin and cos until the exact
@@ -1382,9 +1401,11 @@ tests=(
     "CornerPin collinear to points|net.sf.openfx.CornerPinPlugin|filter|float|mean=0,0,0,0+range=0,0||-i Source=solid:0.25,0.5,0.75,1 to1=100,100 to2=200,100 to3=300,100 to4=400,100 --frames 0"
     "DirBlur prefilter tile|net.sf.openfx.DirBlur|filter|float|nonconst+tile||-i Source=checker:3 scale=0.3,0.3 rotate=20 downscaleFiltering=Exact --frames 0 --window 280,220,420,330"
     "Transform prefilter motion blur tile|net.sf.openfx.TransformPlugin|filter|float|nonconst+tile||-i Source=checker:3 -s scale@0=0.3,0.3 -s scale@1=0.2,0.2 -s rotate@0=0 -s rotate@1=10 motionBlur=1 downscaleFiltering=Exact --frames 0 --window 280,220,420,330"
-    # Feline over many transforms (its RoI grows by its reach for each): DirBlur and motion blur, in tiles
-    "DirBlur feline tile|net.sf.openfx.DirBlur|filter|float|nonconst+tile||-i Source=checker:3 scale=0.3,0.3 rotate=20 downscaleFiltering=Feline --frames 0 --window 280,220,420,330"
-    "Transform feline motion blur tile|net.sf.openfx.TransformPlugin|filter|float|nonconst+tile||-i Source=checker:3 -s scale@0=0.3,0.3 -s scale@1=0.2,0.2 -s rotate@0=0 -s rotate@1=10 motionBlur=1 downscaleFiltering=Feline --frames 0 --window 280,220,420,330"
+    # Feline over many transforms (its RoI grows by its reach for each): DirBlur and motion blur, in
+    # tiles. Motion Blur 0.25: 13 samples per pixel instead of up to 40 (the RoI is the same; 2 to 3
+    # times faster, mostly in the full render that the tile is compared with)
+    "DirBlur feline tile|net.sf.openfx.DirBlur|filter|float|nonconst+tile||-i Source=checker:3 scale=0.3,0.3 rotate=20 motionBlur=0.25 downscaleFiltering=Feline --frames 0 --window 280,220,420,330"
+    "Transform feline motion blur tile|net.sf.openfx.TransformPlugin|filter|float|nonconst+tile||-i Source=checker:3 -s scale@0=0.3,0.3 -s scale@1=0.2,0.2 -s rotate@0=0 -s rotate@1=10 motionBlur=0.25 downscaleFiltering=Feline --frames 0 --window 280,220,420,330"
     "Transform Lanczos6 edge tile|net.sf.openfx.TransformPlugin|filter|float|nonconst+tile||-i Source=checker:5 translate=3,2.5 rotate=10 filter=Lanczos6 --frames 0 --window 0,0,120,90"
     # Downscale Filtering Exact, Lanczos6, tiles against the full render
     # (https://github.com/NatronGitHub/openfx-supportext/issues/281): the source RoI of each tile comes
@@ -1404,9 +1425,11 @@ tests=(
     "CornerPin prefilter Lanczos6 edge tile|net.sf.openfx.CornerPinPlugin|filter|float|nonconst+tile||-i Source=checker:3 to1=250,200 to2=470,190 to3=460,380 to4=260,370 filter=Lanczos6 downscaleFiltering=Exact black_outside=0 --frames 0 --window 230,180,330,260"
     # Extend Edges (#534, https://github.com/NatronGitHub/openfx-supportext/pull/346), off by default: with Black
     # Outside off, the RoD is the transformed source RoD, here the 720x576 source scaled by 0.5 about its centre
-    # (180,144,540,432). Checked, the RoD also covers the source RoD (0,0,720,576), filled by repeating the edge
-    # pixels of the transformed image: a solid source gives a solid output, also in the corner outside the
-    # transformed image, and a tile there matches the full render. With Black Outside on, Extend Edges changes
+    # (180,144,540,432). Checked, the RoD also covers the source RoD (0,0,720,576), filled on each output row by
+    # repeating an end of the row's span of the transformed image
+    # (https://github.com/NatronGitHub/openfx-supportext/pull/352): a solid source gives a solid output, also in
+    # the corners outside the transformed image, and a tile there matches the full render, a rotated checker
+    # included (its span changes from row to row). With Black Outside on, Extend Edges changes
     # nothing. hostDemo's pixel aspect ratio is 16/15, so a translation of 200 is 187.5 pixels (the RoD ends at
     # 908), and the CornerPin "to" points at x 200 and 560 are pixels 187.5 and 525.
     "Transform extend edges default off|net.sf.openfx.TransformPlugin|filter|float|value:extendEdges=0+bounds=180,144,540,432||-i Source=solid:0.25,0.5,0.75,1 scale=0.5,0.5 black_outside=0 --frames 0"
@@ -1865,6 +1888,17 @@ tests=(
     "KeyMix bbox B|net.sf.openfx.KeyMix|filter|*|mean=0.5833,0.5833,0.5833,1||-i A=solid:1,1,1,1 -i Source=file:autocrop.pfm -i Mask=solid:0.5,0.5,0.5,0.5 bbox=1"
     "KeyMix bbox A|net.sf.openfx.KeyMix|filter|*|mean=0.1667,0.1667,0.1667,1||-i A=file:autocrop.pfm -i Source=solid:0,0,0,1 -i Mask=solid:1,1,1,1 bbox=2 NatronOfxParamProcessA=0"
     "KeyMix bbox A no channel|net.sf.openfx.KeyMix|filter|*|identity+mean=0.1667,0.1667,0.1667,1||-i A=solid:1,1,1,1 -i Source=file:autocrop.pfm -i Mask=solid:1,1,1,1 bbox=2 NatronOfxParamProcessR=0 NatronOfxParamProcessG=0 NatronOfxParamProcessB=0 NatronOfxParamProcessA=0"
+    # Issue #554: in the general context, an RGB Source with a connected mask gives an RGB Output, with the
+    # expected values. These plug-ins set the Output to the components of their inputs, so that a host
+    # whose default differs from Support's (counting the mask or not) no longer makes them fail to render.
+    # hostDemo's default and Support's agree (both leave the masks out), so these cases check the result,
+    # not the plug-ins' own Output request: they pass with or without it.
+    "KeyMix general RGB with mask|net.sf.openfx.KeyMix|general|*|comps=RGB+mean=1,1,1||--components rgba,rgb,alpha -i A=solid:1,1,1,1#rgb -i B=solid:0.25,0.5,0.75,1#rgb -i Mask=solid:1,1,1,1 --frames 0"
+    "CopyRectangle RGB with mask|net.sf.openfx.CopyRectanglePlugin|general|*|comps=RGB+mean=1,1,1||--components rgba,rgb,alpha -i A=solid:1,1,1,1#rgb -i B=solid:0,0,0,1#rgb -i Mask=solid:1,1,1,1 --frames 0 --window 360,288,361,289"
+    "Dissolve general RGB with mask|net.sf.openfx.DissolvePlugin|general|*|comps=RGB+mean=0.5,0.5,0.5||--components rgba,rgb,alpha -i 0=solid:0,0,0,1#rgb -i 1=solid:1,1,1,1#rgb -i Mask=solid:1,1,1,1 which=0.5 --frames 0"
+    "IDistort RGB with mask|net.sf.openfx.IDistort|general|float|comps=RGB+mean=0.25,0.5,0.75||--components rgba,rgb,alpha -i Source=solid:0.25,0.5,0.75,1#rgb -i UV=solid:0,0,0,1#rgb -i Mask=solid:1,1,1,1 --frames 0"
+    "STMap RGB with mask|net.sf.openfx.STMap|general|float|comps=RGB+mean=0.25,0.5,0.75||--components rgba,rgb,alpha -i Source=solid:0.25,0.5,0.75,1#rgb -i UV=solid:0.5,0.5,0,1#rgb -i Mask=solid:1,1,1,1 --frames 0"
+    "LensDistortion RGB with mask|net.sf.openfx.LensDistortion|general|*|comps=RGB+mean=0.25,0.5,0.75||--components rgba,rgb,alpha -i Source=solid:0.25,0.5,0.75,1#rgb -i Mask=solid:1,1,1,1 --frames 0"
     # HSVTool (issue #322): the default Output Alpha (Hue, full range) sets alpha to 1, even with Mix
     # 0; Clamp Black (on by default in HSVTool 1, issue #272) clamps float images; a gain other than 1 adjusts (saturation
     # 2/3 -> 0.5 here); outside the mask, a non-Source Output Alpha is 0. With Output Alpha = Source,
@@ -2047,9 +2081,12 @@ tests=(
     # finite: the average of the solid source, with the Box and the Cubic filters
     "IDistort blur huge|net.sf.openfx.IDistort|general|float|mean=0.5,0.5,0.5,1||-i Source=solid:0.5,0.5,0.5,1 -i UV=solid:0,0,1,1e-30 -i Mask=none channelBlur=2 unpremultUV=1 blurScale=1e30 filter=1 --frames 0 --window 300,300,302,302"
     "IDistort blur huge cubic|net.sf.openfx.IDistort|general|float|mean=0.5,0.5,0.5,1||-i Source=solid:0.5,0.5,0.5,1 -i UV=solid:0,0,1,1e-30 -i Mask=none channelBlur=2 unpremultUV=1 blurScale=1e30 --frames 0 --window 300,300,302,302"
-    # the full frame with that blur: the taps per pixel are bounded (at most 64 x 64, or O(1) for Box)
-    "IDistort blur huge full frame|net.sf.openfx.IDistort|general|float|maxsec=120+mean=0.5,0.5,0.5,1||-i Source=solid:0.5,0.5,0.5,1 -i UV=solid:0,0,1,1e-30 -i Mask=none channelBlur=2 unpremultUV=1 blurScale=1e30 --frames 0"
-    "IDistort blur huge box full frame|net.sf.openfx.IDistort|general|float|maxsec=120+mean=0.5,0.5,0.5,1||-i Source=solid:0.5,0.5,0.5,1 -i UV=solid:0,0,1,1e-30 -i Mask=none channelBlur=2 unpremultUV=1 blurScale=1e30 filter=1 --frames 0"
+    # a full-width band of 64 rows with that blur: the taps per pixel are bounded (at most 64 x 64,
+    # or O(1) for Box). The Cubic band renders in about 5 s in a release build (the full frame, 9
+    # times the rows, took 32 s, and 4.5 minutes in a debug build): maxsec=20 keeps the 4x margin of
+    # the full frame's 120 s, for slower runners, and fails if the taps per pixel grow 4 times.
+    "IDistort blur huge band|net.sf.openfx.IDistort|general|float|maxsec=20+mean=0.5,0.5,0.5,1||-i Source=solid:0.5,0.5,0.5,1 -i UV=solid:0,0,1,1e-30 -i Mask=none channelBlur=2 unpremultUV=1 blurScale=1e30 --frames 0 --window 0,256,720,320"
+    "IDistort blur huge box band|net.sf.openfx.IDistort|general|float|maxsec=20+mean=0.5,0.5,0.5,1||-i Source=solid:0.5,0.5,0.5,1 -i UV=solid:0,0,1,1e-30 -i Mask=none channelBlur=2 unpremultUV=1 blurScale=1e30 filter=1 --frames 0 --window 0,256,720,320"
     # Box with a blur, Black Outside off (the default): the sampled area far outside the image (U = -1000)
     # repeats the edge pixels (a solid 0.5), it is not black
     "IDistort blur box outside|net.sf.openfx.IDistort|general|float|mean=0.5,0.5,0.5,1||-i Source=solid:0.5,0.5,0.5,1 -i UV=solid:-1000,0,4,1 -i Mask=none channelBlur=2 filter=1 black_outside=0 --frames 0 --window 300,300,302,302"
@@ -2603,7 +2640,7 @@ keep_render() {
     echo "$name|$1" > "$dir/status"
 }
 
-n=0 failed=() xfailed=() skipped=()
+n=0 failed=() xfailed=() skipped=() gl_skipped=0
 for t in "${tests[@]}"; do
     IFS='|' read -r label id ctx depths expect bug args <<< "$t"
     if [ -n "$RENDERTEST_ONLY" ] && ! echo "$label" | grep -E -e "$RENDERTEST_ONLY" > /dev/null; then
@@ -2611,6 +2648,16 @@ for t in "${tests[@]}"; do
     fi
     [ "$depths" != '*' ] || depths="byte short float"
     case "$bug" in debug:*) [ $debug = 1 ] && bug=${bug#debug:} || bug= ;; esac
+    # debug builds (-O0) render up to 9 times slower: no time limit (maxsec=), only the
+    # RENDERTEST_TIMEOUT kill of the hostDemo run
+    if [ "$debug" = 1 ]; then
+        IFS=+ read -r -a parts <<< "$expect"
+        kept=()
+        for x in "${parts[@]}"; do
+            case "$x" in maxsec=*) ;; *) kept+=("$x") ;; esac
+        done
+        expect=$(IFS=+; echo "${kept[*]}")
+    fi
     expected_error=0
     case "$bug" in error:*) expected_error=1 bug=${bug#error:} ;; esac
     bugmsg=
@@ -2668,8 +2715,8 @@ print(str(json.load(open(sys.argv[1]))["contexts"][c]["flags"]["supportsMultiple
             shift
         done
         if [ $gpu = 1 ] && [ $gpu_ok = 0 ]; then
-            printf 'SKIP  %-26s hostDemo does not render with OpenGL here\n' "$name"
-            skipped+=("$name")
+            # (one line for all of them, after the renders)
+            skipped+=("$name") gl_skipped=$((gl_skipped + 1))
             keep_render skipped
             continue
         fi
@@ -2778,6 +2825,7 @@ if [ $n = 0 ]; then
     echo "no render matches RENDERTEST_ONLY=$RENDERTEST_ONLY"
     exit 1
 fi
+[ $gl_skipped = 0 ] || printf 'SKIP  %d OpenGL renders (--gpu=opengl): hostDemo does not render with OpenGL here\n' $gl_skipped
 echo
 echo "rendertest: $((n - ${#failed[@]} - ${#xfailed[@]} - ${#skipped[@]})) passed, ${#xfailed[@]} known bugs (XFAIL), ${#failed[@]} failed, ${#skipped[@]} skipped (no OpenGL or no generator context), $n renders in $(( $(date +%s) - start ))s"
 if [ ${#failed[@]} -ne 0 ]; then
