@@ -167,9 +167,10 @@ NAMES = {
     "net.sf.openfx.VectorBlur": {
         "channelU": "uv", "channelV": "uv", "motionAmount": "scale",
         "shutterOffset": "offset"},
-    "net.sf.openfx.Smear": {
-        "type": "BlurType", "center": "BlurCenter", "length": "BlurLength",
-        "angle": "BlurAngle", "samples": "Samples"},
+    "net.sf.openfx.Smear": dict(
+        {"type": "BlurType", "center": "BlurCenter", "length": "BlurLength",
+         "angle": "BlurAngle"},
+        **{"NatronOfxParamProcess" + _c: "BlurLayer" for _c in "RGBA"}),
     "eu.cimg.EdgeDetect": {"filter": "edgedetector"},
     "net.sf.cimg.CImgHistEQ": {"nb_levels": "histeqbins"},
     "eu.cimg.CImgMatrix3x3": {
