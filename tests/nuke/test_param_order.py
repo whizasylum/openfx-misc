@@ -167,7 +167,7 @@ NAMES = {
     "net.sf.openfx.VectorBlur": {
         "channelU": "uv", "channelV": "uv", "motionAmount": "scale",
         "shutterOffset": "offset"},
-    "net.sf.openfx.Smear": dict(
+    "net.sf.openfx.DirBlur2": dict(
         {"type": "BlurType", "center": "BlurCenter", "length": "BlurLength",
          "angle": "BlurAngle"},
         **{"NatronOfxParamProcess" + _c: "BlurLayer" for _c in "RGBA"}),
