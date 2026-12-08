@@ -5849,6 +5849,12 @@ def _db_rod(name, knobs, **kwargs):
 
 
 _DB_LIN = {"BlurType": "linear"}
+# DirBlur2's default Center and Target, (320, 240) and (480, 240), are
+# canonical: pixels (300, 240) and (450, 240) at the PAR of the tests, where
+# the reference's defaults are pixels (320, 240) and (480, 240). The reference
+# is set to ours, which stay at their defaults.
+_DB_DEFPOS = {"nuke_post": "n['BlurCenter'].setValue([300, 240])\n"
+                           "n['target'].setValue([450, 240])"}
 _DB_RAD = {"BlurType": "radial"}
 _DB_C = {"BlurCenter": [10, 20]}
 # A Source larger than the format: the reference's input grown by AdjBBox 6
@@ -5859,9 +5865,9 @@ _DB_BIG = {"input": None, "nuke_inputs": ["hash"],
                         "a['numpixels'].setValue([6, 3])\nn.setInput(0, a)"}
 CASES += [
     # --- Zoom (the default Type)
-    # The defaults: Zoom, Length 5, centre (320, 240) in pixels, R, G and B
-    # blurred, alpha kept.
-    _db("defaults", {}, input="hash_holdout"),
+    # The defaults: Zoom, Length 5, centre (320, 240), R, G and B blurred,
+    # alpha kept.
+    _db("defaults", {}, input="hash_holdout", **_DB_DEFPOS),
     _db("zoom, length 6", dict(_DB_C, BlurLength=6)),
     _db("zoom, length 4, samples 3",
         {"BlurLength": 4, "Samples": 3, "BlurCenter": [16, 16]},
@@ -5994,9 +6000,10 @@ CASES += [
     # UseTarget: the direction from the centre to the target
     _db("linear, UseTarget",
         dict(_DB_LIN, UseTarget=True, BlurCenter=[20, 10], target=[3, 30])),
-    # The default centre and target, (320, 240) and (480, 240) in pixels:
-    # to the right (#561)
-    _db("linear, UseTarget, defaults", dict(_DB_LIN, UseTarget=True)),
+    # The default centre and target, (320, 240) and (480, 240): to the right
+    # (#561)
+    _db("linear, UseTarget, defaults", dict(_DB_LIN, UseTarget=True),
+        **_DB_DEFPOS),
     # Target on Center: no direction, every channel is the left edge of the
     # format (#560)
     _db("linear, UseTarget, Target on Center",
@@ -6017,9 +6024,9 @@ CASES += [
     # --- The region of definition (bbox) of each Type: the Source grown
     # by the blur, for Length 0, 5 and 100, Use Target, Quality, centres
     # inside and outside, and Sources smaller and larger than the format
-    _db_rod("zoom, defaults", {}),
+    _db_rod("zoom, defaults", {}, **_DB_DEFPOS),
     _db_rod("zoom, length 0", {"BlurLength": 0}),
-    _db_rod("zoom, length 100", {"BlurLength": 100}),
+    _db_rod("zoom, length 100", {"BlurLength": 100}, **_DB_DEFPOS),
     _db_rod("zoom, centre bottom left, length 10.7",
             {"BlurLength": 10.7, "BlurCenter": [-50, -30]}),
     _db_rod("zoom, centre 320.6,240.4",
@@ -6033,7 +6040,7 @@ CASES += [
             {"BlurCenter": [.5, 1.4]}, input="element"),
     _db_rod("zoom, Source larger than the format", {"BlurCenter": [16, 16]},
             **_DB_BIG),
-    _db_rod("radial, defaults", _DB_RAD),
+    _db_rod("radial, defaults", _DB_RAD, **_DB_DEFPOS),
     _db_rod("radial, length 0", dict(_DB_RAD, BlurLength=0)),
     _db_rod("radial, length 100, centre 100.3,7.8",
             dict(_DB_RAD, BlurLength=100, BlurCenter=[100.3, 7.8])),
@@ -6055,7 +6062,8 @@ CASES += [
     _db_rod("linear, length 100, Quality 2",
             dict(_DB_LIN, BlurLength=100, Quality=2)),
     _db_rod("linear, PixelAspect 0.5", dict(_DB_LIN, PixelAspect=.5)),
-    _db_rod("linear, UseTarget, defaults", dict(_DB_LIN, UseTarget=True)),
+    _db_rod("linear, UseTarget, defaults", dict(_DB_LIN, UseTarget=True),
+            **_DB_DEFPOS),
     _db_rod("linear, UseTarget, length 100",
             dict(_DB_LIN, UseTarget=True, BlurLength=100,
                  BlurCenter=[10, 20], target=[25, 3])),
