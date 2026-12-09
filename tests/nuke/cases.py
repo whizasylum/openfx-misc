@@ -4505,8 +4505,7 @@ CASES += [
                     " expr0='2')\n"
                     "d['channel0'].fromScript('depth.Z')\n"
                     "n.setInput(0, d)"),
-         channels="rgb", tolerance=1e-3,
-         known=318, twin=twin(639, 0.0039)),
+         channels="rgb", tolerance=1e-3),
 ]
 
 # VectorBlur (#542) is the reference's VectorBlur2 (labelled VectorBlur in
