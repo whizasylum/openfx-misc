@@ -376,6 +376,10 @@ pfm("pikbgwide.pfm", 128, 48, pikbg)
 # for DirBlur2)
 pfm("dirblur2ho.pfm", 128, 96,
     lambda x, y, c: 0. if c == 0 and (x // 4 + y // 4) % 2 else ((x * 7919 + y * 104729 + c * 4099) % 1009) / 1009.)
+# dirblur2a.pfm, dirblur2a.alpha.pfm: 64x48 PF, a grey of 0.5 and an alpha ramp in x, (x + 0.5) / 64 (for
+# DirBlur2's channels that are not blurred)
+pfm("dirblur2a.pfm", 64, 48, lambda x, y, c: 0.5)
+pfm("dirblur2a.alpha.pfm", 64, 48, lambda x, y, c: (x + 0.5) / 64., 1)
 EOF2
 
 # check REPORT DEPTH EXPECT [CLIP=CRC32...]: check the --report JSON file of a
@@ -2887,6 +2891,13 @@ tests=(
     "DirBlur2 default positions|net.sf.openfx.DirBlur2|filter|float|value:center=320,240+value:target=480,240||-i Source=checker:32 --frames 0"
     # Pixel Offset at render scale 0.5: the same share of the samples is left out as at scale 1 (4 of 5)
     "DirBlur2 pixel offset scale 0.5|net.sf.openfx.DirBlur2|filter|float|mean=0.8,0.8,0.8,1||-i Source=solid:1,1,1,1 length=10 pixelOffset=2 --scale 0.5 --frames 0 --window 0,0,20,20"
+    # Linear keeps the channels that are not blurred (alpha, by default): the ramp of dirblur2a.alpha.pfm, a mean
+    # of 0.5 (not the value of its left edge, 1 / 128); with Use Target and Target on Center, there is no blur
+    # (an identity); Pixel Aspect 0 is 1e-6: Linear, Angle 270, on hstep.pfm (1 for x < 200), takes its samples
+    # a million pixels to the right of x = 300 for each pixel, that is on the right edge of the format, 0
+    "DirBlur2 Linear alpha kept|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=0.5,0.5,0.5,0.5||-i Source=file:dirblur2a.pfm+dirblur2a.alpha.pfm type=Linear length=20 angle=90 --frames 0 --window 0,0,64,48"
+    "DirBlur2 Linear Target on Center|net.sf.openfx.DirBlur2|filter|float|identity||-i Source=checker:4 type=Linear useTarget=1 center=100,100 target=100,100 length=20"
+    "DirBlur2 Pixel Aspect 0|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=0,0,0,1||-i Source=file:hstep.pfm type=Linear length=10 angle=270 pixelAspect=0 --frames 0 --window 300,288,301,289"
     # SupportExt#185: with Mix < 1 and no mask, the RoD of TransformMasked and CornerPinMasked was the
     # transformed one, without the source, which the output blends with, and the RoI did not fetch
     # the source under the output. Translated by 200 (187.5 pixels at the PAR 768/720), the output is

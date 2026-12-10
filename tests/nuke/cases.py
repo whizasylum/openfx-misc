@@ -914,7 +914,7 @@ def _hash_alpha_ramp(x, y):
 
 
 # "hash" with an alpha that differs on every pixel, from 0 (bottom left) to 1
-# (top right), row by row (DirBlur2's Linear reads the left edge).
+# (top right), row by row (the reference's Linear reads its left edge).
 IMAGES["hash_alpha_ramp"] = {
     "nuke": IMAGES["hash"]["nuke"][:3]
     + ("(x + %d * y) / %d" % (WIDTH, WIDTH * HEIGHT - 1),),
@@ -5800,8 +5800,9 @@ CASES += [
 # DirBlur2 (#544): the mean of nearest-pixel samples, back along a direction
 # (Linear), towards the centre (Zoom) or around it (Radial, in degrees).
 # Outside of the format, Linear reads the nearest pixel of the format;
-# outside of the Source, all three read black. Linear gives the channels it
-# does not blur the value of the left edge of the format, on the same row.
+# outside of the Source, all three read black. The channels that are not
+# blurred keep the Source (the reference's Linear gives them the value of the
+# left edge of the format: documented, not copied).
 # A negative Length blurs Zoom away from the centre and Radial clockwise.
 DIRBLUR2 = ofx_id("DirBlur2")
 # BlurLayer: the channels to blur (R, G and B by default).
@@ -5847,17 +5848,20 @@ def _db_params(knobs):
 # take _DB_QUALITY_TOLERANCE (rounding).
 # _DB_EQUAL lists the cases that are compared equal to the reference instead:
 # - to pin the defaults, Length 0, the channels (BlurLayer, alpha not
-#   blurred), Linear without a direction (Target on Center), the sums of ones
-#   (alpha blurred on white) and the regions of definition;
+#   blurred; for Linear, the twins that compare only the blurred channels,
+#   since its channels that are not blurred are a documented difference),
+#   the sums of ones (alpha blurred on white, also without a direction) and
+#   the regions of definition;
 # - Pixel Offset, which counts samples: at Samples 100 it covers another
 #   distance, so that render is another blur, not the converged one;
 # - the cases where the check could not fail (a flat image at the converged
-#   render's mean passes it, or nearly does: Zoom with Pixel Aspect 0.01
-#   and 0, whose converged renders are nearly flat), or where the
-#   render does not depend on the sampling (one sample: Linear, Length 0.4;
-#   Zoom with a holdout and Pixel Aspect 0);
+#   render's mean passes it: Zoom with Pixel Aspect 0.01, whose converged
+#   render is nearly flat), or where the render does not depend on the
+#   sampling (one sample: Linear, Length 0.4);
 # - the cases far from the centre, whose reference at Samples 100 would take
 #   about 700000 samples per pixel.
+# "holdout alpha, PixelAspect 0" and _DB_EQUAL_NAMES only choose the check
+# of documented differences (Pixel Aspect 0).
 _DB_FEW = 10
 _DB_QUALITY_TOLERANCE = 1e-5
 _DB_QUALITY = {"knob": "Samples", "samples": 100,
@@ -5866,8 +5870,8 @@ _DB_EQUAL = ("defaults", "length 0,", "BlurLayer", "not blurred",
              "Target on Center", "alpha blurred", "1100 pixels away",
              "far bottom right", "pixeloffset", "PixelAspect 0.01",
              "linear, length 0.4", "holdout alpha, PixelAspect 0")
-# full names: "radial, PixelAspect 0" and "linear, PixelAspect 0" stay
-# quality cases
+# (full names: "radial, PixelAspect 0" and "linear, PixelAspect 0" are not
+# in it)
 _DB_EQUAL_NAMES = ("zoom, PixelAspect 0",)
 
 
@@ -6014,6 +6018,9 @@ CASES += [
         channels="rgb"),
     # --- Linear
     _db("linear, defaults", _DB_LIN, input="hash_holdout"),
+    # (RGB only: the alpha, not blurred, is a documented difference)
+    _db("linear, defaults, RGB", _DB_LIN, input="hash_holdout",
+        channels="rgb"),
     _db("linear, length 5, angle 45",
         dict(_DB_LIN, BlurLength=5, BlurAngle=45)),
     _db("linear, length 3.5, angle 0, samples 2",
@@ -6025,28 +6032,46 @@ CASES += [
         input="hash_alpha_ramp"),
     _db("linear, length 0.4", dict(_DB_LIN, BlurLength=.4),
         input="hash_alpha_ramp"),
+    # (RGB only: the alpha, not blurred, is a documented difference)
+    _db("linear, length 0.4, RGB", dict(_DB_LIN, BlurLength=.4),
+        input="hash_alpha_ramp", channels="rgb"),
     # (angle 30.3, not 30: a step of exactly half a pixel puts the samples on
     # ties, whose rounding is not compared: the maintainer's decision,
     # 2026-12-10)
     _db("linear, length 100", dict(_DB_LIN, BlurLength=100, BlurAngle=30.3)),
     _db("linear, samples 64", dict(_DB_LIN, BlurLength=3, Samples=64)),
-    # The channels that are not blurred: the left edge of the format (#560)
+    # The channels that are not blurred keep the Source (the reference's: the
+    # left edge of the format, documented below)
     _db("linear, alpha not blurred", _DB_LIN, input="hash_alpha_ramp"),
+    # (the blurred channels only, here and in the twins below: the channels
+    # that are not blurred are a documented difference)
+    _db("linear, alpha not blurred, RGB", _DB_LIN, input="hash_alpha_ramp",
+        channels="rgb"),
     # (angle 120.3, not 120: a step of exactly half a pixel puts the samples on
     # ties, whose rounding is not compared: the maintainer's decision,
     # 2026-12-10)
     _db("linear, alpha not blurred, length 10, angle 120.3",
         dict(_DB_LIN, BlurLength=10, BlurAngle=120.3), input="hash_alpha_ramp"),
+    _db("linear, alpha not blurred, length 10, angle 120.3, RGB",
+        dict(_DB_LIN, BlurLength=10, BlurAngle=120.3), input="hash_alpha_ramp",
+        channels="rgb"),
     _db("linear, BlurLayer rgba", dict(_DB_LIN, BlurLayer="rgba"),
         input="hash_alpha_ramp"),
     _db("linear, BlurLayer rgba.red", dict(_DB_LIN, BlurLayer="rgba.red"),
         input="hash_alpha_ramp"),
+    _db("linear, BlurLayer rgba.red, R", dict(_DB_LIN, BlurLayer="rgba.red"),
+        input="hash_alpha_ramp", channels="r"),
     _db("linear, BlurLayer alpha", dict(_DB_LIN, BlurLayer="alpha"),
         input="hash_alpha_ramp"),
+    _db("linear, BlurLayer alpha, A", dict(_DB_LIN, BlurLayer="alpha"),
+        input="hash_alpha_ramp", channels="a"),
     _db("linear, BlurLayer none", dict(_DB_LIN, BlurLayer="none"),
         input="hash_alpha_ramp"),
     _db("linear, holdout alpha", dict(_DB_LIN, holdout="rgba.alpha"),
         input="hash_holdout"),
+    # (RGB only: the alpha, not blurred, is a documented difference)
+    _db("linear, holdout alpha, RGB", dict(_DB_LIN, holdout="rgba.alpha"),
+        input="hash_holdout", channels="rgb"),
     _db("linear, pixeloffset 2", dict(_DB_LIN, pixeloffset=2)),
     # UseTarget: the direction from the centre to the target
     _db("linear, UseTarget",
@@ -6055,8 +6080,8 @@ CASES += [
     # (#561)
     _db("linear, UseTarget, defaults", dict(_DB_LIN, UseTarget=True),
         **_DB_DEFPOS),
-    # Target on Center: no direction, every channel is the left edge of the
-    # format (#560)
+    # Target on Center: no direction, no blur (the reference's: every channel
+    # is the left edge of the format, documented below)
     _db("linear, UseTarget, Target on Center",
         dict(_DB_LIN, UseTarget=True, BlurCenter=[16, 16], target=[16, 16]),
         input="hash_alpha_ramp"),
@@ -6242,6 +6267,9 @@ CASES += [
              BlurCenter=[10.5, 20.5]), input="hash_alpha_ramp"),
     _db("linear, BlurLayer rgba.blue", dict(_DB_LIN, BlurLayer="rgba.blue"),
         input="hash_alpha_ramp"),
+    _db("linear, BlurLayer rgba.blue, B",
+        dict(_DB_LIN, BlurLayer="rgba.blue"), input="hash_alpha_ramp",
+        channels="b"),
     # --- The region of definition does not depend on PixelAspect, holdout,
     # pixeloffset or Samples; Radial grows with any Length above 0
     _db_rod("zoom, PixelAspect 2, holdout, pixeloffset 2, samples 3",
@@ -6267,7 +6295,8 @@ CASES += [
         {"BlurLength": -5, "BlurCenter": [16.3, 15.6], "pixeloffset": -10}),
     _db("zoom, length -2, pixeloffset -10",
         {"BlurLength": -2, "BlurCenter": [10.4, 19.7], "pixeloffset": -10}),
-    # --- PixelAspect 0: the samples that move horizontally read column 0
+    # --- PixelAspect 0 is 1e-6 (the reference's samples read column 0:
+    # documented below)
     _db("zoom, PixelAspect 0",
         {"BlurLength": 5, "BlurCenter": [16.3, 15.6], "PixelAspect": 0}),
     _db("zoom, length -5, PixelAspect 0",
@@ -6355,8 +6384,8 @@ CASES += [
         tolerance=9.8e-5),
     _db("linear, length 1000, samples 32, alpha blurred",
         dict(_DB_LIN, BlurLength=1000, Samples=32, BlurLayer="rgba"), input="white"),
-    # (and without a direction, Target on Center: the left edge, as many
-    # times, divided alike)
+    # (and without a direction, Target on Center: no blur; the reference's
+    # left edge is white too)
     # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
     # bit-exact match)
     _db("linear, UseTarget, Target on Center, length 200, samples 10, "
@@ -8048,6 +8077,34 @@ KNOWN = {
         # model); all 1024 compared pixels differ, by up to 2.94, the whole
         # range of the input, so no twin.
         ("Premult, RGB input", None),
+        # DirBlur2 does not copy three behaviours of the reference that look
+        # like defects:
+        # - Linear gives the channels that are not blurred (alpha, by
+        #   default) the value of the left edge of the format, on the same
+        #   row; DirBlur2 keeps the Source there, as Zoom and Radial do
+        ("DirBlur linear, defaults", None),
+        ("DirBlur linear, length 0.4", None),
+        ("DirBlur linear, alpha not blurred", None),
+        ("DirBlur linear, alpha not blurred, length 10, angle 120.3", None),
+        ("DirBlur linear, BlurLayer rgba.red", None),
+        ("DirBlur linear, BlurLayer alpha", None),
+        ("DirBlur linear, BlurLayer none", None),
+        ("DirBlur linear, BlurLayer rgba.blue", None),
+        ("DirBlur linear, holdout alpha", None),
+        # - Linear, Use Target with Target on Center (no direction): every
+        #   channel is that left-edge pixel; DirBlur2 does not blur
+        ("DirBlur linear, UseTarget, Target on Center", None),
+        ("DirBlur linear, UseTarget, Target on Center, samples 4, Quality 2, "
+         "PixelAspect 2", None),
+        ("DirBlur linear, length -5, UseTarget, Target on Center", None),
+        # - Pixel Aspect 0: the samples read column 0; DirBlur2 takes 1e-6
+        #   (the limit of a small Pixel Aspect)
+        ("DirBlur zoom, PixelAspect 0", None),
+        ("DirBlur zoom, length -5, PixelAspect 0", None),
+        ("DirBlur zoom, holdout alpha, PixelAspect 0", None),
+        ("DirBlur radial, PixelAspect 0", None),
+        ("DirBlur radial, centre on a pixel, PixelAspect 0", None),
+        ("DirBlur linear, PixelAspect 0", None),
         # HistEQCImg, Mode Fraction: a brightness of 0 or less is shifted (the
         # same amount added to R, G and B, as our hint says), where the
         # reference outputs a grey that loses the colour; and a mask between
