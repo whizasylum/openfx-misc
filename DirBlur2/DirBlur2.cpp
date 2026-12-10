@@ -26,7 +26,6 @@
 #include <algorithm>
 #include <limits>
 #include <string>
-#include <type_traits>
 #include <vector>
 #include <cstddef>
 #include <cstdlib>
@@ -38,12 +37,6 @@
 #include "ofxsRGBAProcessing.h" // ofxsMaskRoDExcludesRenderWindow
 #include "ofxsMacros.h"
 #include "ofxsThreadSuite.h"
-
-// compiled without fused multiply-adds, as on the macOS Clang build where tests/nuke checks the sample positions
-// at ties (GCC and Clang: -ffp-contract=off in CMakeLists.txt)
-#ifdef _MSC_VER
-#pragma fp_contract (off)
-#endif
 
 using namespace OFX;
 
@@ -133,8 +126,7 @@ enum HoldoutEnum
 #define kParamUseTargetLabel "Use Target"
 #define kParamUseTargetHint "Linear: the direction of the blur goes from Center to Target, instead of Angle. " \
     "Its length is still Length. With Target on Center, there is no direction: every channel of the output " \
-    "is the Source on the left edge of the format, on the same row (clamped to the format): the mean of as many " \
-    "copies of it as Linear has samples, divided the same way, so close to that pixel."
+    "is the Source on the left edge of the format, on the same row (clamped to the format)."
 
 #define kParamSamples "samples"
 #define kParamSamplesLabel "Samples"
@@ -210,22 +202,6 @@ static const double kDegToRad = OFXS_PI / 180.;
 static const double kMinPixelAspect = 1e-6;
 static const double kMaxPixelAspect = 1e6;
 
-// the sine and cosine of a single-precision angle, both at once where the platform has a function for it (on
-// macOS, its results differ from sinf() and cosf() by one unit in the last place for a few angles, and the
-// samples where the nearest pixel is a tie follow them)
-static inline void
-sinCos(float a,
-       float* s,
-       float* c)
-{
-#if defined(__APPLE__)
-    __sincosf(a, s, c);
-#else
-    *s = std::sin(a);
-    *c = std::cos(a);
-#endif
-}
-
 // a coordinate rounded to the nearest pixel (halves go to the even pixel, as rint() does), kept in the range of
 // an int (a far-off sample is outside of the Source anyway); a coordinate that is not finite (Pixel Aspect 0,
 // where a step in x is infinite) is pixel 0
@@ -241,51 +217,23 @@ nearestPixel(double v)
 
 // Linear, Zoom: the number of samples of a smear of 'length' pixels (of the image being rendered), with
 // 'samples' samples per pixel, before it is clamped to [1, kMaxSamples]; the first sample is the pixel itself,
-// and the samples are 1 / samples pixel apart. Linear: the samples whose distance, the sum of the steps of
-// 1 / samples in single precision, is less than the length (a sum that is rounded down, as for 10 or 100
-// samples, gives one more sample than length * samples when that is a whole number; at least one sample).
-// Zoom: the whole number of steps of 1 / samples (a float) in the length: a step that is rounded up (1/3, 1/5)
-// gives one sample less than length * samples when that is a whole number (11 for 4 and 3); 0 when the length
-// is shorter than a step.
-// Linear also gives what the sum of the samples is divided by: the end of the samples (the first sum of the steps
-// that is not less than the length) divided by the step, in single precision, which gives the results of
-// tests/nuke (a mean of ones is not always 1); 0 where there is no sample in the length, or where the count
-// stops at kMaxSamples before the end of the length (capped: then the number of samples).
-struct SampleCount
-{
-    double n = 0.;
-    float divisor = 0.f;
-    bool capped = false; // Linear: the count stopped at kMaxSamples before the length
-};
-
-static SampleCount
+// and the samples are 1 / samples pixel apart. Linear: the samples closer than the length, ceil(length *
+// samples) (0 for a length of 0). Zoom: the whole number of steps in the length, where a step is 1 / samples
+// stored as a float: when it is rounded up (Samples 3 or 5), a length * samples that is a whole number gives one
+// sample less (11 for Length 4 and Samples 3), as the reference counts them; 0 when the length is shorter than
+// a step. Linear divides the sum of its samples by their number.
+static double
 sampleCount(double length,
-            float samples,
+            double samples,
             bool zoom)
 {
-    SampleCount count;
     if (zoom) {
-        count.n = std::floor( length / (double)(1.f / samples) );
+        const double step = static_cast<float>(1. / samples);
 
-        return count;
-    }
-    const float end = (float)(std::min)(length, (double)kMaxSamples);
-    const float step = 1.f / samples;
-    int n = 0;
-    float t = 0.f;
-    for (; (t < end) && (n < kMaxSamples); t += step) {
-        ++n;
-    }
-    count.n = n;
-    if (n > 0) {
-        // (the length and the end in single precision, as the loop)
-        count.capped = !( t >= (float)length );
-        if (!count.capped) {
-            count.divisor = t / step;
-        }
+        return std::floor(length / step);
     }
 
-    return count;
+    return std::ceil(length * samples);
 }
 
 // a number of samples, clamped to [1, kMaxSamples] (NaN gives 1)
@@ -299,32 +247,31 @@ clampSamples(double n)
 struct RadialSteps
 {
     int n = 1;
-    float step = 0.f;
+    double step = 0.;
 };
 
 // Radial: the samples of a pixel at the distance r (pixels) of the centre, for a smear of theta degrees with
 // 'samples' samples per degree. Either the samples are 1 / samples degree apart (floor(theta * samples) + 1 of
 // them), or, far from the centre, where one pixel of arc is less than a degree, they are one pixel of arc
-// apart divided by samples: asin(1 / r) / samples, in single precision (as many as fit in theta, rounded up).
+// apart divided by samples: asin(1 / r) / samples (as many as fit in theta, rounded up).
 // Above kMaxSamples, the samples are spread over the whole arc, sparser.
 static RadialSteps
 radialSamples(double theta,
-              float samples,
-              float r)
+              double samples,
+              double r)
 {
     // the angle (radians) of one pixel of arc
-    const double arc = (r > 1.f) ? std::asin(1. / r) : 0.;
-    const bool fromArc = (r > 1.f) && (arc < kDegToRad);
-    // (the angle and the division in single precision)
-    const float arcStep = (float)arc / samples;
+    const double arc = (r > 1.) ? std::asin(1. / r) : 0.;
+    const bool fromArc = (r > 1.) && (arc < kDegToRad);
+    const double arcStep = arc / samples;
     const double nWanted = fromArc ? std::ceil(theta * kDegToRad / arcStep) : std::floor(theta * samples) + 1.;
     RadialSteps steps;
 
     steps.n = (int)(std::max)( 1., (std::min)(nWanted, (double)kMaxSamples) );
     if (nWanted > kMaxSamples) {
-        steps.step = (float)(theta / steps.n * kDegToRad);
+        steps.step = theta / steps.n * kDegToRad;
     } else {
-        steps.step = fromArc ? arcStep : (float)(1. / samples * kDegToRad);
+        steps.step = fromArc ? arcStep : kDegToRad / samples;
     }
 
     return steps;
@@ -342,21 +289,19 @@ struct DirBlur2Settings
 {
     TypeEnum type = eTypeZoom;
     double zcx = 0., zcy = 0.; // Zoom, Radial: the centre (divided by Quality), in pixels of the image being rendered
-    float cx = 0.f, cy = 0.f; // Zoom: the same, in single precision
-    float dx = 0.f, dy = 1.f; // Linear: the step for one sample per pixel (y up; x divided by Pixel Aspect)
+    double dx = 0., dy = 1.; // Linear: the step for one sample per pixel (y up; x divided by Pixel Aspect)
     bool noDirection = false; // Linear: Use Target with Target on Center
     bool leftEdge = false; // Linear with a length: the channels that are not processed are those of the left edge
-    float pixelAspect = 1.f; // negative: mirrored horizontally
-    float pixelAspectSize = 1.f; // its absolute value
+    double pixelAspect = 1.; // negative: mirrored horizontally
+    double pixelAspectSize = 1.; // its absolute value
     double theta = 0.; // Radial: the length, in degrees (positive)
     double turn = 1.; // Radial: 1 to turn counter-clockwise, -1 clockwise (a negative Length)
     int nLinear = 1; // Linear, Zoom: the number of samples
-    float divisor = 0.f; // Linear: what the sum of the samples is divided by (0: their number)
-    float spread = 0.f; // Linear, Zoom above kMaxSamples: the distance between two samples (0: 1 / samples)
-    float length = 0.f; // Zoom: the length (divided by Quality, positive), in pixels of the image being rendered
+    double spread = 0.; // Linear, Zoom above kMaxSamples: the distance between two samples (0: 1 / samples)
+    double length = 0.; // Zoom: the length (divided by Quality, positive), in pixels of the image being rendered
     bool outward = false; // Zoom: away from the centre (a negative Length)
     int rowsBelow = 0, rowsAbove = 0; // Zoom away from the centre, with a holdout: the rows that it reads
-    float samples = 1.f; // per pixel, or per degree
+    double samples = 1.; // per pixel, or per degree
     int skip = 0; // Zoom: the number of first samples that count as black
     HoldoutEnum holdout = eHoldoutNone; // Zoom
 };
@@ -520,9 +465,8 @@ private:
         return sourcePixel(_format.x1, y);
     }
 
-    // the sums of the samples, one sample after the other: in single precision for float images (which gives the
-    // results of tests/nuke also with many samples), in double precision for integer images (exact)
-    typedef typename std::conditional<std::numeric_limits<PIX>::is_integer, double, float>::type Acc;
+    // the sums of the samples, in double precision
+    typedef double Acc;
 
     static void add(const PIX* p,
                     Acc* acc)
@@ -543,35 +487,32 @@ private:
              int holdout,
              Acc* acc) const
     {
-        const float fx = (float)x;
-        const float fy = (float)y;
-        // the vector from the centre: the difference in double precision, then rounded
-        const float vx = (float)( (double)x - _s.zcx );
-        const float vy = (float)( (double)y - _s.zcy );
-        const float vxs = vx * _s.pixelAspect;
-        const float len = (float)std::sqrt( (double)vxs * vxs + (double)vy * vy );
+        // the vector from the centre
+        const double vx = x - _s.zcx;
+        const double vy = y - _s.zcy;
+        const double vxs = vx * _s.pixelAspect;
+        const double len = std::sqrt(vxs * vxs + vy * vy);
 
         int n = _s.nLinear;
         // above kMaxSamples, the samples are spread over the whole length (0: 1 / samples apart)
-        float spread = _s.spread;
+        double spread = _s.spread;
         // towards the centre, not farther from it than the length: the samples stop before the centre (at the
         // length exactly, that is length * samples of them, even where nLinear is one less); closer to the
         // centre than one step (or at the centre), the pixel is kept
-        if ( (!_s.outward && (len <= _s.length)) || (len == 0.f) ) {
-            const float steps = len * _s.samples;
-            n = (int)(std::min)( std::floor( (double)steps ), (double)kMaxSamples );
+        if ( (!_s.outward && (len <= _s.length)) || (len == 0.) ) {
+            const double steps = len * _s.samples;
+            n = (int)(std::min)( std::floor(steps), (double)kMaxSamples );
             if (n < 1) {
                 add(sourcePixel(x, y), acc);
 
                 return 1;
             }
-            spread = ( (double)steps > kMaxSamples ) ? len / kMaxSamples : 0.f;
+            spread = (steps > kMaxSamples) ? len / kMaxSamples : 0.;
         }
         // the direction in x is computed from vxs (so that a negative Pixel Aspect mirrors it; Pixel Aspect 0
         // gives no finite x, that is column 0)
-        const float ux = vxs / len;
-        float dx = ux / _s.pixelAspectSize;
-        float dy = vy / len;
+        double dx = vxs / len / _s.pixelAspectSize;
+        double dy = vy / len;
         if (_s.outward) {
             dx = -dx;
             dy = -dy;
@@ -585,34 +526,31 @@ private:
         // their number.
         const bool countBefore = (holdout >= 0) && (_s.skip < 0);
         const int wanted = countBefore ? n - _s.skip : n;
-        const float rowFar = _s.outward ? (std::max)(_s.cy + _s.length - 1.f, fy + _s.length) : 0.f;
-        const float rowNear = _s.outward ? (std::min)(_s.cy - _s.length - 1.f, fy - _s.length) : 0.f;
+        const double rowFar = _s.outward ? (std::max)(_s.zcy + _s.length - 1., y + _s.length) : 0.;
+        const double rowNear = _s.outward ? (std::min)(_s.zcy - _s.length - 1., y - _s.length) : 0.;
         int taken = 0;
         for (int k = (std::min)(0, _s.skip); (k < 0 || taken < wanted) && k < kMaxWalk; ++k) {
             if ( (k >= 0) && (k < _s.skip) ) {
                 ++taken; // black
                 continue;
             }
-            // (each product a statement of its own: not fused into a multiply-add)
-            const float t = (spread > 0.f) ? k * spread : k / _s.samples;
-            const float ox = t * dx;
-            const float oy = t * dy;
-            const float px = fx - ox;
-            const float py = fy - oy;
-            const float ry = std::nearbyint(py);
+            const double t = (spread > 0.) ? k * spread : k / _s.samples;
+            const double px = x - t * dx;
+            const double py = y - t * dy;
+            const double ry = std::nearbyint(py);
             if ( (holdout >= 0) && (k >= 0) ) {
-                const float dRow = ry - _s.cy;
-                if ( (dRow * vy < 0.f) && (std::fabs(dRow) >= 1.f) ) {
+                const double dRow = ry - _s.zcy;
+                if ( (dRow * vy < 0.) && (std::fabs(dRow) >= 1.) ) {
                     break; // past the centre
                 }
-                if ( _s.outward && ( (ry < (float)(y - _s.rowsBelow)) || ((float)(y + _s.rowsAbove) < ry) ) ) {
+                if ( _s.outward && ( (ry < y - _s.rowsBelow) || (y + _s.rowsAbove < ry) ) ) {
                     break; // too many rows away
                 }
             }
             if (k < 0) {
-                bool leftOut = (ry - fy) * vy > 0.f;
+                bool leftOut = (ry - y) * vy > 0.;
                 if (_s.outward) {
-                    leftOut = leftOut || ( (vy < 0.f) ? (ry > rowFar) : (ry < rowNear) );
+                    leftOut = leftOut || ( (vy < 0.) ? (ry > rowFar) : (ry < rowNear) );
                 }
                 if (leftOut) {
                     if (countBefore) {
@@ -621,7 +559,7 @@ private:
                     continue;
                 }
             }
-            const PIX* p = sourcePixel( (double)px, (double)py );
+            const PIX* p = sourcePixel(px, py);
             if ( (holdout >= 0) && p && (p[holdout] != 0) ) {
                 continue;
             }
@@ -634,8 +572,7 @@ private:
         return n;
     }
 
-    // the sum of the samples of the pixel (x, y), and their number: a one-sided mean, that starts at the pixel.
-    // The positions are computed in single precision.
+    // the sum of the samples of the pixel (x, y), and their number: a one-sided mean, that starts at the pixel
     int smear(int x,
               int y,
               int holdout,
@@ -650,39 +587,28 @@ private:
             // where x times Pixel Aspect is 0 (on the vertical line through the centre, or Pixel Aspect 0; but not
             // at the centre), the pixel is turned as if it were pi / 2 to the right of that line, x times Pixel
             // Aspect. With Pixel Aspect 0, a sample (but at the centre) has no finite x, that is column 0.
-            // The pixel is turned in polar coordinates, in single precision, so that the samples where the nearest
-            // pixel is a tie read the expected pixel: its angle is the arc tangent of vy / vxs (half a turn more on
-            // the left of the centre, vx < 0: the distance is then negative), and a sample at the angle k step from it is
-            // at the distance times its cosine and sine from the centre. Each operation is a statement of its own,
-            // so that no two are fused (into a fused multiply-add).
-            // the vector from the centre: the difference in double precision, then rounded
-            const float vy = (float)( (double)y - _s.zcy );
-            const float vx = (float)( (double)x - _s.zcx );
-            const float vxp = vx * _s.pixelAspect;
-            const float vxs = ( (vxp == 0.f) && ( (vy != 0.f) || (vx != 0.f) ) ) ? (float)(OFXS_PI / 2) : vxp;
-            // the distance in double precision, then rounded
-            const float r = (float)std::sqrt( (double)vxs * vxs + (double)vy * vy );
+            // The pixel is turned in polar coordinates: its angle is the arc tangent of vy / vxs (half a turn more
+            // on the left of the centre, vx < 0: the distance is then negative), and a sample at the angle k step
+            // from it is at the distance times its cosine and sine from the centre.
+            const double vy = y - _s.zcy;
+            const double vx = x - _s.zcx;
+            const double vxp = vx * _s.pixelAspect;
+            const double vxs = ( (vxp == 0.) && ( (vy != 0.) || (vx != 0.) ) ) ? OFXS_PI / 2 : vxp;
+            const double r = std::sqrt(vxs * vxs + vy * vy);
             const RadialSteps steps = radialSamples(_s.theta, _s.samples, r);
-            float angle0 = 0.f;
-            if (vxs != 0.f) {
-                const float slope = vy / vxs;
-                angle0 = std::atan(slope);
-            } else if (vy != 0.f) {
-                angle0 = (vy > 0.f) ? (float)(OFXS_PI / 2) : (float)(-OFXS_PI / 2);
+            double angle0 = 0.;
+            if (vxs != 0.) {
+                angle0 = std::atan(vy / vxs);
+            } else if (vy != 0.) {
+                angle0 = (vy > 0.) ? OFXS_PI / 2 : -OFXS_PI / 2;
             }
-            const float rSigned = (vx < 0.f) ? -r : r;
-            const float step = (_s.turn < 0.) ? -steps.step : steps.step;
+            const double rSigned = (vx < 0.) ? -r : r;
+            const double step = (_s.turn < 0.) ? -steps.step : steps.step;
             for (int k = 0; k < steps.n; ++k) {
-                const float turn = (float)k * step;
-                const float angle = angle0 + turn;
-                float s, c;
-                sinCos(angle, &s, &c);
-                const float ox = rSigned * c;
-                const float oy = rSigned * s;
-                const float oxa = (r == 0.f) ? 0.f : ox / _s.pixelAspect; // the centre stays the centre
-                // the position, in double precision
-                const double px = _s.zcx + (double)oxa;
-                const double py = _s.zcy + (double)oy;
+                const double angle = angle0 + k * step;
+                // (the centre stays the centre)
+                const double px = _s.zcx + ( (r == 0.) ? 0. : rSigned * std::cos(angle) / _s.pixelAspect );
+                const double py = _s.zcy + rSigned * std::sin(angle);
                 add(sourcePixel(px, py), acc);
             }
 
@@ -697,58 +623,39 @@ private:
         return 1;
     }
 
-    // Linear without a direction: the sum of its samples on row y, all of them the left edge of the format (as
-    // many as with a direction, so that the sum is divided alike). False if the render was aborted.
-    bool edgeRow(int y,
+    // Linear without a direction: the left edge of the format on row y, its only sample
+    void edgeRow(int y,
                  Acc* acc) const
     {
         std::fill(acc, acc + nComponents, Acc(0));
-        const PIX* p = leftEdgePixel(y);
-        if (!p) {
-            return true;
-        }
-        for (int k = 0; k < _s.nLinear; ++k) {
-            if ( ( (k & 4095) == 4095 ) && _effect.abort() ) {
-                return false;
-            }
-            add(p, acc);
-        }
-
-        return true;
+        add(leftEdgePixel(y), acc);
     }
 
     // Linear (with a direction): the sums of the samples of the pixels x1 <= x < x2 of row y, into rowAcc
-    // (nComponents per pixel), sample k of every pixel, then sample k + 1. The distance of each sample is the sum
-    // of the steps, in single precision (as their number); above kMaxSamples, k times the spread, so that the
-    // samples are spread over the whole length. False if the render was aborted.
+    // (nComponents per pixel), sample k of every pixel, then sample k + 1. Sample k is k / samples from the pixel;
+    // above kMaxSamples, k times the spread, so that the samples are spread over the whole length. False if the
+    // render was aborted.
     bool linearRow(int y,
                    int x1,
                    int x2,
                    Acc* rowAcc) const
     {
         std::fill(rowAcc, rowAcc + (std::ptrdiff_t)(x2 - x1) * nComponents, Acc(0));
-        const float fy = (float)y;
-        const float step = 1.f / _s.samples;
-        float t = 0.f;
-        for (int k = 0; k < _s.nLinear; ++k, t += step) {
+        for (int k = 0; k < _s.nLinear; ++k) {
             if ( ( (k & 63) == 63 ) && _effect.abort() ) {
                 return false;
             }
-            // (above kMaxSamples, k * spread: a sum of the steps would drift past the length)
-            const float tk = (_s.spread > 0.f) ? (float)k * _s.spread : t;
-            const float ox = tk * _s.dx;
-            const float oy = tk * _s.dy;
-            const float py = fy - oy;
+            const double t = (_s.spread > 0.) ? k * _s.spread : k / _s.samples;
+            const double ox = t * _s.dx;
             // the row of the sample: in the format, then in the Source (or black)
-            const int sy = (std::max)( _format.y1, (std::min)(nearestPixel( (double)py ), _format.y2 - 1) );
+            const int sy = (std::max)( _format.y1, (std::min)(nearestPixel(y - t * _s.dy), _format.y2 - 1) );
             if ( (sy < _srcRead.y1) || (_srcRead.y2 <= sy) ) {
                 continue;
             }
             const char* row = _srcData + (std::ptrdiff_t)(sy - _srcBounds.y1) * _srcRowBytes;
             Acc* a = rowAcc;
             for (int x = x1; x < x2; ++x, a += nComponents) {
-                const float px = (float)x - ox;
-                const int sx = (std::max)( _format.x1, (std::min)(nearestPixel( (double)px ), _format.x2 - 1) );
+                const int sx = (std::max)( _format.x1, (std::min)(nearestPixel(x - ox), _format.x2 - 1) );
                 if ( (sx < _srcRead.x1) || (_srcRead.x2 <= sx) ) {
                     continue;
                 }
@@ -780,12 +687,14 @@ private:
         const bool edgeOnly = byRow && _s.noDirection;
         std::vector<Acc> rowAcc( (byRow && !edgeOnly) ? (std::size_t)(procWindow.x2 - procWindow.x1) * nComponents : 0 );
         Acc edgeAcc[nComponents];
-        const Acc rowDivisor = (_s.divisor > 0.f) ? (Acc)_s.divisor : (Acc)_s.nLinear;
+        const Acc rowDivisor = edgeOnly ? Acc(1) : (Acc)_s.nLinear;
         for (int y = procWindow.y1; y < procWindow.y2; y++) {
             if ( _effect.abort() ) {
                 break;
             }
-            if ( edgeOnly ? !edgeRow(y, edgeAcc) : ( byRow && !linearRow(y, procWindow.x1, procWindow.x2, rowAcc.data()) ) ) {
+            if (edgeOnly) {
+                edgeRow(y, edgeAcc);
+            } else if ( byRow && !linearRow(y, procWindow.x1, procWindow.x2, rowAcc.data()) ) {
                 break;
             }
             // Linear: the components that are not processed are those of the left edge of the format (then
@@ -905,8 +814,7 @@ private:
 
     // Linear: the unit direction of the blur in pixels (y up, before Pixel Aspect), false if there is none (Use
     // Target with Target on Center). For the region of definition (forRoD), the direction of Angle is computed
-    // from Angle - 270 degrees, and the length along each axis in single precision, which sets its borders at the
-    // multiples of 90 degrees and where the length along an axis is a whole number.
+    // from Angle - 270 degrees, which sets its borders at the multiples of 90 degrees.
     bool linearDirection(double time,
                          double par,
                          double* dx,
@@ -985,9 +893,9 @@ private:
     }
 
     // the Samples param, at least 1
-    float samples(double time) const
+    double samples(double time) const
     {
-        return (float)(std::max)( 1., _samples->getValueAtTime(time) );
+        return (std::max)( 1., _samples->getValueAtTime(time) );
     }
 
     // Zoom: the number of first samples that count as black (negative: the number of samples added before the
@@ -1126,37 +1034,33 @@ DirBlur2Plugin::setupAndProcess(DirBlur2ProcessorBase &processor,
     const double cy = center.y * args.renderScale.y;
     s.type = (TypeEnum)_type->getValueAtTime(time);
     s.samples = samples(time);
-    s.pixelAspect = (float)pa;
-    s.pixelAspectSize = (float)std::fabs(pa);
+    s.pixelAspect = pa;
+    s.pixelAspectSize = std::fabs(pa);
     // Linear, Zoom: the length in pixels of the image being rendered, and the number of samples
     const double lengthPixels = length * args.renderScale.x / q;
-    const SampleCount count = sampleCount(lengthPixels, s.samples, s.type == eTypeZoom);
-    s.nLinear = clampSamples(count.n);
-    s.length = (float)lengthPixels;
-    // above kMaxSamples: Linear, where its count stops there; Zoom, where length times samples is more
-    if ( (s.type == eTypeLinear) ? count.capped :
-         ( (s.type == eTypeZoom) && (lengthPixels * s.samples > kMaxSamples) ) ) {
-        s.spread = (float)(lengthPixels / kMaxSamples);
+    const double count = sampleCount(lengthPixels, s.samples, s.type == eTypeZoom);
+    s.nLinear = clampSamples(count);
+    s.length = lengthPixels;
+    // above kMaxSamples, where length times samples is more
+    if ( (s.type != eTypeRadial) && (lengthPixels * s.samples > kMaxSamples) ) {
+        s.spread = lengthPixels / kMaxSamples;
     }
     if (s.type == eTypeLinear) {
         double dx, dy;
         s.leftEdge = length > 0.;
-        s.divisor = count.divisor;
         s.noDirection = !linearDirection(time, par, &dx, &dy) && s.leftEdge;
-        s.dx = (float)(dx / pa);
-        s.dy = (float)dy;
+        s.dx = dx / pa;
+        s.dy = dy;
     } else {
         s.zcx = cx / q;
         s.zcy = cy / q;
-        s.cx = (float)s.zcx;
-        s.cy = (float)s.zcy;
     }
     if (s.type == eTypeZoom) {
         s.outward = negative;
         s.rowsBelow = (int)(std::min)( 1e9, std::ceil(lengthPixels) );
         s.rowsAbove = (int)(std::min)( 1e9, std::floor(lengthPixels) );
         // shorter than one step: the pixel itself, whatever Pixel Offset and Holdout are
-        if (count.n >= 1.) {
+        if (count >= 1.) {
             s.skip = pixelOffsetSamples(time, args.renderScale.x);
             s.holdout = (HoldoutEnum)_holdout->getValueAtTime(time);
         }
@@ -1252,7 +1156,7 @@ DirBlur2Plugin::isIdentity(const IsIdentityArguments &args,
     // Linear, Zoom: a single sample is the pixel itself, unless Zoom leaves it out (Zoom shorter than one step
     // keeps it)
     const double count = sampleCount(length * args.renderScale.x / qualityDivisor( _quality->getValueAtTime(time) ),
-                                     samples(time), type == eTypeZoom).n;
+                                     samples(time), type == eTypeZoom);
     const bool zoomLeavesOut = (type == eTypeZoom) && (count >= 1.) &&
                                ( ( (HoldoutEnum)_holdout->getValueAtTime(time) != eHoldoutNone ) ||
                                  (pixelOffsetSamples(time, args.renderScale.x) != 0) );
@@ -1358,8 +1262,8 @@ DirBlur2Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &args,
     case eTypeLinear: {
         double dx, dy;
         if ( linearDirection(time, par, &dx, &dy, /*forRoD=*/true) ) {
-            const double padX = std::ceil( std::fabs( (double)( (float)lq * (float)dx ) ) );
-            const double padY = std::ceil( std::fabs( (double)( (float)lq * (float)dy ) ) );
+            const double padX = std::ceil( std::fabs(lq * dx) );
+            const double padY = std::ceil( std::fabs(lq * dy) );
             r.x1 -= padX;
             r.x2 += padX;
             r.y1 -= padY;

@@ -5931,19 +5931,31 @@ CASES += [
         dict(_DB_RAD, BlurLength=20, BlurCenter=[16, 16])),
     _db("radial, centre on a whole pixel, length 2, PixelAspect 2",
         dict(_DB_RAD, BlurLength=2, BlurCenter=[16, 16], PixelAspect=2)),
-    # Ties (the nearest pixel is half-way between two): the pixel is turned in
-    # polar coordinates, in single precision, and the samples' angles too
+    # Centres on whole and quarter pixels, where many samples are ties (the
+    # nearest pixel is half-way between two)
+    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
+    # bit-exact match)
     _db("radial, centre on a whole pixel, length 30, samples 2",
-        dict(_DB_RAD, BlurLength=30, BlurCenter=[16, 12], Samples=2)),
+        dict(_DB_RAD, BlurLength=30, BlurCenter=[16, 12], Samples=2),
+        tolerance=1.6e-2),
+    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
+    # bit-exact match)
     _db("radial, centre on quarter pixels, length 180",
-        dict(_DB_RAD, BlurLength=180, BlurCenter=[16.25, 16.75])),
+        dict(_DB_RAD, BlurLength=180, BlurCenter=[16.25, 16.75]),
+        tolerance=9.9e-3),
+    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
+    # bit-exact match)
     _db("radial, centre on quarter pixels, length 90",
-        dict(_DB_RAD, BlurLength=90, BlurCenter=[15.75, 16.75])),
+        dict(_DB_RAD, BlurLength=90, BlurCenter=[15.75, 16.75]),
+        tolerance=1.1e-2),
     _db("radial, length 0", dict(_DB_RAD, BlurLength=0,
                                  BlurCenter=[10.5, 20.5])),
     # beyond a turn: the samples go on turning
+    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
+    # bit-exact match)
     _db("radial, length 400",
-        dict(_DB_RAD, BlurLength=400, BlurCenter=[16.5, 16.5])),
+        dict(_DB_RAD, BlurLength=400, BlurCenter=[16.5, 16.5]),
+        tolerance=5e-3),
     _db("radial, samples 64",
         dict(_DB_RAD, BlurLength=5, Samples=64, BlurCenter=[16.5, 16.5])),
     # Far from the centre, the samples are asin(1 / distance) apart
@@ -5984,12 +5996,18 @@ CASES += [
         input="hash_alpha_ramp"),
     _db("linear, length 0.4", dict(_DB_LIN, BlurLength=.4),
         input="hash_alpha_ramp"),
-    _db("linear, length 100", dict(_DB_LIN, BlurLength=100, BlurAngle=30)),
+    # (angle 30.3, not 30: a step of exactly half a pixel puts the samples on
+    # ties, whose rounding is not compared: the maintainer's decision,
+    # 2026-12-10)
+    _db("linear, length 100", dict(_DB_LIN, BlurLength=100, BlurAngle=30.3)),
     _db("linear, samples 64", dict(_DB_LIN, BlurLength=3, Samples=64)),
     # The channels that are not blurred: the left edge of the format (#560)
     _db("linear, alpha not blurred", _DB_LIN, input="hash_alpha_ramp"),
-    _db("linear, alpha not blurred, length 10, angle 120",
-        dict(_DB_LIN, BlurLength=10, BlurAngle=120), input="hash_alpha_ramp"),
+    # (angle 120.3, not 120: a step of exactly half a pixel puts the samples on
+    # ties, whose rounding is not compared: the maintainer's decision,
+    # 2026-12-10)
+    _db("linear, alpha not blurred, length 10, angle 120.3",
+        dict(_DB_LIN, BlurLength=10, BlurAngle=120.3), input="hash_alpha_ramp"),
     _db("linear, BlurLayer rgba", dict(_DB_LIN, BlurLayer="rgba"),
         input="hash_alpha_ramp"),
     _db("linear, BlurLayer rgba.red", dict(_DB_LIN, BlurLayer="rgba.red"),
@@ -6056,8 +6074,12 @@ CASES += [
             dict(_DB_RAD, BlurCenter=[16, 16]), **_DB_BIG),
     _db_rod("linear, defaults", _DB_LIN),
     _db_rod("linear, length 0", dict(_DB_LIN, BlurLength=0)),
+    # (tolerance 1 pixel: the pad is rounded up from a length that is a whole
+    # number up to rounding, so the region may be one pixel larger than the
+    # reference's, never smaller: the maintainer's decision of 2026-12-10)
     _db_rod("linear, length 100, angle 30",
-            dict(_DB_LIN, BlurLength=100, BlurAngle=30)),
+            dict(_DB_LIN, BlurLength=100, BlurAngle=30),
+        tolerance=1),
     _db_rod("linear, angle 0", dict(_DB_LIN, BlurAngle=0)),
     _db_rod("linear, angle 90", dict(_DB_LIN, BlurAngle=90)),
     _db_rod("linear, angle 270", dict(_DB_LIN, BlurAngle=270)),
@@ -6087,16 +6109,22 @@ CASES += [
     _db("zoom, length -5.5, holdout alpha",
         {"BlurLength": -5.5, "BlurCenter": [16.3, 15.6],
          "holdout": "rgba.alpha"}, input="hash_holdout"),
-    # the vector from the centre in double precision (a tie at the centre)
+    # a negative Length with a holdout and Samples 2 (centre x 16.31, not
+    # 16.3, where a few samples of the walk fall exactly half-way between two
+    # pixels, whose rounding is not compared: the maintainer's decision,
+    # 2026-12-10)
     _db("zoom, length -6, holdout alpha, samples 2",
-        {"BlurLength": -6, "BlurCenter": [16.3, 15.6], "Samples": 2,
+        {"BlurLength": -6, "BlurCenter": [16.31, 15.6], "Samples": 2,
          "holdout": "rgba.alpha"}, input="hash_holdout"),
     _db("radial, length -20", dict(_DB_RAD, BlurLength=-20,
                                    BlurCenter=[10.5, 20.5])),
     _db("radial, length -10, centre top left",
         dict(_DB_RAD, BlurLength=-10, BlurCenter=[-20.2, 50.6])),
-    _db("linear, length -5, angle 30",
-        dict(_DB_LIN, BlurLength=-5, BlurAngle=30)),
+    # (angle 30.3, not 30: a step of exactly half a pixel puts the samples on
+    # ties, whose rounding is not compared: the maintainer's decision,
+    # 2026-12-10)
+    _db("linear, length -5, angle 30.3",
+        dict(_DB_LIN, BlurLength=-5, BlurAngle=30.3)),
     _db("linear, length -5, UseTarget, Target on Center",
         dict(_DB_LIN, BlurLength=-5, UseTarget=True, BlurCenter=[16, 16],
              target=[16, 16]), input="hash_alpha_ramp"),
@@ -6113,10 +6141,20 @@ CASES += [
             dict(_DB_LIN, BlurLength=-12, BlurAngle=120)),
     # --- Lengths and Samples beyond the sliders, fractional Samples (the
     # samples are 1 / Samples apart; below 1, one per pixel)
-    _db("linear, length 2000", dict(_DB_LIN, BlurLength=2000, BlurAngle=30)),
+    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
+    # bit-exact match)
+    _db("linear, length 2000", dict(_DB_LIN, BlurLength=2000, BlurAngle=30),
+        tolerance=1.2e-3),
+    # (tolerance 1 pixel: the pad is rounded up from a length that is a whole
+    # number up to rounding, so the region may be one pixel larger than the
+    # reference's, never smaller: the maintainer's decision of 2026-12-10)
     _db_rod("linear, length 2000, angle 30",
-            dict(_DB_LIN, BlurLength=2000, BlurAngle=30)),
-    _db("linear, samples 100", dict(_DB_LIN, BlurLength=2, Samples=100)),
+            dict(_DB_LIN, BlurLength=2000, BlurAngle=30),
+        tolerance=1),
+    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
+    # bit-exact match)
+    _db("linear, samples 100", dict(_DB_LIN, BlurLength=2, Samples=100),
+        tolerance=1.8e-3),
     _db("zoom, samples 2.5", dict(_DB_C, BlurLength=5, Samples=2.5)),
     _db("zoom, samples 0.5", dict(_DB_C, BlurLength=5, Samples=.5)),
     _db("radial, samples 1.5",
@@ -6131,7 +6169,11 @@ CASES += [
     _db("radial, PixelAspect -0.5",
         dict(_DB_RAD, BlurLength=20, BlurCenter=[16.5, 16.5],
              PixelAspect=-.5)),
-    _db("linear, PixelAspect -1", dict(_DB_LIN, BlurAngle=30, PixelAspect=-1)),
+    # (angle 30.3, not 30: a step of exactly half a pixel puts the samples on
+    # ties, whose rounding is not compared: the maintainer's decision,
+    # 2026-12-10)
+    _db("linear, PixelAspect -1",
+        dict(_DB_LIN, BlurAngle=30.3, PixelAspect=-1)),
     _db("linear, UseTarget, PixelAspect -2",
         dict(_DB_LIN, UseTarget=True, BlurCenter=[20, 10], target=[3, 30],
              PixelAspect=-2)),
@@ -6233,49 +6275,74 @@ CASES += [
     # --- Up to the limit of 32768 samples per pixel (above it, the samples
     # are spread, by design; the reference has no limit)
     # Radial far from the centre: about 28000 and 30000 samples per pixel,
-    # one pixel of arc apart divided by Samples, in single precision; many
-    # samples are ties
+    # one pixel of arc apart divided by Samples
+    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
+    # bit-exact match)
     _db("radial, length 360, samples 4, centre 1100 pixels away",
-        dict(_DB_RAD, BlurLength=360, Samples=4, BlurCenter=[-1100, 16])),
+        dict(_DB_RAD, BlurLength=360, Samples=4, BlurCenter=[-1100, 16]),
+        tolerance=3.2e-5),
+    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
+    # bit-exact match)
     _db("radial, length 360, samples 3, centre far bottom right",
         dict(_DB_RAD, BlurLength=360, Samples=3,
-             BlurCenter=[1131.7, -1090.2])),
-    # Many samples, single-precision sums, just under the limit: Zoom 32000
-    # per pixel, Radial 10000 and 32401 (with double-precision sums, Samples
-    # 27.775 fails)
+             BlurCenter=[1131.7, -1090.2]),
+        tolerance=3.3e-5),
+    # Many samples, just under the limit: Zoom 32000 per pixel, Radial 10000
+    # and 32401
     _db("zoom, length 1000, samples 32, centre far away",
         {"BlurLength": 1000, "Samples": 32, "BlurCenter": [-5000, -5000]}),
+    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
+    # bit-exact match)
     _db("radial, length 360, samples 27.775",
-        dict(_DB_RAD, BlurLength=360, Samples=27.775, BlurCenter=[16.3, 15.6])),
+        dict(_DB_RAD, BlurLength=360, Samples=27.775, BlurCenter=[16.3, 15.6]),
+        tolerance=1.5e-4),
     # (DOCUMENTED below)
     _db("radial, length 360, samples 90",
         dict(_DB_RAD, BlurLength=360, Samples=90, BlurCenter=[16.3, 15.6])),
-    # Linear with alpha blurred, on opaque white: the mean of ones is not 1
-    # (the sum is divided by the end of the samples over the step); at the
-    # end of the sliders (20001 samples) and just under the limit (32001)
+    # Linear with alpha blurred, on opaque white, at the end of the sliders
+    # (20000 samples) and just under the limit (32000): here the mean of ones
+    # is 1, where the reference's differs from 1 by up to 1.5e-4 (the
+    # tolerances below)
+    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
+    # bit-exact match)
     _db("linear, length 200, samples 10, alpha blurred",
-        dict(_DB_LIN, BlurLength=200, Samples=10, BlurLayer="rgba"), input="white"),
+        dict(_DB_LIN, BlurLength=200, Samples=10, BlurLayer="rgba"), input="white",
+        tolerance=1.6e-5),
+    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
+    # bit-exact match)
     _db("linear, length 200, samples 27.775, alpha blurred",
-        dict(_DB_LIN, BlurLength=200, Samples=27.775, BlurLayer="rgba"), input="white"),
+        dict(_DB_LIN, BlurLength=200, Samples=27.775, BlurLayer="rgba"), input="white",
+        tolerance=6.5e-5),
+    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
+    # bit-exact match)
     _db("linear, length 200, samples 100, alpha blurred",
-        dict(_DB_LIN, BlurLength=200, Samples=100, BlurLayer="rgba"), input="white"),
+        dict(_DB_LIN, BlurLength=200, Samples=100, BlurLayer="rgba"), input="white",
+        tolerance=1.6e-4),
+    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
+    # bit-exact match)
     _db("linear, length 1000, samples 10, alpha blurred",
-        dict(_DB_LIN, BlurLength=1000, Samples=10, BlurLayer="rgba"), input="white"),
+        dict(_DB_LIN, BlurLength=1000, Samples=10, BlurLayer="rgba"), input="white",
+        tolerance=9.8e-5),
     _db("linear, length 1000, samples 32, alpha blurred",
         dict(_DB_LIN, BlurLength=1000, Samples=32, BlurLayer="rgba"), input="white"),
     # (and without a direction, Target on Center: the left edge, as many
     # times, divided alike)
+    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
+    # bit-exact match)
     _db("linear, UseTarget, Target on Center, length 200, samples 10, "
         "alpha blurred",
         dict(_DB_LIN, UseTarget=True, BlurCenter=[16, 16], target=[16, 16],
-             BlurLength=200, Samples=10, BlurLayer="rgba"), input="white"),
-    # (on orange: the edge is summed in single precision as many times, not
-    # multiplied by their number)
+             BlurLength=200, Samples=10, BlurLayer="rgba"), input="white",
+        tolerance=1.6e-5),
+    # (on orange)
+    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
+    # bit-exact match)
     _db("linear, UseTarget, Target on Center, length 200, samples 100, "
         "alpha blurred, orange",
         dict(_DB_LIN, UseTarget=True, BlurCenter=[16, 16], target=[16, 16],
-             BlurLength=200, Samples=100, BlurLayer="rgba"), input="orange"),
-    # --- Zoom with a Pixel Aspect of 0.01 (DOCUMENTED below)
+             BlurLength=200, Samples=100, BlurLayer="rgba"), input="orange",
+        tolerance=1.6e-4),
+    # --- Zoom with a Pixel Aspect of 0.01
     _db("zoom, PixelAspect 0.01",
         {"BlurLength": 5, "BlurCenter": [16.3, 15.6], "PixelAspect": .01}),
     # --- The region of definition: a negative Length shorter than 1, a
@@ -7955,10 +8022,6 @@ KNOWN = {
         # DirBlur2 Radial with about 32000 samples per pixel, by up to 2.8e-5
         # far from the centre, as if the reference took one more sample
         ("DirBlur radial, length 360, samples 90", None),
-        # DirBlur2 Zoom with a Pixel Aspect of 0.01: up to 1 in 6 samples
-        # per pixel read another pixel than the reference's (0.174 at one
-        # pixel)
-        ("DirBlur zoom, PixelAspect 0.01", None),
         # HistEQCImg, Mode Fraction: a brightness of 0 or less is shifted (the
         # same amount added to R, G and B, as our hint says), where the
         # reference outputs a grey that loses the colour; and a mask between

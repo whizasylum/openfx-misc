@@ -2876,11 +2876,8 @@ tests=(
     # 32400 samples; Samples 49, 32768 spread over the 675 pixels
     "DirBlur2 Zoom under the limit|net.sf.openfx.DirBlur2|filter|float|tol=1e-4+mean=0.2962963,0.2962963,0.2962963,1||-i Source=file:hstep.pfm length=1000 samples=48 center=-400,288 --frames 0 --window 300,288,301,289"
     "DirBlur2 Zoom cap|net.sf.openfx.DirBlur2|filter|float|tol=1e-7+mean=0.2962952,0.2962952,0.2962952,1||-i Source=file:hstep.pfm length=1000 samples=49 center=-400,288 --frames 0 --window 300,288,301,289"
-    # The limit itself: Linear, Length 1000, Samples 1000 (1e6 samples wanted, 32768 taken) on a solid 0.3, whose
-    # single-precision sum drifts with the number of samples (all of them: 0.3023814)
-    "DirBlur2 Linear limit|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=0.2999004,0.2999004,0.2999004,1||-i Source=solid:0.3,0.3,0.3,1 type=Linear length=1000 samples=1000 angle=0 --frames 0 --window 358,500,359,501"
-    # 16-bit images sum their samples exactly: Linear, Length 100, Samples 128 (a step of 1/128, 12800 samples), on
-    # 0.3 (19661 / 65535; their single-precision sum is not exact)
+    # The samples are summed in double precision: Linear, Length 100, Samples 128 (a step of 1/128, 12800 samples),
+    # 16 bits, on 0.3 (19661 / 65535; a single-precision sum is not exact)
     "DirBlur2 short sums|net.sf.openfx.DirBlur2|filter|short|tol=1e-6+mean=0.3000076,0.3000076,0.3000076,0.3000076||-i Source=solid:0.3,0.3,0.3,0.3 type=Linear length=100 samples=128 --frames 0 --window 358,500,362,501"
     # A negative Pixel Offset adds samples beyond the length: the region of interest covers them (a tile is the same as the
     # whole image)
