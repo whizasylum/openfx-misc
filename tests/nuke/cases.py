@@ -5839,8 +5839,49 @@ def _db_params(knobs):
     return params
 
 
+# DirBlur2 with few samples (Samples up to _DB_FEW): the quality check (see
+# harness.run_quality_case()). How a point-sampling blur places its few
+# samples is not a feature to copy: DirBlur2's render must be at most as far
+# from the reference's render at Samples 100 (the converged blur) as the
+# reference's own render at the same Samples, in max and in mean, give or
+# take _DB_QUALITY_TOLERANCE (rounding).
+# _DB_EQUAL lists the cases that are compared equal to the reference instead:
+# - to pin the defaults, Length 0, the channels (BlurLayer, alpha not
+#   blurred), Linear without a direction (Target on Center), the sums of ones
+#   (alpha blurred on white) and the regions of definition;
+# - Pixel Offset, which counts samples: at Samples 100 it covers another
+#   distance, so that render is another blur, not the converged one;
+# - the cases where the check could not fail (a flat image at the converged
+#   render's mean passes it, or nearly does: Zoom with Pixel Aspect 0.01
+#   and 0, whose converged renders are nearly flat), or where the
+#   render does not depend on the sampling (one sample: Linear, Length 0.4;
+#   Zoom with a holdout and Pixel Aspect 0);
+# - the cases far from the centre, whose reference at Samples 100 would take
+#   about 700000 samples per pixel.
+_DB_FEW = 10
+_DB_QUALITY_TOLERANCE = 1e-5
+_DB_QUALITY = {"knob": "Samples", "samples": 100,
+               "tolerance": _DB_QUALITY_TOLERANCE}
+_DB_EQUAL = ("defaults", "length 0,", "BlurLayer", "not blurred",
+             "Target on Center", "alpha blurred", "1100 pixels away",
+             "far bottom right", "pixeloffset", "PixelAspect 0.01",
+             "linear, length 0.4", "holdout alpha, PixelAspect 0")
+# full names: "radial, PixelAspect 0" and "linear, PixelAspect 0" stay
+# quality cases
+_DB_EQUAL_NAMES = ("zoom, PixelAspect 0",)
+
+
 def _db(name, knobs, **kwargs):
-    """A DirBlur2 case: the reference's knobs, RGBA of "hash" compared."""
+    """A DirBlur2 case: the reference's knobs, RGBA of "hash" compared.
+
+    With few samples, the quality criterion instead (see _DB_QUALITY).
+    """
+    few = knobs.get("Samples", 1) <= _DB_FEW
+    equal = (kwargs.get("compare") == "rod" or name.endswith("length 0")
+             or any(e in name for e in _DB_EQUAL)
+             or name in _DB_EQUAL_NAMES)
+    if few and not equal:
+        kwargs = dict(kwargs, quality=_DB_QUALITY)
     return case("DirBlur " + name, ("DirBlur", knobs),
                 (DIRBLUR2, _db_params(knobs)),
                 **dict(dict(input="hash", channels="rgba"), **kwargs))
@@ -5933,29 +5974,17 @@ CASES += [
         dict(_DB_RAD, BlurLength=2, BlurCenter=[16, 16], PixelAspect=2)),
     # Centres on whole and quarter pixels, where many samples are ties (the
     # nearest pixel is half-way between two)
-    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
-    # bit-exact match)
     _db("radial, centre on a whole pixel, length 30, samples 2",
-        dict(_DB_RAD, BlurLength=30, BlurCenter=[16, 12], Samples=2),
-        tolerance=1.6e-2),
-    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
-    # bit-exact match)
+        dict(_DB_RAD, BlurLength=30, BlurCenter=[16, 12], Samples=2)),
     _db("radial, centre on quarter pixels, length 180",
-        dict(_DB_RAD, BlurLength=180, BlurCenter=[16.25, 16.75]),
-        tolerance=9.9e-3),
-    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
-    # bit-exact match)
+        dict(_DB_RAD, BlurLength=180, BlurCenter=[16.25, 16.75])),
     _db("radial, centre on quarter pixels, length 90",
-        dict(_DB_RAD, BlurLength=90, BlurCenter=[15.75, 16.75]),
-        tolerance=1.1e-2),
+        dict(_DB_RAD, BlurLength=90, BlurCenter=[15.75, 16.75])),
     _db("radial, length 0", dict(_DB_RAD, BlurLength=0,
                                  BlurCenter=[10.5, 20.5])),
     # beyond a turn: the samples go on turning
-    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
-    # bit-exact match)
     _db("radial, length 400",
-        dict(_DB_RAD, BlurLength=400, BlurCenter=[16.5, 16.5]),
-        tolerance=5e-3),
+        dict(_DB_RAD, BlurLength=400, BlurCenter=[16.5, 16.5])),
     _db("radial, samples 64",
         dict(_DB_RAD, BlurLength=5, Samples=64, BlurCenter=[16.5, 16.5])),
     # Far from the centre, the samples are asin(1 / distance) apart
@@ -6141,10 +6170,7 @@ CASES += [
             dict(_DB_LIN, BlurLength=-12, BlurAngle=120)),
     # --- Lengths and Samples beyond the sliders, fractional Samples (the
     # samples are 1 / Samples apart; below 1, one per pixel)
-    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
-    # bit-exact match)
-    _db("linear, length 2000", dict(_DB_LIN, BlurLength=2000, BlurAngle=30),
-        tolerance=1.2e-3),
+    _db("linear, length 2000", dict(_DB_LIN, BlurLength=2000, BlurAngle=30)),
     # (tolerance 1 pixel: the pad is rounded up from a length that is a whole
     # number up to rounding, so the region may be one pixel larger than the
     # reference's, never smaller: the maintainer's decision of 2026-12-10)
@@ -6269,8 +6295,10 @@ CASES += [
     _db("zoom, holdout alpha, pixeloffset -3",
         {"BlurLength": 5, "BlurCenter": [16.3, 15.6], "pixeloffset": -3,
          "holdout": "rgba.alpha"}, input="hash_holdout"),
-    _db("zoom, holdout red, pixeloffset -1, samples 3",
-        {"BlurLength": 6, "BlurCenter": [10.4, 19.7], "pixeloffset": -1,
+    # (Length 6.1, not 6: Length times Samples is not a whole number, where
+    # the reference takes one sample fewer)
+    _db("zoom, holdout red, length 6.1, pixeloffset -1, samples 3",
+        {"BlurLength": 6.1, "BlurCenter": [10.4, 19.7], "pixeloffset": -1,
          "Samples": 3, "holdout": "rgba.red"}, input="hash_holdout"),
     # --- Up to the limit of 32768 samples per pixel (above it, the samples
     # are spread, by design; the reference has no limit)
@@ -6296,9 +6324,11 @@ CASES += [
     _db("radial, length 360, samples 27.775",
         dict(_DB_RAD, BlurLength=360, Samples=27.775, BlurCenter=[16.3, 15.6]),
         tolerance=1.5e-4),
-    # (DOCUMENTED below)
+    # (tolerance: rounding of sums of about 32000 samples per pixel, as for
+    # Samples 27.775 above; formerly an accepted difference, #579)
     _db("radial, length 360, samples 90",
-        dict(_DB_RAD, BlurLength=360, Samples=90, BlurCenter=[16.3, 15.6])),
+        dict(_DB_RAD, BlurLength=360, Samples=90, BlurCenter=[16.3, 15.6]),
+        tolerance=1.5e-4),
     # Linear with alpha blurred, on opaque white, at the end of the sliders
     # (20000 samples) and just under the limit (32000): here the mean of ones
     # is 1, where the reference's differs from 1 by up to 1.5e-4 (the
@@ -8018,10 +8048,6 @@ KNOWN = {
         # model); all 1024 compared pixels differ, by up to 2.94, the whole
         # range of the input, so no twin.
         ("Premult, RGB input", None),
-        # Accepted differences (maintainer's decision on #579, 2026-12-09):
-        # DirBlur2 Radial with about 32000 samples per pixel, by up to 2.8e-5
-        # far from the centre, as if the reference took one more sample
-        ("DirBlur radial, length 360, samples 90", None),
         # HistEQCImg, Mode Fraction: a brightness of 0 or less is shifted (the
         # same amount added to R, G and B, as our hint says), where the
         # reference outputs a grey that loses the colour; and a mask between

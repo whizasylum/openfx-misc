@@ -218,22 +218,16 @@ nearestPixel(double v)
 // Linear, Zoom: the number of samples of a smear of 'length' pixels (of the image being rendered), with
 // 'samples' samples per pixel, before it is clamped to [1, kMaxSamples]; the first sample is the pixel itself,
 // and the samples are 1 / samples pixel apart. Linear: the samples closer than the length, ceil(length *
-// samples) (0 for a length of 0). Zoom: the whole number of steps in the length, where a step is 1 / samples
-// stored as a float: when it is rounded up (Samples 3 or 5), a length * samples that is a whole number gives one
-// sample less (11 for Length 4 and Samples 3), as the reference counts them; 0 when the length is shorter than
-// a step. Linear divides the sum of its samples by their number.
+// samples) (0 for a length of 0). Zoom: the whole number of steps in the length, floor(length * samples) (0
+// when the length is shorter than a step). Linear divides the sum of its samples by their number.
 static double
 sampleCount(double length,
             double samples,
             bool zoom)
 {
-    if (zoom) {
-        const double step = static_cast<float>(1. / samples);
+    const double steps = length * samples;
 
-        return std::floor(length / step);
-    }
-
-    return std::ceil(length * samples);
+    return zoom ? std::floor(steps) : std::ceil(steps);
 }
 
 // a number of samples, clamped to [1, kMaxSamples] (NaN gives 1)
@@ -497,8 +491,8 @@ private:
         // above kMaxSamples, the samples are spread over the whole length (0: 1 / samples apart)
         double spread = _s.spread;
         // towards the centre, not farther from it than the length: the samples stop before the centre (at the
-        // length exactly, that is length * samples of them, even where nLinear is one less); closer to the
-        // centre than one step (or at the centre), the pixel is kept
+        // length exactly, that is floor(length * samples) of them); closer to the centre than one step (or at
+        // the centre), the pixel is kept
         if ( (!_s.outward && (len <= _s.length)) || (len == 0.) ) {
             const double steps = len * _s.samples;
             n = (int)(std::min)( std::floor(steps), (double)kMaxSamples );

@@ -791,14 +791,31 @@ def run_ofx(prefix, case, work):
     return results
 
 
-def compare(case, nuke_results, ofx_results):
-    """Compares the Nuke and openfx-misc renders of a case.
+def difference(n, o, relative=False, nuke_inf_finite=False):
+    """The difference between a reference value n and a value o.
 
     NaN on both sides counts as equal; NaN on one side only is an infinite
     difference, and so is an infinite value on one side only, or of
-    different signs. In the channels of "relative" (e.g. "g"), the
-    differences of values larger than 1 in magnitude are divided by the
-    Nuke value.
+    different signs, unless nuke_inf_finite and n is infinite and o finite
+    (then 0). If relative, the difference of values larger than 1 in
+    magnitude is divided by |n|.
+    """
+    if math.isnan(n) and math.isnan(o):
+        return 0.
+    if math.isnan(n) or math.isnan(o):
+        return math.inf
+    if math.isinf(n) or math.isinf(o):
+        return 0. if n == o or (nuke_inf_finite and math.isfinite(o)) \
+            else math.inf
+    d = abs(n - o)
+    return d / max(1., abs(n)) if relative else d
+
+
+def compare(case, nuke_results, ofx_results):
+    """Compares the Nuke and openfx-misc renders of a case.
+
+    Each value as difference(), relative in the channels of "relative"
+    (e.g. "g").
 
     With "outliers": N (the bound twin of an expected failure), up to N
     pixels may be past "tolerance", and each of them must still be within
@@ -835,15 +852,8 @@ def compare(case, nuke_results, ofx_results):
                 o = ofx_values[i][CHANNEL_INDEX[c]]
                 if math.isnan(n) and math.isnan(o):
                     continue
-                if math.isnan(n) or math.isnan(o):
-                    d = math.inf
-                elif math.isinf(n) or math.isinf(o):
-                    d = 0. if n == o or (
-                        nuke_inf_finite and math.isfinite(o)) else math.inf
-                else:
-                    d = abs(n - o)
-                    if c in case.get("relative", ""):
-                        d /= max(1., abs(n))
+                d = difference(n, o, c in case.get("relative", ""),
+                               nuke_inf_finite)
                 if d > pixel or pixel_where is None:
                     pixel = max(pixel, d)
                     pixel_where = ("%sx=%d y=%d %s: Nuke %.6g, openfx-misc %.6g"
@@ -879,6 +889,102 @@ def compare(case, nuke_results, ofx_results):
                                                   case["outlier_tolerance"])
         where += ")"
     return worst, where
+
+
+def distances(case, a_results, b_results):
+    """The largest and the mean absolute difference between two renders.
+
+    Over the points and channels of the case, each pixel as difference()
+    (absolute: a case with "relative" is refused).
+
+    Returns:
+        (max difference, mean difference).
+
+    Raises:
+        CaseError: a render is missing, the case has "relative", or nothing
+        was compared.
+    """
+    if case.get("relative"):
+        raise CaseError("distances() has no relative channels")
+    total, worst, compared = 0., 0., 0
+    for key in sorted(a_results):
+        if key not in b_results:
+            raise CaseError("no render at frame %g, view %s" % key)
+        for a, b in zip(a_results[key], b_results[key], strict=True):
+            for c in case["channels"]:
+                d = difference(a[CHANNEL_INDEX[c]], b[CHANNEL_INDEX[c]])
+                compared += 1
+                total += d
+                worst = max(worst, d)
+    if not compared:
+        raise CaseError("nothing was compared (no frame, view, pixel or "
+                        "channel)")
+    return worst, total / compared
+
+
+def quality_reference(case):
+    """The case as the reference renders it at the reference sample count.
+
+    case["quality"] gives the reference's knob ("knob") and the sample
+    count ("samples") that stands for the converged result.
+    """
+    quality = case["quality"]
+    node_class, knobs = case["nuke"]
+    knobs = dict(knobs)
+    knobs[quality["knob"]] = quality["samples"]
+    return dict(case, name="%s, at %s %g" % (case["name"], quality["knob"],
+                                              quality["samples"]),
+                nuke=(node_class, knobs))
+
+
+def flat_renders(results, black=False):
+    """Flat images the size of the renders: each channel at its mean, or 0.
+
+    The quality check asserts that these fail it (see run_quality_case()).
+    """
+    flat = {}
+    for key, pixels in results.items():
+        means = ([0.] * 4 if black else
+                 [sum(p[i] for p in pixels) / len(pixels) for i in range(4)])
+        flat[key] = [list(means) for _ in pixels]
+    return flat
+
+
+def run_quality_case(nuke, prefix, case, work):
+    """Renders a case with few samples and measures both sides' error.
+
+    With few samples, a point-sampling blur only approximates its converged
+    result, and how the samples are placed is a choice, not a feature:
+    openfx-misc, at a given sample count, must be at the same distance from
+    the reference's converged render (the reference at
+    case["quality"]["samples"]) as the reference at the same sample count,
+    or closer, in max and in mean (the maintainer's decision, 2026-12-10).
+    This only holds for a knob that changes the density of the samples of
+    the same blur, and only says something where a wrong render would fail
+    it: so the flat images of flat_renders() (each channel at the converged
+    render's mean, and black) are measured too, and the caller asserts that
+    they fail the check; a case where one passes belongs to the equal check.
+
+    Returns:
+        {"ours": (max, mean), "reference": (max, mean),
+         "flat": (max, mean), "black": (max, mean)}: the distances (see
+        distances()) of the openfx-misc render, of the reference's render
+        and of the two flat images to the reference's converged render.
+
+    Raises:
+        CaseError: the case has "ofx_times" or "relative", or a render
+        failed.
+    """
+    if "ofx_times" in case:
+        raise CaseError("a quality case cannot have ofx_times")
+    ofx_results = run_ofx(prefix, case, work)
+    nuke_results = run_nuke(nuke, case, work)
+    converged = run_nuke(nuke, quality_reference(case), work)
+    return {"ours": distances(case, converged, ofx_results),
+            "reference": distances(case, converged, nuke_results),
+            "flat": distances(case, converged, flat_renders(converged)),
+            "black": distances(case, converged,
+                               flat_renders(converged, black=True))}
 
 
 def plugin_name(identifier):
