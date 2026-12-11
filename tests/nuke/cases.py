@@ -5861,9 +5861,9 @@ def _db_params(knobs):
 #   the regions of definition;
 # - Pixel Offset, which counts samples: at Samples 100 it covers another
 #   distance, so that render is another blur, not the converged one;
-# - the pixels closer to the centre than one step (a centre between pixels),
-#   which are their only sample: at Samples 100, a step is a hundredth of a
-#   pixel, so that rule covers other pixels;
+# - the pixels closer to the centre than one step (a centre between pixels):
+#   at Samples 100, a step is a hundredth of a pixel, so that the converged
+#   render treats other pixels so;
 # - the cases where the check could not fail (a flat image at the converged
 #   render's mean passes it: Zoom with Pixel Aspect 0.01, whose converged
 #   render is nearly flat), or where the render does not depend on the
@@ -6050,18 +6050,17 @@ CASES += [
     _db("zoom, pixeloffset 2.5, samples 2",
         {"BlurLength": 6, "pixeloffset": 2.5, "Samples": 2,
          "BlurCenter": [-6.3, -9.6]}),
-    # a pixel closer to the centre than one step is its only sample: black
-    # with Pixel Offset 1 (the centre between pixels), but kept at the centre
+    # a pixel closer to the centre than one step is its own first sample, as
+    # any pixel: black with Pixel Offset 1 (the centre between pixels), but
+    # kept at the centre, which has no direction
     _db("zoom, pixeloffset 1, centre between pixels",
         {"BlurCenter": [10.5, 20.5], "BlurLength": 6, "pixeloffset": 1}),
     # (one step is a third of a pixel: only (10, 20) is that close)
     _db("zoom, pixeloffset 1, samples 3, centre between pixels",
         {"BlurCenter": [10.2, 20.1], "BlurLength": 6, "pixeloffset": 1,
          "Samples": 3}, region=(9, 19, 12, 22)),
-    # and a negative Pixel Offset adds no samples to it: on row 20, a
-    # horizontal ray where the others get theirs ((11, 20) pins the rule;
-    # (10, 20) matches only because, at half-way, the reference's
-    # row-of-the-centre rule documented below also gives its own Source)
+    # and a negative Pixel Offset adds its samples to it (the reference adds
+    # none: documented below), on row 20, a horizontal ray
     _db("zoom, pixeloffset -2, centre between pixels",
         {"BlurCenter": [10.5, 20], "BlurLength": 6, "pixeloffset": -2},
         region=(8, 20, 14, 21)),
@@ -6385,8 +6384,8 @@ CASES += [
     _db("zoom, pixeloffset -5.5", {"BlurLength": 5, "BlurCenter": [16.3, 15.6],
                                    "pixeloffset": -5.5}),
     _db("zoom, pixeloffset 10", dict(_DB_C, BlurLength=5, pixeloffset=10)),
-    # --- Shorter than one step, Zoom keeps the pixel, whatever pixeloffset
-    # and holdout are
+    # --- Length 0 keeps the pixel, whatever pixeloffset and holdout are;
+    # shorter than one step, Zoom takes one sample, the pixel
     _db("zoom, length 0, pixeloffset 1", dict(_DB_C, BlurLength=0,
                                               pixeloffset=1)),
     _db("zoom, length 0.5, holdout alpha",
@@ -6477,9 +6476,9 @@ CASES += [
     _db("zoom, holdout red, length 6.1, pixeloffset -1, samples 3",
         {"BlurLength": 6.1, "BlurCenter": [10.4, 19.7], "pixeloffset": -1,
          "Samples": 3, "holdout": "rgba.red"}, input="hash_holdout"),
-    # a pixel closer to the centre than one step is its only sample, held or
-    # not: (10, 20) and (10, 21) are held, and kept (the four pixels around
-    # the centre; elsewhere, the row stop of the reference)
+    # a pixel closer to the centre than one step is its own first sample, as
+    # any pixel: a held one is replaced by the walk (the reference keeps it:
+    # documented below), on the four pixels around the centre
     _db("zoom, holdout alpha, centre between pixels",
         {"BlurLength": 6, "BlurCenter": [10.5, 20.5],
          "holdout": "rgba.alpha"}, input="hash_holdout",
@@ -8421,6 +8420,34 @@ KNOWN = {
         ("DirBlur radial, centre on a whole pixel, length 30, samples "
          "2", None),
         ("DirBlurWrapper radial, length 20, Quality 3", None),
+        # - Zoom with a positive Length: in the reference, a pixel closer to
+        #   the centre than one step (its distance d times Samples below 1,
+        #   so that its sample count floor(d * Samples) is 0) is its only
+        #   sample: a Pixel Offset of 1 or more makes it black (but the pixel
+        #   at the centre, d = 0, is kept), a negative Pixel Offset adds no
+        #   samples to it, and a Holdout does not apply to it (a held pixel
+        #   keeps its Source); with a Length times Samples below 1, the whole
+        #   image is the Source whatever Pixel Offset and Holdout are. These
+        #   are jumps at the radius 1 / Samples with no meaning of their own,
+        #   from the floor count. DirBlur2 takes max(1, floor(d * Samples))
+        #   samples, the first one the pixel itself, and treats the pixel as
+        #   any other: a negative Pixel Offset adds its samples (divided by
+        #   the 1 sample without them), and a Holdout replaces a held pixel by
+        #   the walk towards the centre; only the pixel at the centre, which
+        #   has no direction, keeps itself, and Length 0 is no blur (DirBlur2
+        #   had the reference's rules from 8261bb3b and a49f39b0, and their
+        #   Pixel Offset 1 part from 1201599f, until this change). For
+        #   example, with centre (10.5, 20), Length 6 and Pixel Offset -2,
+        #   (10, 20) is (0.323, 0.621, 0.304) in the reference (its Source)
+        #   and 2.24 in G in DirBlur2 (3 samples); with Holdout alpha and
+        #   centre (10.5, 20.5) on hash_holdout, (10, 21) is 0.710 in R in
+        #   the reference (held, kept) and 0 in DirBlur2 (no free sample
+        #   before the walk stops, one pixel past the centre); with Pixel
+        #   Offset -2 too, 0.217 in B against 2.13.
+        ("DirBlur zoom, pixeloffset -2, centre between pixels", None),
+        ("DirBlur zoom, holdout alpha, centre between pixels", None),
+        ("DirBlur zoom, holdout alpha, pixeloffset -2, centre between "
+         "pixels", None),
         # HistEQCImg, Mode Fraction: a brightness of 0 or less is shifted (the
         # same amount added to R, G and B, as our hint says), where the
         # reference outputs a grey that loses the colour; and a mask between

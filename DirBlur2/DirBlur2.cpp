@@ -101,8 +101,7 @@ enum TypeEnum
     "left out, and the smear goes on towards the centre to replace them, and past it, but not more than one pixel " \
     "past the centre: the samples that are not replaced count as black. With a negative Length, the smear goes on " \
     "away from the centre, but not more than Length away from the pixel. A channel that the Source does not have " \
-    "holds nothing. With a positive Length, a pixel closer to the centre than one step is its only sample, held or " \
-    "not (see Pixel Offset)."
+    "holds nothing."
 #define kParamHoldoutOptionNone "None", "No holdout.", "none"
 #define kParamHoldoutOptionR "R", "The red channel of the Source.", "r"
 #define kParamHoldoutOptionG "G", "The green channel of the Source.", "g"
@@ -144,9 +143,9 @@ enum HoldoutEnum
 #define kParamSamplesHint "The number of samples per pixel of Length (per degree for Radial; far from the centre, " \
     "where one pixel of arc is less than a degree, Radial takes this many samples per pixel of arc). It may be " \
     "fractional (the samples are 1 / Samples apart); below 1, it is 1. A pixel takes at most 32768 samples: " \
-    "above that, they are spread over the whole length or arc. Zoom has two exceptions: a negative Pixel Offset " \
-    "adds up to 32768 more samples before the pixel (below -32768, the extra samples are cut, not spread), and " \
-    "with a Holdout the walk that replaces the held samples goes on for at most 16777216 steps."
+    "above that, they are spread over the whole length or arc. Zoom takes at least one sample, the pixel itself, " \
+    "and a negative Pixel Offset adds up to 32768 more samples before the pixel (below -32768, the extra samples " \
+    "are cut, not spread)."
 
 #define kParamPixelAspect "pixelAspect"
 #define kParamPixelAspectLabel "Pixel Aspect"
@@ -172,10 +171,8 @@ enum HoldoutEnum
 #define kParamPixelOffsetHint "Zoom: the first samples of each pixel, as many as the whole part of this value, count " \
     "as black. A negative value adds as many samples before the pixel, on the other side from the centre (towards " \
     "it with a negative Length); the mean is still divided by the number of samples without them, so the result can " \
-    "be brighter than the Source. With a holdout, they count as samples: the smear then takes as many more. With a " \
-    "positive Length, a pixel closer to the centre than one step is its only sample, held or not: black with a " \
-    "value of 1 or more (but the pixel at the centre is kept), and otherwise the pixel, with no samples added. " \
-    "With a negative Length, it is blurred like the other pixels, except the pixel at the centre, which is kept."
+    "be brighter than the Source. With a holdout, they count as samples: the smear then takes as many more. The " \
+    "pixel at the centre, which has no direction, is kept."
 
 #ifdef OFX_EXTENSIONS_NATRON
 #define kParamProcessR kNatronOfxParamProcessR
@@ -237,8 +234,8 @@ nearestPixel(double v)
 // Linear, Zoom: the number of samples of a smear of 'length' pixels (of the image being rendered), with
 // 'samples' samples per pixel, before it is clamped to [1, kMaxSamples]; the first sample is the pixel itself,
 // and the samples are 1 / samples pixel apart. Linear: the samples closer than the length, ceil(length *
-// samples) (0 for a length of 0). Zoom: the whole number of steps in the length, floor(length * samples) (0
-// when the length is shorter than a step). Linear divides the sum of its samples by their number.
+// samples) (0 for a length of 0). Zoom: the whole number of steps in the length, floor(length * samples) (at
+// least 1 after the clamp: the pixel itself). Linear divides the sum of its samples by their number.
 static double
 sampleCount(double length,
             double samples,
@@ -705,23 +702,17 @@ private:
         int n = _s.nLinear;
         // above kMaxSamples, the samples are spread over the whole length (0: 1 / samples apart)
         double spread = _s.spread;
-        // towards the centre, not farther from it than the length: the samples stop before the centre (at the
-        // length exactly, that is floor(length * samples) of them); closer to the centre than one step, the
-        // pixel is its only sample, which a Pixel Offset of 1 or more makes black, except at the centre: a
-        // negative Pixel Offset adds no samples to it, and the holdout does not apply (with a negative Length, the
-        // samples go away from the centre, and such a pixel, except the one at the centre, takes the walk below
-        // like the others)
-        if ( (!_s.outward && (len <= _s.length)) || (len == 0.) ) {
-            const double steps = len * _s.samples;
-            n = (int)(std::min)( std::floor(steps), (double)kMaxSamples );
-            if (n < 1) {
-                if ( (_s.skip > 0) && (len > 0.) ) {
-                    return 1; // black
-                }
-                add(sourcePixel(x, y), acc);
+        // the pixel at the centre has no direction: it is its only sample
+        if (len == 0.) {
+            add(sourcePixel(x, y), acc);
 
-                return 1;
-            }
+            return 1;
+        }
+        // towards the centre, not farther from it than the length: the samples stop before the centre (at the
+        // length exactly, that is floor(length * samples) of them, and at least one, the pixel itself)
+        if ( !_s.outward && (len <= _s.length) ) {
+            const double steps = len * _s.samples;
+            n = (int)(std::max)( 1., (std::min)( std::floor(steps), (double)kMaxSamples ) );
             spread = (steps > kMaxSamples) ? len / kMaxSamples : 0.;
         }
         // the direction in x is computed from vxs (so that a negative Pixel Aspect mirrors it)
@@ -1308,8 +1299,8 @@ DirBlur2Plugin::setupAndProcess(DirBlur2ProcessorBase &processor,
     }
     if (s.type == eTypeZoom) {
         s.outward = negative;
-        // shorter than one step: the pixel itself, whatever Pixel Offset and Holdout are
-        if (count >= 1.) {
+        // Length 0: no blur (as isIdentity()), whatever Pixel Offset and Holdout are
+        if (length > 0.) {
             s.skip = pixelOffsetSamples(time, args.renderScale.x);
             s.holdout = (HoldoutEnum)_holdout->getValueAtTime(time);
         }
@@ -1411,11 +1402,10 @@ DirBlur2Plugin::isIdentity(const IsIdentityArguments &args,
     double dx = 0., dy = 0.;
     const bool noDirection = (type == eTypeLinear) &&
                              !linearDirection(time, Coords::parOrOne( _srcClip->getPixelAspectRatio() ), &dx, &dy);
-    // Linear, Zoom: a single sample is the pixel itself, unless Zoom leaves it out (Zoom shorter than one step
-    // keeps it)
+    // Linear, Zoom: a single sample is the pixel itself, unless Zoom leaves it out or adds some
     const int q = shrinkFactor(time);
     const double count = sampleCount(length * args.renderScale.x / q, samples(time), type == eTypeZoom);
-    const bool zoomLeavesOut = (type == eTypeZoom) && (count >= 1.) &&
+    const bool zoomLeavesOut = (type == eTypeZoom) &&
                                ( ( (HoldoutEnum)_holdout->getValueAtTime(time) != eHoldoutNone ) ||
                                  (pixelOffsetSamples(time, args.renderScale.x) != 0) );
     const bool single = (type != eTypeRadial) && !zoomLeavesOut && (count <= 1.);
