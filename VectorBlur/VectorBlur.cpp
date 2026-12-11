@@ -139,9 +139,9 @@ enum OutputEnum
 #define kParamBlurUVOptionNone "None", "The vectors are used as they are.", "none"
 #define kParamBlurUVOptionUniform "Uniform", "The same weight all along the vector, over the part of it that " \
     "Shutter Offset gives (centred on the pixel at -0.5).", "uniform"
-#define kParamBlurUVOptionLinear "Linear", "A weight that falls from 1 at the pixel to 0 at half the length of the " \
-    "vector, centred on the pixel whatever Shutter Offset is: a still pixel weighs as much as the middle of a " \
-    "moving one.", "linear"
+#define kParamBlurUVOptionLinear "Linear", "Over the same part of the vector, a weight that falls from 1 at the " \
+    "pixel to 0 at the far end (half the length of the vector at -0.5): a still pixel weighs as much as the " \
+    "middle of a moving one.", "linear"
 enum BlurUVEnum
 {
     eBlurUVNone = 0,
@@ -446,11 +446,13 @@ struct VectorBlurSettings
         }
     }
 
-    // Blur UV Linear: the pixels of the segment of the vector (u, v) (already scaled, centred on the pixel), each
-    // weighing by its length in the pixel and its share on the other axis, times 1 at the pixel down to 0 at
-    // half the length of the vector (the distance from the pixel); the weights do not sum to 1. A segment
-    // shorter than one pixel covers its own pixel (one pixel long), so that the weights change continuously
-    // from a still pixel (1 on its pixel) to a moving one.
+    // Blur UV Linear: the pixels of the segment of the vector (u, v) (already scaled) that Shutter Offset gives
+    // (centred on the pixel at -0.5), each weighing by its length in the pixel and its share on the other axis,
+    // times 1 at the pixel down to 0 at the end of the segment furthest from it (half the length of the vector
+    // at -0.5); the weights do not sum to 1. A segment shorter than one pixel covers its own pixel (one pixel
+    // long). At Shutter Offset -0.5 the weights then change continuously from a still pixel (1 on its pixel) to a
+    // moving one; at other offsets the pixel's own weight drops (to 0.5 at offset 0) when the segment reaches one
+    // pixel.
     void linearTaps(double u,
                     double v,
                     std::vector<VectorTap>& out) const
@@ -458,15 +460,16 @@ struct VectorBlurSettings
         out.clear();
         bool alongX;
         double m0, m1;
-        segment(u, v, -0.5, &alongX, &m0, &m1);
+        segment(u, v, offset, &alongX, &m0, &m1);
         if (m1 - m0 < 1.) {
             m0 = -0.5;
             m1 = 0.5;
         }
         const double along = alongX ? u : v;
         const double slope = (along != 0.) ? (alongX ? v : u) / along : 0.;
-        const double half = 0.5 * std::sqrt(u * u + v * v);
-        if ( !(half > 1e-9) ) {
+        // the distance from the pixel to the far end of the segment
+        const double reachEnd = (std::max)( std::abs(offset), std::abs(offset + 1.) ) * std::sqrt(u * u + v * v);
+        if ( !(reachEnd > 1e-9) ) {
             const VectorTap t = {0, 0, 1.};
             out.push_back(t);
 
@@ -486,7 +489,7 @@ struct VectorBlurSettings
                 const int j = (int)j0 + i;
                 const int dx = alongX ? k : j;
                 const int dy = alongX ? j : k;
-                const double tent = 1. - std::sqrt( (double)dx * dx + (double)dy * dy ) / half;
+                const double tent = 1. - std::sqrt( (double)dx * dx + (double)dy * dy ) / reachEnd;
                 const double w = cover * (i == 0 ? 1. - f : f) * tent;
                 if (w > 0.) {
                     const VectorTap t = {dx, dy, w};
@@ -701,8 +704,8 @@ protected:
         rawVector(x, y, u, v);
     }
 
-    // Blur UV: each pixel of b spreads its vector along itself, uniform weights that sum to 1 over the shutter's
-    // part of it or linear ones centred on the pixel (see linearTaps); each pixel gets the mean of what it
+    // Blur UV: each pixel of b spreads its vector along the shutter's part of itself, uniform weights that sum to
+    // 1 or linear ones (see linearTaps); each pixel gets the mean of what it
     // receives. This runs in preProcess, on one thread, over the whole Source within the format, for each render
     // call: it keeps five doubles per pixel and costs the length of the vectors per pixel.
     void blurVectors(const OfxRectI& b)
