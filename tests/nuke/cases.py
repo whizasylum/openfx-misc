@@ -4724,7 +4724,10 @@ CASES += [
     # a shutter offset beyond -1 and 0: the segment moves past the pixel
     # (both differ, DOCUMENTED below: where a pixel receives only far tails
     # of gaussians, less than 1e-3 of weight in all, the reference weighs
-    # them differently, which is not decoded, and the holes differ)
+    # them differently, which is not decoded, and the holes differ; their
+    # "bound" twins allow the hole pixels, 13 and 1, up to 4.1 and 1.1, and
+    # bound the far tails just above the largest deviation measured, 0.138
+    # and 0.105)
     case("VectorBlur2 offset 0.5, vb_rand",
          ("VectorBlur2", {"scale": 1, "offset": .5}),
          (VECTORBLUR, {"motionAmount": [1, 1], "shutterOffset": .5}),
@@ -4735,6 +4738,20 @@ CASES += [
          (VECTORBLUR, {"motionAmount": [1, 1], "shutterOffset": -1.5,
                        "uvOffset": [2, -1.5]}),
          nuke_post=_vb_forward("vb_rand"), **_VB_RAND_INSIDE),
+    case("VectorBlur2 offset 0.5, vb_rand, bound",
+         ("VectorBlur2", {"scale": 1, "offset": .5}),
+         (VECTORBLUR, {"motionAmount": [1, 1], "shutterOffset": .5}),
+         nuke_post=_vb_forward("vb_rand"),
+         **dict(_VB_RAND_INSIDE, tolerance=.14, outliers=13,
+                outlier_tolerance=4.1)),
+    case("VectorBlur2 offset -1.5, uv_offset 2 -1.5, vb_rand, bound",
+         ("VectorBlur2", {"scale": 1, "offset": -1.5,
+                          "uv_offset": [2, -1.5]}),
+         (VECTORBLUR, {"motionAmount": [1, 1], "shutterOffset": -1.5,
+                       "uvOffset": [2, -1.5]}),
+         nuke_post=_vb_forward("vb_rand"),
+         **dict(_VB_RAND_INSIDE, tolerance=.11, outliers=1,
+                outlier_tolerance=1.1)),
     # blur_uv: the vectors spread along themselves first (seen in the uvs
     # output, then in the result)
     case("VectorBlur2 blur_uv uniform, output uvs, vb_rand",
@@ -6614,8 +6631,11 @@ KNOWN = {
         # receives no weight; the plug-in keeps the Source there (4bbf6580).
         # Shutter offsets beyond the slider, where a pixel receives only far
         # tails of gaussians (under 1e-3 of weight in all), are also weighed
-        # differently, by no rule found (up to 0.14 before the hole fill):
-        # 4 at a hole for offset 0.5, 1 for offset -1.5.
+        # differently, by no rule found: up to 4, at the hole pixels, for
+        # offset 0.5, and up to 1 for -1.5. Their "bound" twins allow the
+        # hole pixels (13 and 1) up to 4.1 and 1.1, and pass at 0.14 and
+        # 0.11, just above the far tails' largest deviations (0.138 and
+        # 0.105).
         ("VectorBlur2 offset 0.5, vb_rand", None),
         ("VectorBlur2 offset -1.5, uv_offset 2 -1.5, vb_rand", None),
         # The cut at the edges of the format. The reference cuts a segment 1.5
