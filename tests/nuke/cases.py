@@ -5096,17 +5096,13 @@ CASES += [
          region=(4, 4, WIDTH - 4, HEIGHT - 4)),
 ]
 # VectorBlur2, one vector for the whole frame (as a camera move gives), on
-# vb_rand: diagonal vectors at the edges. A segment is cut at the edges of
-# the format along both axes: where it goes beyond the top edge along the
-# axis it does not follow most, its weights sum to 1 over the part that
-# stays within (the cases at offset 0 and at Motion Amount 2 fail without
-# that). Not compared: the bands along the left and bottom edges, which the
-# reference weighs asymmetrically (the maintainer's decision, 2026-12-10),
-# and along the right and top edges, the pixels that receive a segment with
-# more of its length beyond the cut than within: there the reference's
-# weights within the cut sum to within / beyond (less than 1), while the
-# plug-in's sum to 1 at all four edges (a documented difference, the
-# maintainer's decision: DOCUMENTED below, with the horizontal vector).
+# vb_rand: diagonal vectors at the edges. These cases compare the edges, where
+# the reference keeps the edge pixels of the Source in place and cuts the
+# segments 1.5 pixels beyond the format, and the plug-in moves every pixel
+# and cuts them at the format's edges: they are strict DOCUMENTED expected
+# failures (see their note). Their "inside" variants compare the pixels away
+# from the bands that those rules change (the largest region where both
+# sides match, measured), and pass; the cut itself is checked by rendertest.
 for _n, _uv in (("5_3", (5., 3.)), ("m5_m3", (-5., -3.)), ("12_6", (12., 6.)),
                 ("5_0", (5., 0.)), ("0_3", (0., 3.))):
     IMAGES["vb_const_" + _n] = {
@@ -5120,8 +5116,7 @@ CASES += [
                 clips={"Source": "vb_rand", "UV": "vb_const_" + _n},
                 region=_region))
     for _n, _uv, _label, _nk, _ofx, _region in (
-        # segments that start at their pixel and go up and right: none
-        # crosses the left or bottom edge, so the whole frame is compared
+        # segments that start at their pixel and go up and right
         ("5_3", (5, 3), "uniform, offset 0",
          {"scale": 1, "blur_type": "uniform", "offset": 0},
          {"motionAmount": [1, 1], "blurType": "Uniform", "shutterOffset": 0},
@@ -5131,28 +5126,53 @@ CASES += [
          {"scale": 1, "blur_type": "uniform", "offset": -1},
          {"motionAmount": [1, 1], "blurType": "Uniform", "shutterOffset": -1},
          None),
-        # the default offset and weights, from 4 pixels of the left and
-        # bottom edges
+        # the default offset and weights (from 4 pixels of the left and
+        # bottom edges)
         ("5_3", (5, 3), "gaussian", {"scale": 1}, {"motionAmount": [1, 1]},
          (4, 4, WIDTH, HEIGHT)),
-        # the cut beyond the top edge, along the other axis (the columns
-        # from x = 28 receive segments mostly beyond the right edge)
+        # beyond the top edge, along the other axis (up to x = 28)
         ("12_6", (12, 6), "uniform, offset 0",
          {"scale": 1, "blur_type": "uniform", "offset": 0},
          {"motionAmount": [1, 1], "blurType": "Uniform", "shutterOffset": 0},
          (0, 0, 28, HEIGHT)),
         ("12_6", (12, 6), "gaussian, scale 2", {"scale": 2},
          {"motionAmount": [2, 2]}, (22, 12, WIDTH, HEIGHT)),
-        # a vertical vector: the cut beyond the top edge along its own axis
+        # a vertical vector: beyond the top edge along its own axis
         ("0_3", (0, 3), "gaussian, scale 2, offset 0", {"scale": 2, "offset": 0},
          {"motionAmount": [2, 2], "shutterOffset": 0}, None),
-        # a horizontal one: from x = 29, segments mostly beyond the right edge
-        # (DOCUMENTED); the same without the last three columns
+        # a horizontal one, with and without the last three columns
         ("5_0", (5, 0), "gaussian, scale 2, offset 0", {"scale": 2, "offset": 0},
          {"motionAmount": [2, 2], "shutterOffset": 0}, None),
         ("5_0", (5, 0), "gaussian, scale 2, offset 0, before x = 29",
          {"scale": 2, "offset": 0}, {"motionAmount": [2, 2], "shutterOffset": 0},
          (0, 0, 29, HEIGHT)))
+] + [
+    case("VectorBlur2 %s, constant %s, vb_rand, inside"
+         % (_label, _n.replace("_", " ").replace("m", "-")),
+         ("VectorBlur2", _nk), (VECTORBLUR, _ofx),
+         nuke_post=_vb_forward_expr("vb_rand", *("%g" % _c for _c in _uv)),
+         **dict(_VB_BLOCK, nuke_inputs=["vb_rand"],
+                clips={"Source": "vb_rand", "UV": "vb_const_" + _n},
+                region=_region))
+    for _n, _uv, _label, _nk, _ofx, _region in (
+        ("5_3", (5, 3), "uniform, offset 0",
+         {"scale": 1, "blur_type": "uniform", "offset": 0},
+         {"motionAmount": [1, 1], "blurType": "Uniform", "shutterOffset": 0},
+         (6, 5, 27, 29)),
+        ("m5_m3", (-5, -3), "uniform, offset -1",
+         {"scale": 1, "blur_type": "uniform", "offset": -1},
+         {"motionAmount": [1, 1], "blurType": "Uniform", "shutterOffset": -1},
+         (6, 5, 27, 29)),
+        ("5_3", (5, 3), "gaussian", {"scale": 1}, {"motionAmount": [1, 1]},
+         (4, 4, 28, 29)),
+        ("12_6", (12, 6), "uniform, offset 0",
+         {"scale": 1, "blur_type": "uniform", "offset": 0},
+         {"motionAmount": [1, 1], "blurType": "Uniform", "shutterOffset": 0},
+         (12, 7, 21, 26)),
+        ("0_3", (0, 3), "gaussian, scale 2, offset 0", {"scale": 2, "offset": 0},
+         {"motionAmount": [2, 2], "shutterOffset": 0}, (0, 7, WIDTH, 27)),
+        ("5_0", (5, 0), "gaussian, scale 2, offset 0", {"scale": 2, "offset": 0},
+         {"motionAmount": [2, 2], "shutterOffset": 0}, (10, 0, 24, HEIGHT)))
 ]
 # VectorBlur2's mv_presets, as the reference's panel applies them (a new
 # node shows the first preset but keeps the defaults): each sets blur_uv,
@@ -6647,8 +6667,9 @@ KNOWN = {
         # 1.5-pixel cut, alike at the four edges (kEdgeCut = 1.5, from
         # "VectorBlur: Blur UV, Soft Lines, Blur Inside, the edge cut and Edge
         # Defects", removed in 0c26c1f9); it now cuts at the edges themselves
-        # and renormalises. Here, with the hole fill at the left edge: 3.68
-        # (0.21 in the last three columns before).
+        # and renormalises. Here up to 3.68 at x = 1, which receives the
+        # segment of the left edge column now that it moves (see the edges
+        # below; 0.21 in the last three columns before).
         ("VectorBlur2 gaussian, scale 2, offset 0, constant 5 0, vb_rand",
          None),
         # Blur UV Linear: the reference adds 1 to the weight of a pixel's own
