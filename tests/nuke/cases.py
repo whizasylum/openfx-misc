@@ -4523,6 +4523,41 @@ CASES += [
 # VectorBlur (#542) is the reference's VectorBlur2 (labelled VectorBlur in
 # its menu). The vectors are R and G of an image, copied to the forward
 # layer in the reference.
+#
+# Rules of the legacy node, as measured. The reference's legacy VectorBlur node
+# (method backward, "Gather", and method forward) was matched by the plug-in
+# from "VectorBlur: a new plug-in that blurs each pixel along its motion
+# vector" to "VectorBlur: Gather mirrors about the outer edges on all four
+# sides"; Gather was removed in "VectorBlur: Scatter only, the Gather method
+# removed" with its cases (27, "VectorBlur ..."), so its rules are kept here:
+# - Gather: each pixel is the sum of the Source along its own segment, the
+#   weights summing to 1 (no normalize). A segment shorter than one pixel
+#   is read as one pixel long, about its middle. When the segment is on two
+#   pixels of the axis it follows most, or on three with more of it in the
+#   first one than in the last one, the first pixel weighs as a whole one
+#   (cover 1 instead of its length in the pixel).
+# - The alpha of the legacy node (the plug-in's Gather): at 0.01 or below,
+#   the pixel does not move; between 0.01 and 1, the vectors are divided by
+#   it; at 1 or above, they are used as they are (not divided). Vectors divided by
+#   an alpha near 0.01 differed by up to 5e-4 between single and double
+#   precision.
+# - Outside the Source, Gather reads the Source's nearest pixel. Beyond the
+#   bounding box of the Source and the format, the reference mirrors the
+#   picture below the bottom edge about the middle of the first row (the edge
+#   row is not repeated) and above the top edge about the outer edge of the
+#   last row (it is repeated); the plug-in mirrored about the outer edges on
+#   all four sides ("VectorBlur: Gather mirrors about the outer edges on all
+#   four sides"), which differed by up to 0.24 in rows 1 to 3 (with the earlier
+#   mirror about the middle of the first row, the whole-frame case matched
+#   within 1e-5).
+# - The plug-in's Black Outside (taps outside the Source left out, not
+#   renormalised) and Lock Border (the outermost columns and rows of the
+#   output's region of definition blurred only along themselves: u = 0 at
+#   x1 and x2 - 1, v = 0 at y1 and y2 - 1) are not in the reference.
+# - The region of definition of a side beyond the format grew (Gather), and
+#   a Source entirely outside the format gave the column of the format next
+#   to it, or the Source where the mix lets it through (as VectorBlur2 does,
+#   DOCUMENTED below).
 VECTORBLUR = ofx_id("VectorBlur")
 _VB_BLOCK = {"nuke_inputs": ["uvblock"],
              "clips": {"Source": "uvblock", "UV": "uvblock"},
@@ -4689,7 +4724,7 @@ CASES += [
     # a shutter offset beyond -1 and 0: the segment moves past the pixel
     # (both differ, DOCUMENTED below: where a pixel receives only far tails
     # of gaussians, less than 1e-3 of weight in all, the reference weighs
-    # them differently, which is not decoded)
+    # them differently, which is not decoded, and the holes differ)
     case("VectorBlur2 offset 0.5, vb_rand",
          ("VectorBlur2", {"scale": 1, "offset": .5}),
          (VECTORBLUR, {"motionAmount": [1, 1], "shutterOffset": .5}),
@@ -6560,88 +6595,110 @@ KNOWN = {
         # Measured: 1.6e-2 at most, at 3 pixels from the center, 7.93e-3
         # elsewhere; 53 of the 1024 pixels past 1e-3, which its twin allows.
         ("GodRays scale 0", twin(55, 0.017)),
-        # Accepted differences (maintainer's decision on #577, 2026-12-09):
-        # VectorBlur with a Shutter Offset outside the slider, by up to 0.14
-        # (0.5) and 3.6e-3 (-1.5), where a pixel receives only the far tails
-        # of its neighbours' gaussians, which the reference weighs
-        # differently, by no rule found
+        # VectorBlur2: the reference's rules that the plug-in does not copy
+        # (the maintainer's decisions on #542, 2026-12-11, and on #577,
+        # 2026-12-09). Each note gives the rule found on the reference, the
+        # plug-in's commits that had it, and the largest deviation measured
+        # with --runxfail at 94969796. The plug-in's own rules are in the
+        # VectorBlur description and hints.
+        #
+        # Holes (with normalize): the reference gives 0 to a pixel that
+        # receives no weight; the plug-in keeps the Source there (4bbf6580).
+        # Shutter offsets beyond the slider, where a pixel receives only far
+        # tails of gaussians (under 1e-3 of weight in all), are also weighed
+        # differently, by no rule found (up to 0.14 before the hole fill):
+        # 4 at a hole for offset 0.5, 1 for offset -1.5.
         ("VectorBlur2 offset 0.5, vb_rand", None),
         ("VectorBlur2 offset -1.5, uv_offset 2 -1.5, vb_rand", None),
-        # VectorBlur2 (the maintainer's decision on #542, 2026-12-11): past
-        # the right or top edge, when more of a segment lies beyond the cut
-        # than within, the reference's weights within the cut sum to
-        # within / beyond (less than 1), while the plug-in's sum to 1 at all
-        # four edges: up to 0.21 in the last three columns; in the top-right
-        # corner, where a segment goes beyond both edges, the reference's
-        # weights were not decoded
+        # The cut at the edges of the format. The reference cuts a segment 1.5
+        # pixels beyond each edge of the format, along both axes, and its
+        # weights sum to 1 over what is left; past the right or top edge, when
+        # more of a segment lies beyond the cut than within, its weights within
+        # the cut sum to within / beyond (less than 1), and the left and bottom
+        # edges are weighed asymmetrically, not decoded. The plug-in had the
+        # 1.5-pixel cut, alike at the four edges (kEdgeCut = 1.5, from
+        # "VectorBlur: Blur UV, Soft Lines, Blur Inside, the edge cut and Edge
+        # Defects", removed in 0c26c1f9); it now cuts at the edges themselves
+        # and renormalises. Here, with the hole fill at the left edge: 3.68
+        # (0.21 in the last three columns before).
         ("VectorBlur2 gaussian, scale 2, offset 0, constant 5 0, vb_rand",
          None),
-        # VectorBlur2, Blur UV Linear (the maintainer's decision on #542,
-        # 2026-12-11): the reference adds 1 to the weight of a pixel's own
-        # vector when the vector is shorter than one pixel, so the weight
-        # jumps by 1 when the length crosses 1 pixel. The plug-in reads a
-        # vector shorter than one pixel as one pixel long (weight 1 on its
-        # own pixel), which is continuous from a still pixel to a moving
-        # one. vb_rand's small alphas make many short vectors: up to 0.43 in
-        # the UVs output.
+        # Blur UV Linear: the reference adds 1 to the weight of a pixel's own
+        # tap (dx = dy = 0) when its vector's segment is shorter than one pixel
+        # (m1 - m0 < 1), so the weight jumps by 1 when the length crosses 1
+        # pixel (the plug-in's "w += 1.", from "VectorBlur: Blur UV Linear
+        # weighs short vectors as the reference does", removed in 48ba4a4c).
+        # The plug-in reads a vector shorter than one pixel as one pixel long,
+        # weight 1 on its own pixel, continuous from a still pixel to a moving
+        # one. vb_rand's small alphas make many short vectors: 0.42 in the UVs
+        # output.
         ("VectorBlur2 blur_uv linear, output uvs, vb_rand", None),
-        # VectorBlur2, the region of definition is rounded outwards (the
-        # maintainer's decision on #542, 2026-12-11): the plug-in floors each
-        # low side and ceils each high side of the exact growth (Source side +
-        # (offset + 0.5) * UV Offset * Motion Amount -/+ (half its length +
-        # grow_bbox)), so that it never cuts the blur; the reference (and the
-        # plug-in from "VectorBlur: the parameters, defaults and region of
-        # definition of the reference" to 8a03f123) rounds the move to the
-        # nearest integer (halves to even) and ceils the growth separately: at
-        # offset 0, a move of 0.5 rounds to 0, and y1 = 8 - ceil(0.5 + 1) = 6,
-        # where the plug-in gives floor(8 + 0.5 - 1.5) = 7 (one pixel less, the
-        # blur still within).
+        # The region of definition: the reference rounds the move ((offset +
+        # 0.5) * UV Offset * Motion Amount) to the nearest integer, halves to
+        # even, and ceils the growth (half the length of UV Offset times Motion
+        # Amount, plus grow_bbox) separately (the plug-in's nearbyint and ceil,
+        # from "VectorBlur: the parameters, defaults and region of definition
+        # of the reference", removed in c17c08d7). The plug-in rounds the exact
+        # sides outwards, the low ones down and the high ones up: at offset 0,
+        # the move of 0.5 rounds to 0 and the reference's y1 is 8 - ceil(0.5 +
+        # 1) = 6, the plug-in's floor(8 + 0.5 - 1.5) = 7 (the blur still
+        # within).
         ("VectorBlur2 uv_offset 3 1, offset 0, grow_bbox 2.4 1, RoD", None),
-        # VectorBlur2, a Source entirely outside the format (the maintainer's
-        # decision on #542, 2026-12-11): nothing is drawn, since only the
-        # pixels within the format move. OFX defines the region of definition
-        # as the area the effect can fill (ofxImageEffect.h,
+        # A Source entirely outside the format: only the pixels within the
+        # format move, so nothing is drawn, and OFX defines the region of
+        # definition as the area the effect can fill (ofxImageEffect.h,
         # kOfxImageEffectActionGetRegionOfDefinition): the plug-in's is empty,
         # or the Source where the mix lets it through (-12, 8, -4, 24). The
-        # reference's is the column of the format next to the Source, grown
-        # along y (0, 5, 1, 27), and with the mix the Source's columns, grown
-        # along y (-12, 5, -4, 27), although nothing moves.
+        # reference's, along the axis where the Source is outside, is the
+        # column or row of the format next to it (x 0 to 1) without the mix and
+        # the Source's span (x -12 to -4) with it, grown along the other axis
+        # as usual: (0, 5, 1, 27) and (-12, 5, -4, 27) (the plug-in's
+        # outsideAxis, from "VectorBlur: Scatter's region of definition for a
+        # Source outside the format", removed in fef5d893).
         ("VectorBlur2 uv_offset 3 1, grow_bbox 2.4, Source outside the format, RoD",
          None),
         ("VectorBlur2 uv_offset 3 1, grow_bbox 2.4, mix 0.5, Source outside the format, RoD",
          None),
-        # VectorBlur2, Blur UV with the UVs output (the maintainer's decision
-        # on #542, 2026-12-11): the vectors are in square pixels (U is
+        # Blur UV with the UVs output: the vectors are in square pixels (U is
         # divided by the pixel aspect ratio to move pixels), and the plug-in
-        # spreads each one along the pixels it moves across, for the result
-        # and the UVs output alike. The reference spreads them in square
-        # pixels for the result but in pixels for its UVs output, so at the
-        # tests' aspect ratio of 1.0667 its UVs output is not the field its
-        # blur uses: up to 0.33 here. The result with Blur UV still matches
-        # ("blur_uv uniform, uniform, vb_rand").
+        # spreads each one along the pixels it moves across, for the result and
+        # the UVs output alike. The reference spreads them in square pixels for
+        # the result, but in pixels for its UVs output (the plug-in's "geomX =
+        # outputUVs ? renderScale.x : renderScale.x / par", from "VectorBlur:
+        # Blur UV, Soft Lines, Blur Inside, the edge cut and Edge Defects",
+        # removed in 2dc4477e), so at the tests' aspect ratio of 1.0667 its UVs
+        # output is not the field its blur uses: 0.332, 0.27, 0.0445, 0.0254
+        # and 0.0424 here. The result with Blur UV still matches ("blur_uv
+        # uniform, uniform, vb_rand").
         ("VectorBlur2 blur_uv uniform, output uvs, vb_rand", None),
         ("VectorBlur2 blur_uv linear, output uvs, vb_rand_opaque", None),
         ("VectorBlur2 blur_uv uniform, output uvs, alpha, vb_aa_block", None),
         ("VectorBlur2 blur_uv uniform, output uvs, vb_aa_block", None),
         ("VectorBlur2 blur_uv linear, output uvs, vb_aa_block", None),
-        # VectorBlur2, MV Presets from unequal UV Offset values (the
-        # maintainer's decision on #542, 2026-12-11): a renderer's convention
+        # MV Presets from unequal UV Offset values: a renderer's convention
         # applies to U and V alike, so the plug-in's presets set both values.
         # The reference sets both only while they are equal, and only the
-        # second otherwise, so from (0.3, -0.2) its U stays 0.3.
+        # second otherwise (the plug-in's "setValue((offset.x == offset.y) ?
+        # p.offsetV : offset.x, p.offsetV)", from "VectorBlur: MV Presets set
+        # the params to a renderer's conventions", removed in 1dd678b5), so
+        # from (0.3, -0.2) its U stays 0.3: 0.0927 (V-Ray Velocity) and 0.522
+        # (Arnold).
         ("VectorBlur2 mv_presets V-Ray Velocity, uv_offset 0.3 -0.2, vb_rand",
          None),
         ("VectorBlur2 mv_presets Arnold, uv_offset 0.3 -0.2, vb_rand", None),
-        # VectorBlur2 at the edges of the Source (the maintainer's decision on
-        # #542, 2026-12-11): the reference keeps the outermost columns of the
-        # Source in place along x and the outermost rows along y, which fills
-        # the band that inward vectors leave empty but draws a sharp line
-        # along the edges while the inside blurs. The plug-in moves every
-        # pixel alike, and a pixel that receives nothing keeps the Source
-        # (with Normalize). These cases put vectors on or across the edges.
-        # The plug-in also cuts a segment at the edges of the format, where
-        # the reference cuts it 1.5 pixels beyond them (a constant of no
-        # documented meaning; the maintainer's decision on #542, 2026-12-11).
+        # The edges of the Source: the reference keeps the outermost columns of
+        # the Source within the format in place along x (u = 0 at x1 and x2 -
+        # 1) and the outermost rows along y (v = 0 at y1 and y2 - 1), in the
+        # blur and in Blur UV (the plug-in's rule, from "VectorBlur: Scatter
+        # keeps the edges of the Source in place (#559)", removed in 4bbf6580),
+        # which fills the band that inward vectors leave empty but draws a
+        # sharp line along the edges while the inside blurs. The plug-in moves
+        # every pixel alike, and a pixel that receives nothing keeps the
+        # Source. Its segments are also cut at the edges of the format, not 1.5
+        # pixels beyond (see the cut above). These cases put vectors on or
+        # across the edges: 6.25, 3.23, 3.47, 0.444, 1.59, 4.1, 2.03, 0.232 and
+        # 0.312 on vb_edges and the impulses; 2.51, 2.51, 1.01, 3.17, 1.3, 4.33
+        # and 3.68 on vb_rand with one vector.
         ("VectorBlur2 uniform, vb_edges", None),
         ("VectorBlur2 uniform, scale 2, vb_edges", None),
         ("VectorBlur2 uniform, scale 1.3, vb_edges", None),
@@ -6660,13 +6717,18 @@ KNOWN = {
          None),
         ("VectorBlur2 gaussian, scale 2, offset 0, before x = 29, constant 5 0, vb_rand",
          None),
-        # VectorBlur2, the alpha (uv alpha; the maintainer's decision on #542,
-        # 2026-12-11): the docs describe it as the channel the vectors are
-        # premultiplied by. The reference also weighs each pixel's colour by
-        # it (not the divisor of normalize), so the result is multiplied by
-        # the alpha even at Motion Amount 0, and the constant 0 gives black.
-        # The plug-in only divides the vectors by it: the colours are not
-        # weighed, and Motion Amount 0 gives the Source back.
+        # The alpha (uv alpha, #559): the docs describe it as the channel the
+        # vectors are premultiplied by. The reference also weighs each pixel's
+        # colour by it: each tap adds w * alpha * colour to the colour and w to
+        # the normalize divisor, so the result is multiplied by the alpha even
+        # at Motion Amount 0, a pixel of alpha 0 or below brings its weight but
+        # no colour, and the constant 0 gives black (the plug-in's rule, from
+        # "VectorBlur: Scatter uses the alpha as the reference's current node
+        # does", with isIdentity's "dropsPixels" from "VectorBlur: Scatter with
+        # an Alpha channel drops the pixels of alpha 0 at Scale 0 too": no
+        # identity at Motion Amount 0 with an alpha other than the constant 1;
+        # both removed in a67fac5e). The plug-in only divides the vectors by
+        # it: 2.25, 1.23, 2, 1.85, 2, 1.67, 1.67 and 0.556.
         ("VectorBlur2 alpha, uvblock_premult", None),
         ("VectorBlur2 alpha, uniform, vb_rand", None),
         ("VectorBlur2 alpha, uv_offset 1 -0.5, vb_sparse", None),
@@ -6675,16 +6737,20 @@ KNOWN = {
         ("VectorBlur2 alpha, vb_rand_box", None),
         ("VectorBlur2 alpha, vb_rand_box5", None),
         ("VectorBlur2 soft_lines, uniform, alpha, vb_rand", None),
-        # VectorBlur2, Blur UV at a Shutter Offset other than -0.5 (the
-        # maintainer's decision on #542, 2026-12-11): the reference spreads
-        # each vector over the shutter's part of it, then blurs the colours
-        # along the opposite of the blurred vectors, so the blur goes the
-        # other way (at -0.5, the segments are centred and the direction
-        # does not show); with invert_uv, it blurs along them. The plug-in
-        # blurs along the vectors without Invert UV, and Invert UV inverts
-        # them before Blur UV, as the docs describe. Linear at offset 0 also
-        # spreads the vectors in a way that was not decoded (the plug-in
-        # centres it on the pixel, as at -0.5).
+        # Blur UV at a Shutter Offset other than -0.5: the reference
+        # spreads each vector (Uniform) over the shutter's part of it,
+        # v * [offset, offset + 1], then blurs the colours along the
+        # opposite of the blurred vectors, so the blur goes the other way
+        # (at -0.5 the segments are centred and the direction does not
+        # show); with invert_uv, it blurs along them. The plug-in blurs
+        # along the vectors without Invert UV, and Invert UV inverts them
+        # before Blur UV, as the docs describe (8a03f123): 6.82 and 7.38
+        # (Uniform). The plug-in's Uniform result matches the reference's
+        # invert_uv result within 0.0627, next to the right edge of the
+        # compared region, and 9.1e-4 inside, not decoded (the twin "...,
+        # bound" passes at 0.07). Linear at offset 0 spreads the vectors in
+        # a way that was not decoded (the plug-in centres it on the pixel,
+        # as at -0.5): 5.65, 5.39 and 7.27.
         ("VectorBlur2 blur_uv uniform, offset 0, vb_rand", None),
         ("VectorBlur2 blur_uv linear, offset 0, vb_rand", None),
         ("VectorBlur2 blur_uv uniform, offset 0, vb_rand, against invert_uv",
