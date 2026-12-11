@@ -86,10 +86,10 @@ enum TypeEnum
 #define kParamHoldout "holdout"
 #define kParamHoldoutLabel "Holdout"
 #define kParamHoldoutHint "Zoom: the samples that fall on a pixel where this channel of the Source is not zero are " \
-    "left out, and the smear goes on towards the centre to replace them, and past it, but it stops on a row one " \
-    "pixel or more past the centre: the samples that are not replaced count as black. With a negative Length, the " \
-    "smear goes on away from the centre, but not more than Length rows above or below the pixel (Length rounded " \
-    "down above it, up below it). A channel that the Source does not have holds nothing."
+    "left out, and the smear goes on towards the centre to replace them, and past it, but not more than one pixel " \
+    "past the centre: the samples that are not replaced count as black. With a negative Length, the smear goes on " \
+    "away from the centre, but not more than Length away from the pixel. A channel that the Source does not have " \
+    "holds nothing."
 #define kParamHoldoutOptionNone "None", "No holdout.", "none"
 #define kParamHoldoutOptionR "R", "The red channel of the Source.", "r"
 #define kParamHoldoutOptionG "G", "The green channel of the Source.", "g"
@@ -152,10 +152,9 @@ enum HoldoutEnum
 #define kParamPixelOffsetLabel "Pixel Offset"
 #define kParamPixelOffsetHint "Zoom: the first samples of each pixel, as many as the whole part of this value, count " \
     "as black (the pixels closer to the centre than one step are kept). A negative value adds as many samples " \
-    "before the pixel, on the other side from the centre (towards it with a negative Length), except those on a " \
-    "row past the row of the pixel; the mean is still divided by the number of samples without them, so the " \
-    "result can be brighter than the Source. With a holdout, they count as samples: the smear then takes as " \
-    "many more."
+    "before the pixel, on the other side from the centre (towards it with a negative Length); the mean is still " \
+    "divided by the number of samples without them, so the result can be brighter than the Source. With a " \
+    "holdout, they count as samples: the smear then takes as many more."
 
 #ifdef OFX_EXTENSIONS_NATRON
 #define kParamProcessR kNatronOfxParamProcessR
@@ -290,7 +289,6 @@ struct DirBlur2Settings
     double spread = 0.; // Linear, Zoom above kMaxSamples: the distance between two samples (0: 1 / samples)
     double length = 0.; // Zoom: the length (divided by Quality, positive), in pixels of the image being rendered
     bool outward = false; // Zoom: away from the centre (a negative Length)
-    int rowsBelow = 0, rowsAbove = 0; // Zoom away from the centre, with a holdout: the rows that it reads
     double samples = 1.; // per pixel, or per degree
     int skip = 0; // Zoom: the number of first samples that count as black
     HoldoutEnum holdout = eHoldoutNone; // Zoom
@@ -462,9 +460,9 @@ private:
     }
 
     // Zoom: the samples go back towards the centre (away from it with a negative Length). With a holdout, the
-    // samples on held pixels are left out and the walk goes on, until it has the number of samples or reaches a
-    // row one pixel or more past the centre (vertically); away from the centre, until it has the number of samples
-    // or leaves the rows rowsBelow below to rowsAbove above the pixel.
+    // samples on held pixels are left out and the walk goes on, until it has the number of samples or is more
+    // than one pixel past the centre, along the ray; away from the centre, until it has the number of samples or
+    // is more than Length away from the pixel.
     int zoom(int x,
              int y,
              int holdout,
@@ -501,15 +499,13 @@ private:
         }
         // A negative Pixel Offset adds as many samples before the pixel (k < 0, on the other side from the centre,
         // or towards it with a negative Length); they do not change the divisor, so the result may be brighter
-        // than the Source. They are left out on a row past the row of the pixel, away from the centre; with a
-        // negative Length, also past the row Length - 1 beyond the centre (or Length beyond the pixel, if that is
-        // farther). The holdout does not stop the walk on them. With a holdout, these samples count towards the
-        // number of samples (those on a row left out count, those on a held pixel do not), which is then n plus
-        // their number.
+        // than the Source. The holdout does not stop the walk on them. With a holdout, these samples count towards
+        // the number of samples (those on a held pixel do not), which is then n plus their number.
         const bool countBefore = (holdout >= 0) && (_s.skip < 0);
         const int wanted = countBefore ? n - _s.skip : n;
-        const double rowFar = _s.outward ? (std::max)(_s.zcy + _s.length - 1., y + _s.length) : 0.;
-        const double rowNear = _s.outward ? (std::min)(_s.zcy - _s.length - 1., y - _s.length) : 0.;
+        // with a holdout, how far along the ray the walk may go: one pixel past the centre, or Length away from
+        // the pixel
+        const double tMax = _s.outward ? _s.length : len + 1.;
         int taken = 0;
         for (int k = (std::min)(0, _s.skip); (k < 0 || taken < wanted) && k < kMaxWalk; ++k) {
             if ( (k >= 0) && (k < _s.skip) ) {
@@ -517,30 +513,11 @@ private:
                 continue;
             }
             const double t = (spread > 0.) ? k * spread : k / _s.samples;
+            if ( (holdout >= 0) && (t > tMax) ) {
+                break; // too far along the ray
+            }
             const double px = x - t * dx;
             const double py = y - t * dy;
-            const double ry = std::nearbyint(py);
-            if ( (holdout >= 0) && (k >= 0) ) {
-                const double dRow = ry - _s.zcy;
-                if ( (dRow * vy < 0.) && (std::fabs(dRow) >= 1.) ) {
-                    break; // past the centre
-                }
-                if ( _s.outward && ( (ry < y - _s.rowsBelow) || (y + _s.rowsAbove < ry) ) ) {
-                    break; // too many rows away
-                }
-            }
-            if (k < 0) {
-                bool leftOut = (ry - y) * vy > 0.;
-                if (_s.outward) {
-                    leftOut = leftOut || ( (vy < 0.) ? (ry > rowFar) : (ry < rowNear) );
-                }
-                if (leftOut) {
-                    if (countBefore) {
-                        ++taken;
-                    }
-                    continue;
-                }
-            }
             const PIX* p = sourcePixel(px, py);
             if ( (holdout >= 0) && p && (p[holdout] != 0) ) {
                 continue;
@@ -997,8 +974,6 @@ DirBlur2Plugin::setupAndProcess(DirBlur2ProcessorBase &processor,
     }
     if (s.type == eTypeZoom) {
         s.outward = negative;
-        s.rowsBelow = (int)(std::min)( 1e9, std::ceil(lengthPixels) );
-        s.rowsAbove = (int)(std::min)( 1e9, std::floor(lengthPixels) );
         // shorter than one step: the pixel itself, whatever Pixel Offset and Holdout are
         if (count >= 1.) {
             s.skip = pixelOffsetSamples(time, args.renderScale.x);

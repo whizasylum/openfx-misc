@@ -380,6 +380,9 @@ pfm("dirblur2ho.pfm", 128, 96,
 # DirBlur2's channels that are not blurred)
 pfm("dirblur2a.pfm", 64, 48, lambda x, y, c: 0.5)
 pfm("dirblur2a.alpha.pfm", 64, 48, lambda x, y, c: (x + 0.5) / 64., 1)
+# dirblur2hw.pfm: 48x48 PF, red 1 for 5 <= x < 25 (held by a Holdout on R), green 0.5 for x >= 25, blue 0 (for
+# DirBlur2's Holdout walk along a horizontal ray)
+pfm("dirblur2hw.pfm", 48, 48, lambda x, y, c: (1. if 5 <= x < 25 else 0., 0.5 if x >= 25 else 0., 0.)[c])
 EOF2
 
 # check REPORT DEPTH EXPECT [CLIP=CRC32...]: check the --report JSON file of a
@@ -2898,6 +2901,12 @@ tests=(
     "DirBlur2 Linear alpha kept|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=0.5,0.5,0.5,0.5||-i Source=file:dirblur2a.pfm+dirblur2a.alpha.pfm type=Linear length=20 angle=90 --frames 0 --window 0,0,64,48"
     "DirBlur2 Linear Target on Center|net.sf.openfx.DirBlur2|filter|float|identity||-i Source=checker:4 type=Linear useTarget=1 center=100,100 target=100,100 length=20"
     "DirBlur2 Pixel Aspect 0|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=0,0,0,1||-i Source=file:hstep.pfm type=Linear length=10 angle=270 pixelAspect=0 --frames 0 --window 300,288,301,289"
+    # Zoom, Pixel Offset -2 on a white solid, a pixel 200 rows above the centre (a vertical ray): the 2 added
+    # samples are kept, 7 samples divided by 5, 1.4. Zoom, Holdout R on dirblur2hw.pfm, a horizontal ray from x = 10
+    # to the centre at x = 20: every pixel up to one pixel past the centre is held, so the walk stops with no sample,
+    # 0 (the held pixels end at x = 25, and the green beyond is not reached)
+    "DirBlur2 negative pixel offset vertical|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=1.4,1.4,1.4,1||-i Source=solid:1,1,1,1 center=384,100 length=5 pixelOffset=-2 --frames 0 --window 360,300,361,301"
+    "DirBlur2 holdout horizontal stop|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=0,0,0,1||-i Source=file:dirblur2hw.pfm holdout=R center=21.3333333,24 length=5 --frames 0 --window 10,24,11,25"
     # SupportExt#185: with Mix < 1 and no mask, the RoD of TransformMasked and CornerPinMasked was the
     # transformed one, without the source, which the output blends with, and the RoI did not fetch
     # the source under the output. Translated by 200 (187.5 pixels at the PAR 768/720), the output is

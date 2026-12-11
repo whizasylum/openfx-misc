@@ -8105,6 +8105,50 @@ KNOWN = {
         ("DirBlur radial, PixelAspect 0", None),
         ("DirBlur radial, centre on a pixel, PixelAspect 0", None),
         ("DirBlur linear, PixelAspect 0", None),
+        # - With Zoom and a negative Pixel Offset, the reference adds as many
+        #   samples beyond each pixel, but drops those on a row farther from
+        #   the centre than the pixel's row and, with a negative Length, those
+        #   past the row Length - 1 beyond the centre, so the added samples
+        #   show only on near-horizontal rays. DirBlur2 keeps every added
+        #   sample; like the reference, it divides by the number of samples
+        #   with a Pixel Offset of 0, so the result can be brighter than the
+        #   Source. The row rule depends on the orientation: rotating the
+        #   input by 90 degrees changes the result, not just its position.
+        #   For example, on a white solid with Zoom, Length 5 and Pixel
+        #   Offset -2, a pixel 200 rows above the centre is 1 in the
+        #   reference and 1.4 in DirBlur2.
+        ("DirBlur zoom, pixeloffset -1", None),
+        ("DirBlur zoom, pixeloffset -5.5", None),
+        ("DirBlur zoom, length -5, pixeloffset -10", None),
+        ("DirBlur zoom, length -2, pixeloffset -10", None),
+        # - With Zoom and a Holdout, the reference goes on smearing past the
+        #   centre to replace held samples, and stops on the first row one
+        #   pixel or more past the centre, so on a horizontal ray it never
+        #   stops before the edge of the image; with a negative Length, it
+        #   stops Length rows above (rounded down) or below (rounded up) the
+        #   pixel. DirBlur2 stops at the same distances measured along the
+        #   ray. The row stop depends on the ray's orientation, and is
+        #   asymmetric between up and down. For example, with Holdout R on
+        #   rendertest.sh's dirblur2hw input, a pixel on a horizontal ray
+        #   smears on past the held pixels to the green in the reference
+        #   (0.5 in G), and DirBlur2 stops one pixel past the centre (0).
+        #   The cases with a negative Pixel Offset also show the row rule
+        #   above.
+        ("DirBlur zoom, holdout alpha", None),
+        ("DirBlur zoom, holdout red, samples 3", None),
+        ("DirBlur zoom, holdout alpha, length 20", None),
+        ("DirBlur zoom, length -5.5, holdout alpha", None),
+        ("DirBlur zoom, length -6, holdout alpha, samples 2", None),
+        ("DirBlur zoom, holdout green", None),
+        ("DirBlur zoom, holdout blue", None),
+        ("DirBlur zoom, holdout alpha, centre between rows", None),
+        ("DirBlur zoom, holdout alpha, PixelAspect -1", None),
+        ("DirBlur zoom, holdout alpha, PixelAspect -0.5", None),
+        ("DirBlur zoom, length -5, holdout alpha, pixeloffset -8", None),
+        ("DirBlur zoom, length -2, holdout alpha, pixeloffset -3", None),
+        ("DirBlur zoom, holdout alpha, pixeloffset -3", None),
+        ("DirBlur zoom, holdout red, length 6.1, pixeloffset -1, samples "
+         "3", None),
         # HistEQCImg, Mode Fraction: a brightness of 0 or less is shifted (the
         # same amount added to R, G and B, as our hint says), where the
         # reference outputs a grey that loses the colour; and a mask between
