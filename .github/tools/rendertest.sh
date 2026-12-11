@@ -2936,6 +2936,10 @@ tests=(
     # holds them (it stopped 4 pixels from the Source on those sides)
     "DirBlur2 Zoom region left|net.sf.openfx.DirBlur2|filter|float|bounds=-5,24,-4,25+tol=1e-6+mean=0.05,0.05,0.05,0||-i Source=file:dirblur2a.pfm -i Mask=none length=5 samples=10 center=213.3333333,24 --frames 0 --window -5,24,-4,25"
     "DirBlur2 Zoom region bottom|net.sf.openfx.DirBlur2|filter|float|bounds=10,-5,11,-4+tol=1e-6+mean=0.05,0.05,0.05,0||-i Source=file:dirblur2a.pfm -i Mask=none length=5 samples=10 center=10.6666667,200 --frames 0 --window 10,-5,11,-4"
+    # Linear, Length 5, Angle 270 (to the left), on dirblur2a.pfm (64x48 from 0, 0): the region grows by 6 pixels
+    # (the length rounded down, plus one) along x and by 1 along y, as at any angle (it grew by 5 and 0, from Angle
+    # - 270 degrees); the render window, the region clipped to the project, starts at 0, 0
+    "DirBlur2 Linear region angle 270|net.sf.openfx.DirBlur2|filter|float|bounds=0,0,70,49||-i Source=file:dirblur2a.pfm -i Mask=none type=Linear length=5 angle=270 --frames 0"
     # DirBlur2Bare (obsolete): Quality only divides Length and Center, at full resolution: Length 0 is an
     # identity (DirBlur2 shrinks and enlarges, above), and Length 10 with Quality 2 takes 5 samples, the first one
     # black with Pixel Offset 1 (0.8; 10 samples would give 0.9)

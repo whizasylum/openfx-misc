@@ -5908,15 +5908,16 @@ def _db(name, knobs, node="DirBlur", **kwargs):
 def _db_rod(name, knobs, **kwargs):
     """A DirBlur2Bare case that compares the regions of definition (bbox).
 
-    Zoom's may be larger than the reference's, never smaller ("encloses"):
-    DirBlur2 grows the Source by the reach of the samples, the same on every
-    side, where the reference's is one pixel smaller than that at the bottom
-    left, even though its samples read the Source there (the maintainer's
-    decision of 2026-12-11).
+    Zoom's and Linear's may be larger than the reference's, never smaller
+    ("encloses"): DirBlur2 grows the Source by the reach of the samples, the
+    same on every side, plus one pixel, where the reference's Zoom is one
+    pixel smaller than that at the bottom left, even though its samples
+    read the Source there, and its Linear is rounded to its own residues
+    (the maintainer's decisions of 2026-12-10 and 2026-12-11).
     """
-    zoom = not name.startswith(("radial", "linear"))
+    grows = not name.startswith("radial")
     return _db(name + ", RoD", knobs,
-               **dict(dict(compare="rod", tolerance=1e-6, encloses=zoom),
+               **dict(dict(compare="rod", tolerance=1e-6, encloses=grows),
                       **kwargs))
 
 
@@ -6266,12 +6267,8 @@ CASES += [
             dict(_DB_RAD, BlurCenter=[16, 16]), **_DB_BIG),
     _db_rod("linear, defaults", _DB_LIN),
     _db_rod("linear, length 0", dict(_DB_LIN, BlurLength=0)),
-    # (tolerance 1 pixel: the pad is rounded up from a length that is a whole
-    # number up to rounding, so the region may be one pixel larger than the
-    # reference's, never smaller: the maintainer's decision of 2026-12-10)
     _db_rod("linear, length 100, angle 30",
-            dict(_DB_LIN, BlurLength=100, BlurAngle=30),
-        tolerance=1),
+            dict(_DB_LIN, BlurLength=100, BlurAngle=30)),
     _db_rod("linear, angle 0", dict(_DB_LIN, BlurAngle=0)),
     _db_rod("linear, angle 90", dict(_DB_LIN, BlurAngle=90)),
     _db_rod("linear, angle 270", dict(_DB_LIN, BlurAngle=270)),
@@ -6338,12 +6335,8 @@ CASES += [
     # --- Lengths and Samples beyond the sliders, fractional Samples (the
     # samples are 1 / Samples apart; below 1, one per pixel)
     _db("linear, length 2000", dict(_DB_LIN, BlurLength=2000, BlurAngle=30)),
-    # (tolerance 1 pixel: the pad is rounded up from a length that is a whole
-    # number up to rounding, so the region may be one pixel larger than the
-    # reference's, never smaller: the maintainer's decision of 2026-12-10)
     _db_rod("linear, length 2000, angle 30",
-            dict(_DB_LIN, BlurLength=2000, BlurAngle=30),
-        tolerance=1),
+            dict(_DB_LIN, BlurLength=2000, BlurAngle=30)),
     # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
     # bit-exact match)
     _db("linear, samples 100", dict(_DB_LIN, BlurLength=2, Samples=100),

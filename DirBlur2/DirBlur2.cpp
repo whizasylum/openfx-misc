@@ -1052,13 +1052,11 @@ private:
     }
 
     // Linear: the unit direction of the blur in pixels (y up, before Pixel Aspect), false if there is none (Use
-    // Target with Target on Center). For the region of definition (forRoD), the direction of Angle is computed
-    // from Angle - 270 degrees, which sets its borders at the multiples of 90 degrees.
+    // Target with Target on Center)
     bool linearDirection(double time,
                          double par,
                          double* dx,
-                         double* dy,
-                         bool forRoD = false) const
+                         double* dy) const
     {
         if ( _useTarget->getValueAtTime(time) ) {
             const OfxPointD center = _center->getValueAtTime(time);
@@ -1073,10 +1071,6 @@ private:
             }
             *dx /= d;
             *dy /= d;
-        } else if (forRoD) {
-            const double a = (_angle->getValueAtTime(time) - 270.) * kDegToRad;
-            *dx = -std::cos(a); // the sine of Angle
-            *dy = std::sin(a); // its cosine
         } else {
             const double a = _angle->getValueAtTime(time) * kDegToRad;
             *dx = std::sin(a); // 0: up, 90: right
@@ -1525,7 +1519,8 @@ DirBlur2Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
 }
 
 // The region of the Source src (pixels of the image the blur is done on, at the render scale renderScale, Length lq
-// and the centre c in those pixels), grown: Linear by the length of the blur along each axis, rounded up; Zoom, with
+// and the centre c in those pixels), grown: Linear by the length of the blur along each axis, rounded down, plus one
+// pixel; Zoom, with
 // the pixels around the centre, by the reach of the samples (see below), the same on every side; Radial to the box
 // of the circle around the centre through the farthest corner of the Source, plus one pixel. Length 0: the region
 // of the Source. A negative Length grows Linear and Radial as the positive one.
@@ -1544,9 +1539,10 @@ DirBlur2Plugin::blurRod(double time,
     switch ( (TypeEnum)_type->getValueAtTime(time) ) {
     case eTypeLinear: {
         double dx = 0., dy = 0.;
-        if ( linearDirection(time, par, &dx, &dy, /*forRoD=*/true) ) {
-            const double padX = std::ceil( std::fabs(lq * dx) );
-            const double padY = std::ceil( std::fabs(lq * dy) );
+        if ( linearDirection(time, par, &dx, &dy) ) {
+            // (plus one pixel: the length along an axis may be a whole number only up to rounding)
+            const double padX = std::floor( std::fabs(lq * dx) ) + 1.;
+            const double padY = std::floor( std::fabs(lq * dy) ) + 1.;
             r.x1 -= padX;
             r.x2 += padX;
             r.y1 -= padY;
