@@ -337,10 +337,10 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 
 #define kParamErodeQuality "quality"
 #define kParamErodeQualityLabel "Quality"
-#define kParamErodeQualityHint "Above a blur width of about Quality pixels (twice the size), the blur is computed on the image reduced by an integer factor, then enlarged: lower values are faster and give a softer, slightly shifted edge. The reduction factor grows by one for every Quality pixels of blur width."
+#define kParamErodeQualityHint "Above a blur width of about Quality pixels (twice the size), the blur is computed on the image reduced by an integer factor, then enlarged: lower values are faster and give a softer edge. The reduction factor grows by one for every Quality pixels of blur width."
 #define kParamErodeQualityDefault 15
 // Blur version 5: the same parameter, for the FIR Gaussian, Box, Triangle and Quadratic filters
-#define kParamBlurQualityHint "With the FIR Gaussian, Box, Triangle and Quadratic filters, above a size of about Quality pixels, the blur is computed on the image reduced by an integer factor, then enlarged by linear interpolation: lower values are faster, and give a softer result, shifted by up to half a reduced pixel. The reduction factor grows by one for every Quality pixels of size. With an even factor, the last pixels before the end of the input are enlarged from the centres of the reduced pixels. At a reduced render scale, the factor comes from the scaled size. Above 0, Box, Triangle and Quadratic are also the continuous filter sampled at the pixels, at any size (Box: with partly covered end pixels; Quadratic: a quadratic B-spline). 0 never reduces the image, and keeps Box, Triangle and Quadratic made of box filters. The other filters and the derivatives ignore it."
+#define kParamBlurQualityHint "With the FIR Gaussian, Box, Triangle and Quadratic filters, above a size of about Quality pixels, the blur is computed on the image reduced by an integer factor, then enlarged by linear interpolation: lower values are faster, and give a softer result. The reduction factor grows by one for every Quality pixels of size. With an even factor, the last pixels before the end of the input are enlarged from the centres of the reduced pixels. At a reduced render scale, the factor comes from the scaled size. Above 0, Box, Triangle and Quadratic are also the continuous filter sampled at the pixels, at any size (Box: with partly covered end pixels; Quadratic: a quadratic B-spline). 0 never reduces the image, and keeps Box, Triangle and Quadratic made of box filters. The other filters and the derivatives ignore it."
 #define kParamBlurQualityDefault 15
 
 #define kParamErodeBlur "blur"
@@ -1658,8 +1658,8 @@ floorDiv(std::ptrdiff_t a,
 // factor f (erodeBlurQualityFactor() for ErodeBlur). With f > 1, each line is reduced by averaging blocks of f pixels
 // (aligned on the multiples of f of the pixel coordinates, the pixels outside the source region
 // [rod0, rod1) repeating the nearest one), blurred by the FIR Gaussian of size/f (the reduced line repeating
-// its end values), then enlarged by linear interpolation: along x, pixel X takes the reduced value at
-// (X - floor(f/2))/f; along y, pixel Y takes it at (Y + 0.5)/f - 0.5. origin is the pixel coordinate of the
+// its end values), then enlarged by linear interpolation: pixel X takes the reduced value at (X + 0.5)/f - 0.5,
+// the position of its centre in the reduced line, along both axes. origin is the pixel coordinate of the
 // first sample of the lines. Returns false if aborted() returned true.
 // Blur version 5 reads outside the source region otherwise: the nearest pixel is repeated before the
 // reduction, so that the reduced pixels outside the region have its value, not that of the last block
@@ -1732,7 +1732,7 @@ erodeBlurAxis(cimg_library::CImg<cimgpix_t>& img,
         if (Xi >= tailStart && Xi <= lastPixel) {
             return (lastPixel == tailStart) ? static_cast<double>(kTail) : (X + 0.5) / f - 0.5;
         }
-        return (axis == Axis::eX) ? (X - f / 2) / f : (X + 0.5) / f - 0.5;
+        return (X + 0.5) / f - 0.5;
     };
     auto clampLow = [&](std::ptrdiff_t k) -> std::ptrdiff_t {
         return (boundary == eReducedBoundaryNearestBlock) ? (std::min)( (std::max)(k, lowMin), lowMax ) : k;
