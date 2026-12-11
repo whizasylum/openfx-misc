@@ -3092,16 +3092,16 @@ tests=(
     # The Bladed filter's setup: Inner Brightness (0.8) at the center, and its catadioptric hole.
     "CImgZDefocus bladed filter shape setup|net.sf.cimg.CImgZDefocus|general|float|tol=1e-6+mean=0.8,0.8,0.8,0.8||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none output=3 filterType=1 --window 127,127,128,128"
     "CImgZDefocus bladed catadioptric hole|net.sf.cimg.CImgZDefocus|general|float|tol=1e-6+mean=0,0,0,0||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none output=3 filterType=1 catadioptric=1 --window 127,127,128,128"
-    # Image filter, Impulse, on a constant 16 x 8 Filter, at a blur radius
-    # of 10 (the level radius 10.09): the Filter's larger dimension becomes 2*floor(10.09) = 20
-    # pixels (its first and last pixel centers 19 pixels apart), the other one 10, so the impulse
-    # gives a box of 21 x 11 pixels of 1/231, centered (x 22 to 42, y 19 to 29)
+    # Image filter, Impulse, on a constant 16 x 8 Filter, at a blur radius of 10 (the level radius
+    # 10.09): the Filter's larger dimension spans 2*10.09 = 20.18 pixels (1.261 pixels per Filter
+    # pixel), the other one 10.09, and each kernel pixel samples the nearest Filter pixel, so the
+    # impulse gives a box of 21 x 11 pixels of 1/231, centered (x 22 to 42, y 19 to 29)
     "CImgZDefocus image, impulse, constant Filter|net.sf.cimg.CImgZDefocus|general|float|max=0.004329,0.004329,0.004329,1+tol=1e-6||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=file:white16x8.pfm@8,12 -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=20 maxSize=40 filterType=2 imageFilter=0"
     "CImgZDefocus image, impulse, constant Filter, box corner|net.sf.cimg.CImgZDefocus|general|float|tol=1e-6+mean=0.004329,0.004329,0.004329,1||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=file:white16x8.pfm@8,12 -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=20 maxSize=40 filterType=2 imageFilter=0 --window 42,29,43,30"
     "CImgZDefocus image, impulse, constant Filter, beyond the box|net.sf.cimg.CImgZDefocus|general|float|tol=1e-6+mean=0,0,0,1||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=file:white16x8.pfm@8,12 -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=20 maxSize=40 filterType=2 imageFilter=0 --window 43,24,44,25"
-    # Lanczos6 rings below 0 beyond the edges of the resampled Filter (-0.000461 at 43,28, 132
-    # pixels below -1e-6), and Clamp Image Filter clamps the kernel to 0
-    "CImgZDefocus image, Lanczos6, ringing|net.sf.cimg.CImgZDefocus|general|float|tol=1e-6+mean=-0.000461,-0.000461,-0.000461,1||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=file:white16x8.pfm@8,12 -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=20 maxSize=40 filterType=2 imageFilter=10 --window 43,28,44,29"
+    # Lanczos6 rings below 0 beyond the edges of the resampled Filter (-0.000525 at 43,28), and
+    # Clamp Image Filter clamps the kernel to 0
+    "CImgZDefocus image, Lanczos6, ringing|net.sf.cimg.CImgZDefocus|general|float|tol=1e-6+mean=-0.000525,-0.000525,-0.000525,1||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=file:white16x8.pfm@8,12 -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=20 maxSize=40 filterType=2 imageFilter=10 --window 43,28,44,29"
     "CImgZDefocus image, Lanczos6, Clamp Image Filter|net.sf.cimg.CImgZDefocus|general|float|range=-1e-6,1||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=file:white16x8.pfm@8,12 -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=20 maxSize=40 filterType=2 imageFilter=10 clampImageFilter=1"
     # A Mask of 0: the Source is unchanged (the impulse keeps its peak of 1)
     "CImgZDefocus mask 0|net.sf.cimg.CImgZDefocus|general|float|max=1,1,1,1+tol=1e-6||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=solid:0,0,0,0"

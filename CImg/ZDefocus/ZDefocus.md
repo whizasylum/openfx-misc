@@ -768,21 +768,20 @@ the Source is blurred with the same channel of the Filter, and the slice masks w
 Channel) within its region of definition, centered on its center, and normalized. Level 0 is
 not blurred when its radius is at most 0.57 in canonical units (always with the automatic
 spacing), whatever the filter, and its in-focus pixels never are (only by Blur Inside). For a
-blur radius r (in pixels along both axes, whatever the pixel aspect ratio), the larger dimension
-of the Filter becomes 2*floor(r) pixels and the other one in proportion, rounded to an even
-number, with r the radius of the level; the centers of the first and last Filter pixels go to
-those of the kernel, and the Filter is resampled with Image Filter (widened by the ratio when the
-kernel is smaller than the Filter), then clamped to 0 with Clamp Image Filter. The reference's kernel is about half a
-pixel off its center (7.3), and its size also depends on the size of the Filter: at a blur
-radius of 10 (a level from 9.70 to 10.48), with a constant Filter and Impulse, the larger
-dimension of the kernel is as follows (in pixels: the extent of the non-zero weights, for both;
-the nominal size of ours is 2*floor(r) = 20 whatever the Filter, and its extent varies only with
-how the Filter's pixels are resampled; a documented difference):
+blur radius r (in pixels along both axes, whatever the pixel aspect ratio), the Filter is scaled
+so that its larger dimension spans 2r pixels (the other one in proportion), with r the radius of
+the level, so that the kernel size follows the blur radius continuously; its center goes to the
+kernel center, and it is resampled with Image Filter (widened by the ratio when the kernel is
+smaller than the Filter), then clamped to 0 with Clamp Image Filter. The reference's kernel is
+about half a pixel off its center (7.3), and its size goes in steps and depends on the size of
+the Filter: at a blur radius of 10 (a level from 9.70 to 10.48), with a constant Filter and
+Impulse, the larger dimension of its kernel is as follows (in pixels: the extent of the non-zero
+weights; ours is 21 whatever the size of the Filter, the pixels whose centers are within the
+radius 10.09; a documented difference):
 
 | Filter | 16 | 17 | 20 | 30 | 40 | 48 |
 |---|---|---|---|---|---|---|
 | reference | 18 | 19 | 18 | 18 | 20 | 20 |
-| ours | 21 | 20 | 19 | 21 | 19 | 19 |
 
 What we have that the reference node's controls do not offer: the coverage normalization that avoids
 dark halos behind in-focus foregrounds, a large-kernel FFT path, and a focus point read at render

@@ -1014,23 +1014,12 @@ weightSpans(const CImg<double>& w)
     return spans;
 }
 
-// The size of the kernel of a Filter dimension of n pixels, for the blur radius r in pixels along
-// it, when the larger Filter dimension has m pixels: the larger
-// dimension is 2*floor(r) pixels, and the other one in proportion, rounded to an even number. As
-// the reference's renders (an even number of pixels).
-int
-imageKernelSize(int n,
-                int m,
-                double r)
-{
-    return 2 * static_cast<int>( std::floor(std::floor(r) * n / m + 0.5) );
-}
-
-// The kernel of the Filter image k for the blur radii (rx, ry) in pixels: it has imageKernelSize()
-// pixels, the centers of the first and last pixels of k are those of the kernel, and k is
-// resampled with the filter. The reference's kernels have the same size and, having an even
-// number of pixels, are off by half a pixel to the bottom left of the blurred pixel (a reference
-// defect): they are centered here, so these kernels are the reference's shifted by half a pixel.
+// The kernel of the Filter image k for the blur radii (rx, ry) in pixels: k is scaled so that its
+// larger dimension spans twice the blur radius (2*rx pixels along x if it is its width, 2*ry along
+// y if it is its height), the other one in proportion, its center on the kernel center, and it is
+// resampled with the filter. The size follows the blur radius continuously. (The reference's
+// kernel is half a pixel off its center, to the bottom left of the blurred pixel, and its size goes
+// in steps of two pixels: neither is copied, see tests/nuke.)
 CImg<cimgpix_t>
 resizeImageKernel(const CImg<cimgpix_t>& k,
                   double rx,
@@ -1040,22 +1029,17 @@ resizeImageKernel(const CImg<cimgpix_t>& k,
     const int kw = k.width();
     const int kh = k.height();
     const double m = (std::max)(kw, kh);
-    // the radii of the two dimensions of k, in kernel pixels
-    const int nx = imageKernelSize(kw, static_cast<int>(m), rx);
-    const int ny = imageKernelSize(kh, static_cast<int>(m), ry);
-    if ( (nx < 2) && (ny < 2) ) {
-        return CImg<cimgpix_t>(1, 1, 1, 1, 1); // less than a pixel: no blur
-    }
-    // the first and last pixel centers of k on those of the kernel
-    const double sx = ( (nx >= 2) && (kw >= 2) ) ? (nx - 1.) / (kw - 1.) : 1. / kw;
-    const double sy = ( (ny >= 2) && (kh >= 2) ) ? (ny - 1.) / (kh - 1.) : 1. / kh;
-    // up to the reach of the filter, but within the blur padding (see blurPadding())
-    const double reach = ofxsFilterRadius(f.filter);
-    const int hx = (std::min)( static_cast<int>( std::ceil( (std::max)(0, nx - 1) / 2. + reach * (std::max)(1., sx) ) ), blurPadding(rx) );
-    const int hy = (std::min)( static_cast<int>( std::ceil( (std::max)(0, ny - 1) / 2. + reach * (std::max)(1., sy) ) ), blurPadding(ry) );
+    // the scales, in kernel pixels per Filter pixel
+    const double sx = 2. * rx / m;
+    const double sy = 2. * ry / m;
     if ( !(sx > 0.) || !(sy > 0.) ) {
         return CImg<cimgpix_t>();
     }
+    // the scaled Filter, up to the reach of the filter, but within the blur padding (see
+    // blurPadding())
+    const double reach = ofxsFilterRadius(f.filter);
+    const int hx = (std::min)( static_cast<int>( std::ceil( 0.5 * kw * sx + reach * (std::max)(1., sx) ) ), blurPadding(rx) );
+    const int hy = (std::min)( static_cast<int>( std::ceil( 0.5 * kh * sy + reach * (std::max)(1., sy) ) ), blurPadding(ry) );
     const CImg<double> wx = resampleWeights(kw, hx, sx, f.filter);
     const CImg<double> wy = resampleWeights(kh, hy, sy, f.filter);
     // out = wy * k * wx^T, in two passes, over the few non-zero weights of each row

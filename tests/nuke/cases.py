@@ -7480,10 +7480,17 @@ KNOWN = {
         # The Image filter, with the reference's Legacy Resize Mode off:
         # its kernel has an even number of pixels and is half a pixel off
         # its center, to the bottom left of the blurred pixel (a defect);
-        # ZDefocusCImg centers it. The reference's kernel size also depends
-        # on the size of the Filter: 18 x 8 pixels here (with a constant
-        # Filter and Impulse), where ZDefocusCImg's is 21 x 11 (ZDefocus.md
-        # 7.5).
+        # ZDefocusCImg centers it. The reference's kernel size goes in steps
+        # and also depends on the size of the Filter: 18 x 8 pixels here
+        # (with a constant Filter and Impulse; 18 to 20 pixels for Filters
+        # of 16 to 48 pixels at r = 10, ZDefocus.md 7.5). Commit 57a45edc
+        # had the reference's nominal size (removed on review): the larger
+        # Filter dimension became 2*floor(r) pixels and the other one
+        # n*2*floor(r)/max(w, h) rounded to an even number, the centers of
+        # the first and last Filter pixels on those of the kernel (so the
+        # size went in steps of two pixels). ZDefocusCImg scales the Filter
+        # so that its larger dimension spans 2r pixels, continuously: 21 x
+        # 11 pixels here (the pixel centers within r = 10.09).
         # ZDefocusCImg has no Legacy Resize Mode (the reference documents
         # it as "Enabled automatically on older scripts", a compatibility
         # mode; it is on by default on its new nodes). The reference's rule
