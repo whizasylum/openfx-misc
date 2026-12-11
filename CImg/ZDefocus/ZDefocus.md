@@ -706,7 +706,7 @@ renders do not (1.3).
 | legacy resize mode, filter bounds | none: a mode for older scripts (7.3) |
 | filter shape, aspect ratio | Filter Shape (a Gaussian at 0, a disc at 1, a flat top with the Gaussian's falloff in between), Aspect Ratio (also of the Bladed filter) |
 | blades, roundness, rotation, inner size, inner feather, inner brightness, catadioptric size, catadioptric | Blades, Roundness, Rotation, Inner Size, Inner Feather, Inner Brightness, Catadioptric Size, Catadioptric (the Bladed filter, 7.4) |
-| gamma correction, bloom, bloom threshold, bloom gain | Gamma Correction (2.2 for the values between 0 and 1, the negative values set to 0 before the blur), Bloom, Bloom Threshold (on the Rec. 601 luma of the out-of-focus pixels), Bloom Gain (the boost 1 + (Bloom Gain - 1)*R/Maximum Size, with R the radius of the kernel level, also at level 0; the last level's radius is about Maximum Size - 0.87) |
+| gamma correction, bloom, bloom threshold, bloom gain | Gamma Correction (2.2 for the values between 0 and 1, the negative values set to 0 before the blur), Bloom, Bloom Threshold (on the Rec. 709 luminance of the out-of-focus pixels, as the Luminance options; the reference's renders use the Rec. 601 luma, 7.3), Bloom Gain (the boost 1 + (Bloom Gain - 1)*R/Maximum Size, with R the radius of the kernel level, also at level 0; the last level's radius is about Maximum Size - 0.87) |
 | mask, invert, fringe, mix | the Mask input, Invert Mask, Fringe, Mix |
 
 ### 7.3 Differences
@@ -720,6 +720,9 @@ renders do not (1.3).
 - **The reference's bloom**, with non-square pixels, counts its level 0 as its radius times the
   pixel aspect ratio (0.464 instead of 0.436 at 1.0667), its other levels do not; ours uses the
   level radius. It is a strict xfail in tests/nuke.
+- **The Bloom Threshold** applies to the Rec. 709 luminance (0.2126 R + 0.7152 G + 0.0722 B), as
+  the plug-in's Luminance options; the reference's renders threshold the Rec. 601 luma (0.299 R +
+  0.587 G + 0.114 B), which its documentation does not give.
 - **The math defects** of 1.3 are not copied.
 - **Layer Setup** shows the levels that the blur uses. The reference's layer setup rounds the
   blur to N - 1 even steps of the square root of the radius, which are not the levels its

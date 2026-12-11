@@ -290,11 +290,11 @@ constexpr int kImageFilterDefault = 2; // Cubic
 
 #define kParamBloom "bloom"
 #define kParamBloomLabel "Bloom"
-#define kParamBloomHint "Boost the highlights, to make the lens shape effects more visible: the out-of-focus pixels whose luma (Rec. 601: 0.299 R + 0.587 G + 0.114 B, after the gamma correction) is above 'Bloom Threshold' are boosted before the blur (see 'Bloom Gain'), even those too close to the focus to be blurred. The in-focus pixels (a blur of 0) are unchanged."
+#define kParamBloomHint "Boost the highlights, to make the lens shape effects more visible: the out-of-focus pixels whose luminance (Rec. 709: 0.2126 R + 0.7152 G + 0.0722 B, after the gamma correction, as the Luminance of Depth Channel and Filter Channel) is above 'Bloom Threshold' are boosted before the blur (see 'Bloom Gain'), even those too close to the focus to be blurred. The in-focus pixels (a blur of 0) are unchanged."
 
 #define kParamBloomThreshold "bloomThreshold"
 #define kParamBloomThresholdLabel "Bloom Threshold"
-#define kParamBloomThresholdHint "With Bloom, the luma above which the out-of-focus pixels are boosted."
+#define kParamBloomThresholdHint "With Bloom, the luminance above which the out-of-focus pixels are boosted."
 
 #define kParamBloomGain "bloomGain"
 #define kParamBloomGainLabel "Bloom Gain"
@@ -1633,9 +1633,9 @@ gammaAndBloom(CImg<cimgpix_t>& img,
             // the negative values have no light: 0 in the linear space
             rgb[c] = gamma ? ( (v <= 0.f) ? 0.f : gammaCorrect(v, kBloomGamma) ) : v;
         }
-        // the Rec. 601 luma, as in the reference's renders
+        // the Rec. 709 luminance, as the Luminance options of Depth Channel and Filter Channel
         const float q = sliceCoord(x, y);
-        if ( bloom && !isInFocus(q) && (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2] > threshold) ) {
+        if ( bloom && !isInFocus(q) && (cimgKernelValue(rgb, 3, eCImgKernelLuminance) > threshold) ) {
             const std::size_t k = (std::min)( static_cast<std::size_t>( std::abs( sliceOf(q) ) ), factor.size() - 1 );
             for (int c = 0; c < 3; ++c) {
                 rgb[c] = static_cast<float>(rgb[c] * factor[k]);

@@ -5663,10 +5663,13 @@ CASES += [
                         dict(_DEPTH1[0], bloom_gamma=True),
                         dict(_DEPTH1[1], bloomGamma=1), "depth2",
                         image="ramp"),
-    # Bloom: the highlights (Rec. 601 luma above the threshold) are
+    # Bloom: the highlights (luminance above the threshold) are
     # multiplied by 1 + (gain - 1)*R/Maximum Size before the blur, R the
     # radius of their kernel level. The defaults (threshold 0.8, gain 2),
-    # then threshold 0.5 and gain 4 at a blur of 10 at Maximum Size 20, 40
+    # on the ramp, where the reference's Rec. 601 luma and our Rec. 709
+    # luminance select other pixels (see KNOWN); then threshold 0.5 and
+    # gain 4 on the grey ramp (R = G = B, the same luminance with any
+    # weights) at a blur of 10 at Maximum Size 20, 40
     # and 80 (R = 10.20, 10.09 and 9.70: the boost 2.53, 1.76 and 1.36).
     # The tolerance of these three is relative above 1 (up to 5.7 here):
     # the difference of the disc kernels at the edges of the
@@ -5687,7 +5690,8 @@ CASES += [
                              bloom_gain=4., max_size=m),
                         dict(_DEPTH1[1], bloom=1, bloomThreshold=.5,
                              bloomGain=4., maxSize=m), "depth2",
-                        image="ramp", region=(5, 0, 32, 32), relative="rgb")
+                        image="grey_ramp", region=(5, 0, 32, 32),
+                        relative="rgb")
     for m in (20., 40., 80.)
 ] + [
     # The out-of-focus pixels of level 0 (a blur of 0.2, not blurred) are
@@ -5700,7 +5704,7 @@ CASES += [
                              bloom_gain=4., blur_dof=False),
                         dict(_DEPTH1[1], bloom=1, bloomThreshold=.5,
                              bloomGain=4., blurInside=0), "depth_r02",
-                        image="ramp", nuke_par=1.),
+                        image="grey_ramp", nuke_par=1.),
     # The same at the cases' non-square pixels (PAR 1.0667), where the
     # reference's defect shows (see KNOWN).
     zdefocus_param_case("bloom, level 0, gain 4, PAR 1.0667 (ZDefocusCImg "
@@ -5709,7 +5713,7 @@ CASES += [
                              bloom_gain=4., blur_dof=False),
                         dict(_DEPTH1[1], bloom=1, bloomThreshold=.5,
                              bloomGain=4., blurInside=0), "depth_r02",
-                        image="ramp"),
+                        image="grey_ramp"),
     # The Bloom leaves the in-focus pixels unchanged (focus 2, Blur Inside
     # off): the ramp passes through.
     zdefocus_param_case("bloom, in focus (ZDefocusCImg Bloom)",
@@ -7527,7 +7531,17 @@ KNOWN = {
         # R = 0.436 whatever the PAR (the boost 1.0327 at gain 4, the
         # reference's 1.0348).
         ("ZDefocus2 bloom, level 0, gain 4, PAR 1.0667 (ZDefocusCImg Bloom)",
-         None)],
+         None),
+        # Bloom Threshold applies to the Rec. 709 luminance (0.2126 R +
+        # 0.7152 G + 0.0722 B), as ZDefocusCImg's Luminance options of Depth
+        # Channel and Filter Channel; the reference thresholds the Rec. 601
+        # luma, 0.299 R + 0.587 G + 0.114 B (after the gamma correction,
+        # implemented in commit 06cc7362, removed on review), with which
+        # this case matched within 1e-3 (with the disc of that time). The
+        # weights select other pixels of the ramp, which get another boost:
+        # up to 0.16 here. A difference by design, without a twin: the cases
+        # on the grey ramp (R = G = B) check the rest of the bloom.
+        ("ZDefocus2 bloom (ZDefocusCImg Bloom)", None)],
 }
 _BY_NAME = {_c["name"]: _c for _c in CASES}
 for _known, _entries in KNOWN.items():
