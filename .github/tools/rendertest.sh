@@ -2920,6 +2920,11 @@ tests=(
     # Source, which hostDemo cannot make, also at Quality 1): the shrunk region stays finite, black here
     "DirBlur2 Quality 2 Zoom infinite Source|net.sf.openfx.DirBlur2|filter|float|tol=0+mean=0,0,0,0||-i Source=rod:-2147483648,-2147483648,2147483647,2147483647 length=10 quality=2 --frames 0 --window 0,0,8,8"
     "DirBlur2 Quality 3 Linear infinite Source|net.sf.openfx.DirBlur2|filter|float|tol=0+mean=0,0,0,0||-i Source=rod:-2147483648,-2147483648,2147483647,2147483647 type=Linear length=10 quality=3 --frames 0 --window 0,0,8,8"
+    # DirBlur2Bare (obsolete): Quality only divides Length and Center, at full resolution: Length 0 is an
+    # identity (DirBlur2 shrinks and enlarges, above), and Length 10 with Quality 2 takes 5 samples, the first one
+    # black with Pixel Offset 1 (0.8; 10 samples would give 0.9)
+    "DirBlur2Bare Quality 2 Length 0|net.sf.openfx.DirBlur2Bare|filter|float|identity||-i Source=file:dirblur2q.pfm length=0 quality=2 --frames 0"
+    "DirBlur2Bare pixel offset Quality 2|net.sf.openfx.DirBlur2Bare|filter|float|tol=1e-6+mean=0.8,0.8,0.8,1||-i Source=solid:1,1,1,1 length=10 pixelOffset=1 quality=2 --frames 0 --window 0,0,20,20"
     # SupportExt#185: with Mix < 1 and no mask, the RoD of TransformMasked and CornerPinMasked was the
     # transformed one, without the source, which the output blends with, and the RoI did not fetch
     # the source under the output. Translated by 200 (187.5 pixels at the PAR 768/720), the output is

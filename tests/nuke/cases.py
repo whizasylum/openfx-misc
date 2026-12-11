@@ -5804,7 +5804,12 @@ CASES += [
 # blurred keep the Source (the reference's Linear gives them the value of the
 # left edge of the format: documented, not copied).
 # A negative Length blurs Zoom away from the centre and Radial clockwise.
+# The reference's DirBlur is the inner step of the node its menu creates,
+# DirBlurWrapper (see _dbw): DirBlur2Bare, obsolete (kept out of the menus),
+# is compared with DirBlur, and DirBlur2 with DirBlurWrapper. The two differ
+# only at Quality 2 and above.
 DIRBLUR2 = ofx_id("DirBlur2")
+DIRBLUR2_BARE = ofx_id("DirBlur2Bare")
 # BlurLayer: the channels to blur (R, G and B by default).
 _DB_LAYERS = {
     "rgba": {"NatronOfxParamProcessA": 1},
@@ -5876,10 +5881,11 @@ _DB_EQUAL_NAMES = ("zoom, PixelAspect 0",)
 
 
 def _db(name, knobs, node="DirBlur", **kwargs):
-    """A DirBlur2 case: the reference's knobs, RGBA of "hash" compared.
+    """A DirBlur2Bare case: the reference's knobs, RGBA of "hash" compared.
 
     With few samples, the quality criterion instead (see _DB_QUALITY).
-    The reference is its node `node`, whose name starts the case name.
+    The reference is its node `node`, whose name starts the case name:
+    DirBlurWrapper compares DirBlur2 (_dbw).
     """
     few = knobs.get("Samples", 1) <= _DB_FEW
     equal = (kwargs.get("compare") == "rod" or name.endswith("length 0")
@@ -5888,12 +5894,13 @@ def _db(name, knobs, node="DirBlur", **kwargs):
     if few and not equal:
         kwargs = dict(kwargs, quality=_DB_QUALITY)
     return case(node + " " + name, (node, knobs),
-                (DIRBLUR2, _db_params(knobs)),
+                (DIRBLUR2_BARE if node == "DirBlur" else DIRBLUR2,
+                 _db_params(knobs)),
                 **dict(dict(input="hash", channels="rgba"), **kwargs))
 
 
 def _db_rod(name, knobs, **kwargs):
-    """A DirBlur2 case that compares the regions of definition (bbox)."""
+    """A DirBlur2Bare case that compares the regions of definition (bbox)."""
     return _db(name + ", RoD", knobs,
                **dict(dict(compare="rod", tolerance=1e-6), **kwargs))
 
@@ -5971,6 +5978,10 @@ CASES += [
     # on both axes and with a centre (an even one is a documented difference)
     _dbw("zoom, length 13, Quality 2.7",
          dict(_DB_C, BlurLength=13, Quality=2.7)),
+    # DirBlur2Bare: its whole part divides Length (Linear, Zoom) and the
+    # centre (Zoom, Radial), at full resolution
+    _db("zoom, length 13, Quality 2.7",
+        dict(_DB_C, BlurLength=13, Quality=2.7)),
     _dbw("zoom, length 13, Quality 3", dict(_DB_C, BlurLength=13, Quality=3)),
     _dbw("zoom, length -6, Quality 3.5",
          dict(_DB_C, BlurLength=-6, Quality=3.5)),
@@ -6057,6 +6068,8 @@ CASES += [
              PixelAspect=1.5)),
     _dbw("radial, length 20, Quality 2",
          dict(_DB_RAD, BlurLength=20, BlurCenter=[21, 41], Quality=2)),
+    _db("radial, length 20, Quality 2",
+        dict(_DB_RAD, BlurLength=20, BlurCenter=[21, 41], Quality=2)),
     _db("radial, Source smaller than the format",
         dict(_DB_RAD, BlurLength=10, BlurCenter=[16, 16]), input="element",
         channels="rgb"),
@@ -6133,6 +6146,10 @@ CASES += [
          "PixelAspect 2",
          dict(_DB_LIN, UseTarget=True, BlurCenter=[5, 25], target=[5, 25],
               Samples=4, Quality=2, PixelAspect=2), input="hash_alpha_ramp"),
+    _db("linear, UseTarget, Target on Center, samples 4, Quality 2, "
+        "PixelAspect 2",
+        dict(_DB_LIN, UseTarget=True, BlurCenter=[5, 25], target=[5, 25],
+             Samples=4, Quality=2, PixelAspect=2), input="hash_alpha_ramp"),
     # PixelAspect: the blur is done with pixels this many times wider
     _db("linear, UseTarget, PixelAspect 2",
         dict(_DB_LIN, UseTarget=True, BlurCenter=[10, 20], target=[25, 3],
@@ -6141,6 +6158,8 @@ CASES += [
         dict(_DB_LIN, BlurAngle=30, PixelAspect=.5)),
     _dbw("linear, Quality 2, samples 2",
          dict(_DB_LIN, BlurAngle=30, Quality=2, Samples=2)),
+    _db("linear, Quality 2, samples 2",
+        dict(_DB_LIN, BlurAngle=30, Quality=2, Samples=2)),
     # --- The region of definition (bbox) of each Type: the Source grown
     # by the blur, for Length 0, 5 and 100, Use Target, Quality, centres
     # inside and outside, and Sources smaller and larger than the format
@@ -6153,6 +6172,8 @@ CASES += [
             {"BlurCenter": [320.6, 240.4]}),
     _dbw_rod("zoom, centre 100,80, length 10, Quality 2",
              {"BlurLength": 10, "BlurCenter": [100, 80], "Quality": 2}),
+    _db_rod("zoom, centre 100,80, length 10, Quality 2",
+            {"BlurLength": 10, "BlurCenter": [100, 80], "Quality": 2}),
     _dbw_rod("zoom, centre 100,80, length 10, Quality 3",
              {"BlurLength": 10, "BlurCenter": [100, 80], "Quality": 3}),
     _dbw_rod("zoom, length 0, Quality 4", {"BlurLength": 0, "Quality": 4}),
@@ -6171,6 +6192,8 @@ CASES += [
             dict(_DB_RAD, BlurLength=100, BlurCenter=[100.3, 7.8])),
     _dbw_rod("radial, Quality 3.5",
              dict(_DB_RAD, BlurCenter=[16, 16], Quality=3.5)),
+    _db_rod("radial, Quality 3.5",
+            dict(_DB_RAD, BlurCenter=[16, 16], Quality=3.5)),
     _db_rod("radial, Source smaller than the format",
             dict(_DB_RAD, BlurCenter=[16, 16]), input="element"),
     _db_rod("radial, Source larger than the format",
@@ -6190,6 +6213,8 @@ CASES += [
             dict(_DB_LIN, BlurAngle=-110, BlurLength=7.5)),
     _dbw_rod("linear, length 100, Quality 2",
              dict(_DB_LIN, BlurLength=100, Quality=2)),
+    _db_rod("linear, length 100, Quality 2",
+            dict(_DB_LIN, BlurLength=100, Quality=2)),
     _db_rod("linear, PixelAspect 0.5", dict(_DB_LIN, PixelAspect=.5)),
     _db_rod("linear, UseTarget, defaults", dict(_DB_LIN, UseTarget=True),
             **_DB_DEFPOS),
@@ -6238,6 +6263,8 @@ CASES += [
             {"BlurLength": -5, "BlurCenter": [320.6, 240.4]}),
     _dbw_rod("zoom, length -10, centre 100,80, Quality 2",
              {"BlurLength": -10, "BlurCenter": [100, 80], "Quality": 2}),
+    _db_rod("zoom, length -10, centre 100,80, Quality 2",
+            {"BlurLength": -10, "BlurCenter": [100, 80], "Quality": 2}),
     _db_rod("radial, length -20", dict(_DB_RAD, BlurLength=-20,
                                        BlurCenter=[40, 8])),
     _db_rod("linear, length -12, angle 120",
@@ -8158,6 +8185,8 @@ KNOWN = {
         # - Linear, Use Target with Target on Center (no direction): every
         #   channel is that left-edge pixel; DirBlur2 does not blur
         ("DirBlur linear, UseTarget, Target on Center", None),
+        ("DirBlur linear, UseTarget, Target on Center, samples 4, Quality 2, "
+         "PixelAspect 2", None),
         ("DirBlur linear, length -5, UseTarget, Target on Center", None),
         # (and, at Quality 2, the shift of DirBlurWrapper below)
         ("DirBlurWrapper linear, UseTarget, Target on Center, samples 4, "

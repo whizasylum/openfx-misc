@@ -59,6 +59,17 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
     "By default R, G and B are blurred; the channels that are not blurred keep the Source."
 
 #define kPluginIdentifier "net.sf.openfx.DirBlur2"
+
+// the inner step of DirBlur2: Quality divides Length and Center, at full resolution (obsolete: the hosts that
+// support the flag hide it)
+#define kPluginBareName "DirBlur2BareOFX"
+#define kPluginBareDescription \
+    "The inner step of DirBlur2OFX, not meant for direct use (the hosts that support the obsolete flag hide it): use " \
+    "DirBlur2OFX.\n" \
+    "The same blur, but Quality only divides Length and the coordinates of Center, at full resolution (the " \
+    "centre moves towards the origin), where DirBlur2OFX renders the blur on the Source made Quality times " \
+    "smaller with them, and enlarges it."
+#define kPluginBareIdentifier "net.sf.openfx.DirBlur2Bare"
 // history:
 // 1.0 initial version
 #define kPluginVersionMajor 1 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
@@ -151,6 +162,9 @@ enum HoldoutEnum
     "Source being its edge pixels), then scaled back up (bilinearly): faster, but less sharp. Length and Center " \
     "are divided by it, so the blur keeps its size and, within (Quality - 1) / 2 pixels up and to the right, its " \
     "place. 1 is the best quality."
+#define kParamQualityBareHint "The whole part of this value (at least 1) divides Length for Linear and Zoom, and " \
+    "the coordinates of Center for Zoom and Radial (the centre moves towards the origin), at full resolution: " \
+    "the inner step of the Quality of DirBlur2OFX, the node to use."
 
 #define kParamPixelOffset "pixelOffset"
 #define kParamPixelOffsetLabel "Pixel Offset"
@@ -961,8 +975,11 @@ class DirBlur2Plugin
 public:
 
     /** @brief ctor */
-    DirBlur2Plugin(OfxImageEffectHandle handle)
+    // bare: the inner step only (Quality divides Length and Center, at full resolution)
+    DirBlur2Plugin(OfxImageEffectHandle handle,
+                   bool bare)
         : ImageEffect(handle)
+        , _bare(bare)
         , _dstClip(NULL)
         , _srcClip(NULL)
         , _maskClip(NULL)
@@ -1175,6 +1192,7 @@ private:
                        Shrink* sh) const;
 
 private:
+    const bool _bare;
     // do not need to delete these, the ImageEffect is managing them for us
     Clip *_dstClip;
     Clip *_srcClip;
@@ -1313,7 +1331,7 @@ DirBlur2Plugin::setupAndProcess(DirBlur2ProcessorBase &processor,
 
     // Quality above 1: the blur of the image Quality times smaller, enlarged
     Shrink sh;
-    if ( (q > 1.) && src.get() &&
+    if ( !_bare && (q > 1.) && src.get() &&
          shrinkWindows(time, args.renderScale, par, srcRodPixel, formatPixel, args.renderWindow, &sh) ) {
         processor.processShrunk(sh.q, sh.src, sh.srcRead, sh.read, sh.format);
 
@@ -1398,8 +1416,8 @@ DirBlur2Plugin::isIdentity(const IsIdentityArguments &args,
                                ( ( (HoldoutEnum)_holdout->getValueAtTime(time) != eHoldoutNone ) ||
                                  (pixelOffsetSamples(time, args.renderScale.x) != 0) );
     const bool single = (type != eTypeRadial) && !zoomLeavesOut && (count <= 1.);
-    // (Quality above 1 shrinks and enlarges the Source, even without a blur)
-    const bool noBlur = (q == 1) && ( (length == 0.) || noDirection || single );
+    // (Quality above 1 shrinks and enlarges the Source, even without a blur; not the bare one)
+    const bool noBlur = ( (q == 1) || _bare ) && ( (length == 0.) || noDirection || single );
 
     if ( !processed || noBlur || (_mix->getValueAtTime(time) == 0.) ) {
         identityClip = _srcClip;
@@ -1434,7 +1452,7 @@ DirBlur2Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     OfxRectD roi = srcRod;
     const TypeEnum type = (TypeEnum)_type->getValueAtTime(time);
     const bool holdout = (type == eTypeZoom) && ( (HoldoutEnum)_holdout->getValueAtTime(time) != eHoldoutNone );
-    if (shrinkFactor(time) > 1) {
+    if ( !_bare && (shrinkFactor(time) > 1) ) {
         // Quality above 1: the boxes of the pixels of the image Quality times smaller that its blur reads (those
         // beyond the Source read its edges), and the Source under the output, which the blur is mixed with or
         // which the channels that are not blurred keep
@@ -1563,7 +1581,7 @@ DirBlur2Plugin::blurRod(double time,
 }
 
 // The blur of the Source (in pixels of the full-size image, with Quality dividing Length and the centre:
-// blurRod()). Quality q above 1: the blur of the image q times smaller (the pixels i of shrinkRange()), enlarged
+// blurRod()). Quality q above 1 (not bare): the blur of the image q times smaller (the pixels i of shrinkRange()), enlarged
 // from q i + h to q i - h, h = (q - 1) / 2, also with Length 0.
 bool
 DirBlur2Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &args,
@@ -1577,7 +1595,8 @@ DirBlur2Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &args,
     const OfxRectD srcRod = _srcClip->getRegionOfDefinition(time);
     const double length = absLength(time);
     const int q = shrinkFactor(time);
-    if ( Coords::rectIsEmpty(srcRod) || Coords::rectIsInfinite(srcRod) || ( (length == 0.) && (q == 1) ) ) {
+    const bool shrink = !_bare && (q > 1);
+    if ( Coords::rectIsEmpty(srcRod) || Coords::rectIsInfinite(srcRod) || ( (length == 0.) && !shrink ) ) {
         return false; // the region of the Source
     }
     const double par = Coords::parOrOne( _srcClip->getPixelAspectRatio() );
@@ -1587,7 +1606,7 @@ DirBlur2Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &args,
     const OfxPointD center = _center->getValueAtTime(time);
     const OfxPointD c = {center.x / par / q, center.y / q};
     OfxRectD r;
-    if (q > 1) {
+    if (shrink) {
         // the image q times smaller
         int sx1, sx2, sy1, sy2;
         shrinkRange( clampPixel( std::floor(src.x1) ), clampPixel( std::ceil(src.x2) ), q, &sx1, &sx2 );
@@ -1691,13 +1710,19 @@ DirBlur2Plugin::changedParam(const InstanceChangedArgs & /*args*/,
 }
 
 mDeclarePluginFactory(DirBlur2PluginFactory, {ofxsThreadSuiteCheck();}, {});
-void
-DirBlur2PluginFactory::describe(ImageEffectDescriptor &desc)
+mDeclarePluginFactory(DirBlur2BarePluginFactory, {ofxsThreadSuiteCheck();}, {});
+
+// both plug-ins (bare: DirBlur2BareOFX)
+static void
+describeDirBlur2(ImageEffectDescriptor &desc,
+                 bool bare)
 {
     // basic labels
-    desc.setLabel(kPluginName);
+    desc.setLabel(bare ? kPluginBareName : kPluginName);
     desc.setPluginGrouping(kPluginGrouping);
-    desc.setPluginDescription(kPluginDescription);
+    desc.setPluginDescription(bare ? kPluginBareDescription : kPluginDescription);
+    // the bare one, the inner step: the hosts that support the obsolete flag hide it
+    desc.setIsObsolete(bare);
 
     desc.addSupportedContext(eContextGeneral);
     desc.addSupportedContext(eContextFilter);
@@ -1718,6 +1743,18 @@ DirBlur2PluginFactory::describe(ImageEffectDescriptor &desc)
 #ifdef OFX_EXTENSIONS_NATRON
     desc.setChannelSelector(ePixelComponentNone); // we have our own channel selector
 #endif
+}
+
+void
+DirBlur2PluginFactory::describe(ImageEffectDescriptor &desc)
+{
+    describeDirBlur2(desc, false);
+}
+
+void
+DirBlur2BarePluginFactory::describe(ImageEffectDescriptor &desc)
+{
+    describeDirBlur2(desc, true);
 }
 
 static void
@@ -1770,9 +1807,9 @@ defineDouble(ImageEffectDescriptor &desc,
     }
 }
 
-void
-DirBlur2PluginFactory::describeInContext(ImageEffectDescriptor &desc,
-                                         ContextEnum /*context*/)
+static void
+describeInContextDirBlur2(ImageEffectDescriptor &desc,
+                          bool bare)
 {
     ClipDescriptor *srcClip = desc.defineClip(kOfxImageEffectSimpleSourceClipName);
 
@@ -1880,20 +1917,44 @@ DirBlur2PluginFactory::describeInContext(ImageEffectDescriptor &desc,
     }
     defineDouble(desc, page, kParamSamples, kParamSamplesLabel, kParamSamplesHint, 1., DoubleRange{1., 100.});
     defineDouble(desc, page, kParamPixelAspect, kParamPixelAspectLabel, kParamPixelAspectHint, 1., DoubleRange{0., 2.});
-    defineDouble(desc, page, kParamQuality, kParamQualityLabel, kParamQualityHint, 1., DoubleRange{1., 4.});
+    defineDouble(desc, page, kParamQuality, kParamQualityLabel, bare ? kParamQualityBareHint : kParamQualityHint, 1.,
+                 DoubleRange{1., 4.});
     defineDouble(desc, page, kParamPixelOffset, kParamPixelOffsetLabel, kParamPixelOffsetHint, 0., DoubleRange{0., 640.});
 
     ofxsMaskMixDescribeParams(desc, page);
-} // DirBlur2PluginFactory::describeInContext
+} // describeInContextDirBlur2
+
+void
+DirBlur2PluginFactory::describeInContext(ImageEffectDescriptor &desc,
+                                         ContextEnum /*context*/)
+{
+    describeInContextDirBlur2(desc, false);
+}
+
+void
+DirBlur2BarePluginFactory::describeInContext(ImageEffectDescriptor &desc,
+                                             ContextEnum /*context*/)
+{
+    describeInContextDirBlur2(desc, true);
+}
 
 ImageEffect*
 DirBlur2PluginFactory::createInstance(OfxImageEffectHandle handle,
                                       ContextEnum /*context*/)
 {
-    return new DirBlur2Plugin(handle);
+    return new DirBlur2Plugin(handle, false);
+}
+
+ImageEffect*
+DirBlur2BarePluginFactory::createInstance(OfxImageEffectHandle handle,
+                                          ContextEnum /*context*/)
+{
+    return new DirBlur2Plugin(handle, true);
 }
 
 static DirBlur2PluginFactory p(kPluginIdentifier, kPluginVersionMajor, kPluginVersionMinor);
 mRegisterPluginFactoryInstance(p)
+static DirBlur2BarePluginFactory pBare(kPluginBareIdentifier, kPluginVersionMajor, kPluginVersionMinor);
+mRegisterPluginFactoryInstance(pBare)
 
 OFXS_NAMESPACE_ANONYMOUS_EXIT

@@ -323,6 +323,7 @@ grouping).
 * DilateCImg/ErodeCImg: Dilate/erode input stream by a rectangular structuring element of specified size and Neumann (a.k.a. nearest) boundary conditions.
 * DirBlurOFX: Directional blur.
 * DirBlur2OFX: Directional, zoom or radial blur: the mean of point samples of the image along a line, towards a centre or around it.
+* DirBlur2BareOFX (the inner step of DirBlur2OFX, not meant for direct use; the hosts that support the obsolete flag hide it; see DirBlur2OFX): the blur of DirBlur2OFX with Quality dividing Length and Center at full resolution.
 * Distance: Compute the distance from each pixel to the closest zero-valued pixel.
 * EdgeDetectCImg: Perform edge detection by computing the image gradient magnitude.
 * EdgeExtend: Fill a matte (i.e. a non-opaque color image with an alpha channel) by extending the edges of the matte.
