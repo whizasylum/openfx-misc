@@ -78,7 +78,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 // version 1.0: initial version (#266); unreleased, so these changes are in place:
 //              edge-repeat boundary conditions instead of a normalized convolution;
 //              Size and Maximum Size in canonical coordinates (an ellipse on non-square pixels);
-//              the Disc filter is an exact 2D kernel with a smooth edge (not row-separable);
+//              the Disc filter is an exact 2D kernel, antialiased by area (not row-separable);
 //              the defaults are Far = 0, Size 5, Maximum Size 10 and the Disc filter;
 //              the Blur Inside kernel is [0.126653, 0.746694, 0.126653] (it was [0.125, 0.75, 0.125]);
 //              the blur radii go in kernel levels, one slice per level (no Focus Slices parameter);
@@ -246,7 +246,7 @@ constexpr int kImageFilterDefault = 2; // Cubic
 
 #define kParamFilterShape "filterShape"
 #define kParamFilterShapeLabel "Filter Shape"
-#define kParamFilterShapeHint "Shape of the Disc filter: 0 is a Gaussian of standard deviation radius/sqrt(8), truncated at the blur radius horizontally and vertically (at the radius, this Gaussian is exp(-4) = 1.8 percent of its peak); 1 is a disc with an antialiased edge, about half a pixel inside the blur radius; in between, the kernel is flat up to Filter Shape times the radius, and falls off as the Gaussian beyond it."
+#define kParamFilterShapeHint "Shape of the Disc filter: 0 is a Gaussian of standard deviation radius/sqrt(8), truncated at the blur radius horizontally and vertically (at the radius, this Gaussian is exp(-4) = 1.8 percent of its peak); 1 is a disc of radius r - 0.5 pixel, antialiased (each pixel weighs the fraction of its area inside the disc), so that along its larger axis the kernel pixels are those whose centers are within the blur radius r; in between, the kernel is flat up to Filter Shape times the radius, and falls off as the Gaussian beyond it."
 
 #define kParamAspectRatio "aspectRatio"
 #define kParamAspectRatioLabel "Aspect Ratio"
@@ -422,8 +422,8 @@ clipPAR(const Clip* clip)
 //   R(u) = (1 + c)*M*u - c*(r0 + M*sqrt(max(0, u - r0/M))) for c < 0,
 // the level of a blur radius r (clamped to m) is the number of step boundaries R(k/(N + 1/2)),
 // k = 1..N, that are at most r, and the kernel of level k < N is the one of the middle of its
-// step, (R(k/(N + 1/2)) + R((k + 1)/(N + 1/2)))/2, and the kernel of level N is R(1) (a fit, see
-// kDiscEdgeInset). With the automatic spacing,
+// step, (R(k/(N + 1/2)) + R((k + 1)/(N + 1/2)))/2, and the kernel of level N is R(1) (a fit to the
+// reference's renders). With the automatic spacing,
 // N = min(ceil(kLevelsPerRadius*m), kMaxLevels) and c = 1: the step boundaries are evenly spaced
 // in sqrt(r - r0), the radii up to r0 are not blurred, and level N, which is reached at m, has
 // the radius r0 + (M - r0)^2/M, about m - 0.87. With c = 0, the steps are evenly spaced in r, and
@@ -506,6 +506,30 @@ private:
     double _range; // M
     std::vector<double> _bounds; // R(k/(N + 1/2)), k = 1..N
 };
+
+// Level 0 is not blurred, whatever the filter, when its radius is at most kLevel0MaxRadius (in
+// canonical units, whatever the pixel aspect ratio and the render scale), and Blur Inside then
+// softens all of it. A kernel of radius at most 1 pixel covers only the pixel itself: the Disc's
+// edge r - 0.5 stays within the pixel, and the Gaussian is truncated at floor(r) = 0 (at r = 1, its
+// tail beyond the pixel is exp(-4) = 1.8 percent of its peak). (With non-square pixels, an Aspect
+// Ratio or a reduced render scale, the radius in pixels differs a little; the Bladed and Image
+// kernels of such a radius are at most 3x3 pixels, about the size of the Blur Inside kernel.)
+// Blurring such a level would leave its pixels sharp, without Blur Inside, next to the softened
+// in-focus pixels. With the automatic spacing, level 0 has a radius of about kLevelMinRadius (0.62
+// at the largest Maximum Size, 1000); a level 0 above 1 (with few layers, or a Layer Curve below 1)
+// is blurred.
+constexpr double kLevel0MaxRadius = 1.;
+
+// The blur radius (canonical) of the kernel of slice k: the radius of level |k|, or 0 if it is
+// not blurred.
+double
+levelBlurRadius(const KernelLevels& levels,
+                int k)
+{
+    const double r = levels.radius( std::abs(k) );
+
+    return ( (k == 0) && (r <= kLevel0MaxRadius) ) ? 0. : r;
+}
 
 // The slice coordinate of a pixel (see sliceWeight()), as a function of its Depth value v: the
 // kernel level of its blur radius (see KernelLevels; slice k has the kernel of level |k|), negative
@@ -795,35 +819,79 @@ gaussianBlur(CImg<cimgpix_t>& img,
                            static_cast<int>( std::floor(rx) ), static_cast<int>( std::floor(ry) ), effect );
 }
 
-// The antialiased edge of the Disc aperture: a step at kDiscEdgeInset pixel inside the blur
-// radius, smoothed by a Gaussian of standard deviation kDiscEdgeSigma pixel (see discWeight()).
-// The values are a fit, with the kernel of each level at the middle of its step (see
-// KernelLevels): the disc matches the reference's renders of an impulse and a ramp at Sizes 20,
-// 10 and 8 and Maximum Size 40, and of an impulse at Maximum Size 10 (tests/nuke), within 9e-4.
-// A single fit for all radii: the difference on an impulse grows as the kernel radius shrinks,
-// 1.4e-4 at a radius of 9.9, 8.9e-4 at 3.9, 1.0e-3 at 3.5 and 2.3e-3 at 2.9. The Gaussian
-// aperture, with the same levels, differs from the reference's by up to 1.6e-3 at a radius of 4,
-// and by at most 3.4e-4 from a radius of 8 on.
-constexpr double kDiscEdgeInset = 0.57;
-constexpr double kDiscEdgeSigma = 0.23;
+// The edge of the Disc aperture is kDiscEdgeInset pixel inside the blur radius along the larger
+// axis of the ellipse (and kDiscEdgeInset*ry/rx along the smaller one), so that along the larger
+// axis the kernel pixels (those that the disc covers, even partly) are those whose centers are
+// within the blur radius. A radius of at most kDiscEdgeInset has no area.
+constexpr double kDiscEdgeInset = 0.5;
 
-// The pixels farther than this from the edge of the disc, in pixels, have a weight below 1e-6:
-// they are left out of the kernel.
-constexpr double kDiscEdgeSupport = 1.1;
+// The area of the part of the disc of radius R centered at the origin that is within [0, x] x
+// [0, y], for x, y >= 0.
+double
+discQuadrantArea(double x,
+                 double y,
+                 double R)
+{
+    x = (std::min)(x, R);
+    y = (std::min)(y, R);
+    if ( !(x > 0.) || !(y > 0.) ) {
+        return 0.;
+    }
+    // the edge of the disc is at the height y at the abscissa xc: the rectangle [0, xc] x [0, y]
+    // is inside it, and the part of [xc, x] below the edge
+    const double xc = std::sqrt( (std::max)(0., R * R - y * y) );
+    if (x <= xc) {
+        return x * y;
+    }
+    // the integral of sqrt(R^2 - u^2)
+    const auto primitive = [R](double u) {
+        return 0.5 * ( u * std::sqrt( (std::max)(0., R * R - u * u) ) + R * R * std::asin( (std::min)(1., u / R) ) );
+    };
+
+    return xc * y + primitive(x) - primitive(xc);
+}
+
+// The signed area of the part of the disc of radius R centered at the origin between the axes
+// and (x, y): the area within [0, x] x [0, y], negative if one of x and y is.
+double
+discCornerArea(double x,
+               double y,
+               double R)
+{
+    const double a = discQuadrantArea(std::abs(x), std::abs(y), R);
+
+    return ( (x < 0.) != (y < 0.) ) ? -a : a;
+}
+
+// The area of the part of the rectangle [x1, x2] x [y1, y2] that is inside the ellipse of radii
+// (ex, ey) centered at the origin (scaled along x, the ellipse is the circle of radius ey).
+double
+ellipseCoverage(double x1,
+                double x2,
+                double y1,
+                double y2,
+                double ex,
+                double ey)
+{
+    if ( !(ex > 0.) || !(ey > 0.) ) {
+        return 0.;
+    }
+    const double s = ey / ex;
+    const double area = discCornerArea(x2 * s, y2, ey) - discCornerArea(x1 * s, y2, ey) -
+                        discCornerArea(x2 * s, y1, ey) + discCornerArea(x1 * s, y1, ey);
+
+    return area / s;
+}
 
 // The weight of the kernel pixel (dx, dy) of the Disc aperture whose edge is the ellipse of radii
-// ex, ey (in pixels): the step at the ellipse, smoothed by a Gaussian of standard deviation
-// kDiscEdgeSigma across it, 0.5*erfc((d - ey)/(sigma*sqrt(2))), with d the distance to the center
-// of the pixel center in the metric where the ellipse is the circle of radius ey.
+// ex, ey (in pixels): the fraction of the pixel's area that is inside the ellipse.
 double
 discWeight(int dx,
            int dy,
            double ex,
            double ey)
 {
-    const double d = std::hypot(dx * ey / ex, static_cast<double>(dy));
-
-    return 0.5 * std::erfc( (d - ey) / (kDiscEdgeSigma * std::sqrt(2.)) );
+    return ellipseCoverage(dx - 0.5, dx + 0.5, dy - 0.5, dy + 0.5, ex, ey);
 }
 
 // Below this, the difference between the weights of two kernel pixels is a rounding error.
@@ -848,10 +916,9 @@ discBlur(CImg<cimgpix_t>& img,
     if ( (W <= 0) || (H <= 0) || !(ex > 0.) || !(ey > 0.) ) {
         return;
     }
-    // the kernel rows |dy| <= Ry and columns |dx| <= Rx: the pixels within kDiscEdgeSupport of
-    // the ellipse (along each axis)
-    const int Ry = static_cast<int>( std::floor(ey + kDiscEdgeSupport) );
-    const int Rx = static_cast<int>( std::floor( ex * (ey + kDiscEdgeSupport) / ey ) );
+    // the kernel rows |dy| <= Ry and columns |dx| <= Rx: the pixels that the ellipse covers
+    const int Ry = static_cast<int>( std::floor(ey + 0.5) );
+    const int Rx = static_cast<int>( std::floor(ex + 0.5) );
     struct Box { int half; double weight; }; // the pixels |dx| <= half, with this weight
     std::vector<std::vector<Box> > rows(2 * Ry + 1);
     CImg<double> half(Rx + 1, 2 * Ry + 1); // the weights of the pixels dx >= 0, computed once
@@ -874,13 +941,13 @@ discBlur(CImg<cimgpix_t>& img,
         return;
     }
     const double norm = 1. / total;
-    // the direct convolution costs about one tap per box and pixel, the FFT the same whatever
-    // the kernel size: use the FFT of the same kernel for large discs
+    // the direct convolution costs about two taps per box and pixel (its two prefix sums), the
+    // FFT the same whatever the kernel size: use the FFT of the same kernel for large discs
     double boxes = 0.;
     for (const std::vector<Box>& r : rows) {
         boxes += r.size();
     }
-    const ConvolutionCost cost = convolutionCost(img, boxes, W + 2 * Rx, H + 2 * Ry);
+    const ConvolutionCost cost = convolutionCost(img, 2. * boxes, W + 2 * Rx, H + 2 * Ry);
     if (cost.direct > cost.fft) {
         CImg<cimgpix_t> k(2 * Rx + 1, 2 * Ry + 1);
         cimg_forXY(k, x, y) {
@@ -1372,8 +1439,7 @@ apertureBlur(CImg<cimgpix_t>& img,
         break;
     case eApertureDisc: {
         // the edge is the ellipse of radii (rx, ry) shrunk by kDiscEdgeInset along its larger
-        // axis (and by the same factor along the other one), so that the antialiased edge ends
-        // near the blur radius
+        // axis (and by the same factor along the other one)
         const double e = (std::max)(rx, ry);
         if (e > kDiscEdgeInset) {
             const double f = (e - kDiscEdgeInset) / e;
@@ -2197,6 +2263,10 @@ ZDefocusPlugin::renderFilterShape(const RenderArguments &args,
     const OfxPointD radius = (filterType == eFilterTypeImage) ? OfxPointD{R, R} : aspectRadius({R, R}, aspect);
     // the Bladed filter, antialiased, at full resolution: it fills the image (its corners are at
     // the radius R, along the larger dimension)
+    // the Disc's coverage reaches up to half an output pixel beyond the radius along the smaller
+    // axis (see kDiscEdgeInset); the Gaussian and the blend are truncated at the radius
+    const bool disc = (aperture != eApertureGaussian) && (aperture != eApertureBlend);
+    const OfxPointD margin = disc ? OfxPointD{0.5 / args.renderScale.x, 0.5 / args.renderScale.y} : OfxPointD{0., 0.};
     CImg<cimgpix_t> bladed;
     if (filterType == eFilterTypeBladed) {
         const int h = kFilterShapeSize / 2;
@@ -2228,7 +2298,7 @@ ZDefocusPlugin::renderFilterShape(const RenderArguments &args,
                 if ( (u >= 0.) && (v >= 0.) && ( u < kernel.width() ) && ( v < kernel.height() ) ) {
                     w = kernel.linear_atXY(static_cast<float>(u - 0.5), static_cast<float>(v - 0.5), 0, 0) / kernelMax;
                 }
-            } else if ( ( std::abs(px) <= radius.x ) && ( std::abs(py) <= radius.y ) ) {
+            } else if ( ( std::abs(px) <= radius.x + margin.x ) && ( std::abs(py) <= radius.y + margin.y ) ) {
                 const double dist = std::hypot(px / radius.x, py / radius.y); // 1 at the radius
                 switch (aperture) {
                 case eApertureGaussian:
@@ -2237,9 +2307,14 @@ ZDefocusPlugin::renderFilterShape(const RenderArguments &args,
                 case eApertureBlend:
                     w = blendWeight(dist, shape);
                     break;
-                default: // the disc, with its edge kDiscEdgeInset inside the radius (see apertureBlur())
-                    w = 0.5 * std::erfc( (dist * R - (R - kDiscEdgeInset)) / (kDiscEdgeSigma * std::sqrt(2.)) );
+                default: { // the disc, with its edge kDiscEdgeInset inside the radius (see apertureBlur())
+                    // the coverage of the output pixel, of half sizes (hx, hy) at full resolution
+                    const double f = ( (std::max)(radius.x, radius.y) - kDiscEdgeInset ) / (std::max)(radius.x, radius.y);
+                    const double hx = 0.5 / args.renderScale.x;
+                    const double hy = 0.5 / args.renderScale.y;
+                    w = ellipseCoverage(px - hx, px + hx, py - hy, py + hy, radius.x * f, radius.y * f) / (4. * hx * hy);
                     break;
+                }
                 }
             }
             for (int c = 0; c < nComps; ++c) {
@@ -2398,12 +2473,7 @@ ZDefocusPlugin::render(const RenderArguments &args)
             }
             // the Image filter keeps the shape of the Filter in pixels (which have the same aspect
             // ratio as the Source's), so its radius is the same number of pixels along x and y
-            const double r = levels.radius( std::abs(k) );
-            // level 0 is not blurred, whatever the filter, when its radius is within the Disc's
-            // edge inset (as with the automatic spacing, where it is kLevelMinRadius), as in the
-            // reference's renders; a larger level 0 (from a negative Layer Curve) is blurred. This
-            // is decided in canonical units, whatever the pixel aspect ratio and the render scale.
-            const double rk = ( (k == 0) && (r <= kDiscEdgeInset) ) ? 0. : r;
+            const double rk = levelBlurRadius(levels, k);
             const OfxPointD radius = (aperture == eApertureImage) ? pixelRadius(rk, args.renderScale, 1.) :
                                      aspectRadius(pixelRadius(rk, args.renderScale, par), aspect);
             if ( !blurAndMergeSlice(context, k, radius, box, layer, result, *this) ) {

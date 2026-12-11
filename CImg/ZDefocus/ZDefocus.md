@@ -220,8 +220,8 @@ All in `ZDefocusPlugin::render()` unless noted.
      Gaussian (`gaussianBlur()`: a separable Gaussian of standard deviation r/sqrt(8),
      truncated to |dx|, |dy| <= r, a direct convolution for small kernels and the FFT for
      large ones), antialiased elliptic disc (`discBlur()`, row prefix sums for small kernels and
-     the FFT for large ones: an edge at the ellipse of y radius r - 0.57, smoothed by a Gaussian
-     of standard deviation 0.23 pixel), a Filter Shape between 0 and 1 (`blendBlur()`: a flat
+     the FFT for large ones: the ellipse of y radius r - 0.5, each pixel weighing the fraction of
+     its area inside it), a Filter Shape between 0 and 1 (`blendBlur()`: a flat
      top out to the shape times the radius, then the Gaussian's falloff), the Bladed kernel
      (`bladedBlur()`, 7.4), or the Image kernel
      (`imageBlur()`, direct convolution or FFT);
@@ -258,14 +258,18 @@ Size 1.3 to 160, and over the whole range of blur radii at Maximum Size 10, 20 a
 with its automatic layer spacing, its default, whatever its number of depth layers (10 to 200); with
 the automatic spacing off, its depth layers set the number of levels instead, with the same
 formula (probed with 10, 20, 40 and 100 layers, also above 2*Maximum Size and above 50). Its kernel
-in each step matches our Disc at the middle of the step (step 8), with the edge 0.57 inside the
-radius, within 9e-4 on the tests/nuke cases. A blur that reaches Maximum Size gets the last level,
+in each step is close to our Disc at the middle of the step (step 8), whose edge is half a pixel
+inside the radius (see below). A blur that reaches Maximum Size gets the last level,
 of radius about Maximum Size minus 0.87; the reference's Gaussian filter shape saturates the same
 way, so the levels are used for every aperture.
 
-What does not match: the edge is a single fit for all radii, so small blurs differ more. On an
-impulse, the difference grows as the kernel radius shrinks: 1.4e-4 at a radius of 9.9, 8.9e-4 at
-3.9, 1.0e-3 at 3.5 and 2.3e-3 at 2.9, at any Maximum Size. The Gaussian filter, with the same
+What does not match: the reference's disc edge is softer than the area coverage of our disc
+(6.4), and its weights are spread a little farther out. On an impulse, the difference grows as
+the kernel radius shrinks: 5.9e-4 at a radius of 9.9, 1.1e-3 at about 7, 2.2e-3 at 4.9, 2.7e-3 at
+3.9 and 3.0e-3 at about 3.5; on the ramp, where the image has edges, up to 3.5e-3 (tests/nuke
+cases). An edge at r - 0.57 smoothed by a Gaussian of standard deviation 0.23 pixel matched it
+within 9e-4 on the same cases, but that is a fit to the reference's renders, not a model of the
+aperture. The Gaussian filter, with the same
 levels, differs by up to 1.6e-3 at a radius of 4, and by at most 3.4e-4 from a radius of 8 on.
 
 ### 2.2 Complexity
@@ -655,13 +659,14 @@ little. It spreads less than the disc (0.72 to 0.76 times its standard deviation
 proxy renders, which always use it, look slightly sharper than a Disc render. It is a separable
 direct convolution for small kernels, and an FFT of the same kernel for large ones.
 
-The disc is an exact 2D kernel (`discWeight()`): its edge is the circle of radius r - 0.57 (an
-ellipse on non-square pixels, 1.5), about half a pixel inside the blur radius, smoothed by a
-Gaussian of standard deviation 0.23 pixel across it, so a pixel at a distance d from the center
-weighs 0.5*erfc((d - (r - 0.57))/(0.23*sqrt(2))). The edge ends near the blur radius (the weights
-are below 1e-6 beyond r + 0.53), so the kernel fits the padding of the radius; a radius of 1 pixel or
-less is almost sharp. Each kernel row is a sum of nested centered boxes (its weights decrease away
-from its center), each computed with one difference of row prefix sums, so the cost grows with
+The disc is an exact 2D kernel (`discWeight()`): its edge is the circle of radius r - 0.5 (an
+ellipse on non-square pixels, 1.5), half a pixel inside the blur radius, and each pixel weighs the
+fraction of its area inside it (the area of the intersection of the pixel square and the
+ellipse, `ellipseCoverage()`, exact). The edge is 0.5 pixel inside the radius along the larger
+axis of the ellipse (0.5*ry/rx along the smaller one), so along the larger axis the kernel pixels
+are those whose centers are within the blur radius, and the kernel fits the padding of the
+radius. Each kernel row is a sum of nested centered boxes (its weights decrease away from its
+center), each computed with one difference of row prefix sums, so the cost grows with
 the radius, not with the kernel area. Large kernels use the FFT of the same 2D kernel (2.3).
 
 ### 6.5 The maths of the reference node
@@ -769,9 +774,10 @@ renders do not show.
 The kernel is the Filter Channel of the Filter input (with Use Input Channels, each channel of
 the Source is blurred with the same channel of the Filter, and the slice masks with the Filter
 Channel) within its region of definition, centered on its center, and normalized. Level 0 is
-not blurred when its radius is at most 0.57 in canonical units (always with the automatic
-spacing), whatever the filter, and its in-focus pixels never are (only by Blur Inside). For a
-blur radius r (in pixels along both axes, whatever the pixel aspect ratio), the Filter is scaled
+not blurred when its radius is at most 1 in canonical units (always with the automatic spacing,
+where it is at most 0.62: a Disc or Gaussian kernel of that radius covers only the pixel itself),
+whatever the filter, and its in-focus pixels never are (only by Blur Inside). For a blur radius
+r (in pixels along both axes, whatever the pixel aspect ratio), the Filter is scaled
 so that its larger dimension spans 2r pixels (the other one in proportion), with r the radius of
 the level, so that the kernel size follows the blur radius continuously; its center goes to the
 kernel center, and it is resampled with Image Filter (widened by the ratio when the kernel is

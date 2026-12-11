@@ -3016,14 +3016,14 @@ tests=(
     # kernel level 12 of 40 at Maximum Size 20 (floor(40.5*(sqrt((2 - r0)/M) + r0/M)), with
     # r0 = 10/23 and M = 20 - r0), whose kernel radius is the mean of the radii at its step
     # boundaries, (R(12/40.5) + R(13/40.5))/2 = 2.0428 (R(u) = r0 + M*(u - r0/M)^2): the Disc
-    # filter, whose edge is the ellipse of y radius 2.0428 - 0.57 = 1.4728 and x radius
-    # 1.4728*720/768, the PAL pixel aspect ratio, smoothed by a Gaussian of standard deviation
-    # 0.23; its center weight is 0.1432
-    "CImgZDefocus depth focus 0|net.sf.cimg.CImgZDefocus|general|float|max=0.1432,0.1432,0.1432,1+tol=0.0002||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:3,3,3,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=0 size=2 maxSize=20 blurInside=0"
+    # filter, the ellipse of y radius 2.0428 - 0.5 = 1.5428 and x radius 1.5428*720/768 (the PAL
+    # pixel aspect ratio), each pixel weighing the fraction of its area inside it, normalized:
+    # its center weight is 0.142642
+    "CImgZDefocus depth focus 0|net.sf.cimg.CImgZDefocus|general|float|max=0.142642,0.142642,0.142642,1+tol=1e-5||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:3,3,3,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=0 size=2 maxSize=20 blurInside=0"
     # -Direct: blur radius = Size*|d - d_f| = 10*0.2 = 2 pixels, the disc of level 12
-    # (as above), whose center weight is 0.1432 (Disparity would give a radius of
+    # (as above), whose center weight is 0.142642 (Disparity would give a radius of
     # 10*(0.3/0.1 - 1) = 20 pixels, the last level: 0.0010)
-    "CImgZDefocus disparity offset|net.sf.cimg.CImgZDefocus|general|float|max=0.1432,0.1432,0.1432,1+tol=0.0002||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:0.3,0.3,0.3,1 -i Filter=none -i Mask=none depthType=4 useFocusPoint=0 focus=0.1 size=10 maxSize=20"
+    "CImgZDefocus disparity offset|net.sf.cimg.CImgZDefocus|general|float|max=0.142642,0.142642,0.142642,1+tol=1e-5||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:0.3,0.3,0.3,1 -i Filter=none -i Mask=none depthType=4 useFocusPoint=0 focus=0.1 size=10 maxSize=20"
     # Blur Inside (on by default): an in-focus impulse gets the 3x3 kernel
     # [0.126653, 0.746694, 0.126653]^2, whose center weight is 0.557553
     "CImgZDefocus blur inside|net.sf.cimg.CImgZDefocus|general|float|max=0.557553,0.557553,0.557553,1+tol=1e-5||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=2"
@@ -3032,11 +3032,16 @@ tests=(
     "CImgZDefocus blur inside, slightly out of focus|net.sf.cimg.CImgZDefocus|general|float|max=0.557553,0.557553,0.557553,1+tol=1e-5||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2.01,2.01,2.01,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=2 size=10 maxSize=20"
     # A disparity map with a focus of 0: the ratio disparity/focus is infinite, so every pixel with
     # a disparity above 0 is blurred by Maximum Size, the last level (4 of 4 at Maximum Size 2),
-    # of radius r0 + (M - r0)^2/M = 1.2512 pixels: center weight 0.7929 (2 pixels: 0.1432)
-    "CImgZDefocus disparity focus 0|net.sf.cimg.CImgZDefocus|general|float|max=0.7929,0.7929,0.7929,1+tol=0.0002||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:0.5,0.5,0.5,1 -i Filter=none -i Mask=none depthType=2 useFocusPoint=0 focus=0 size=1 maxSize=2 blurInside=0"
+    # of radius r0 + (M - r0)^2/M = 1.2512 pixels: center weight 0.601671 (2 pixels: 0.1426)
+    "CImgZDefocus disparity focus 0|net.sf.cimg.CImgZDefocus|general|float|max=0.601671,0.601671,0.601671,1+tol=1e-5||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:0.5,0.5,0.5,1 -i Filter=none -i Mask=none depthType=2 useFocusPoint=0 focus=0 size=1 maxSize=2 blurInside=0"
     # At Maximum Size 10/23 (0.4348) or less, every blur is at kernel level 0 (no blur): without
     # Blur Inside, the effect is an identity (the defaults blur a disparity above 0 by Maximum Size)
     "CImgZDefocus Maximum Size 0.43|net.sf.cimg.CImgZDefocus|general|float|identity+max=1,1,1,1||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none maxSize=0.43 blurInside=0"
+    # Level 0 of radius at most 1 is not blurred, and gets Blur Inside: with 5 layers and curve 0 at
+    # Maximum Size 10, level 0 spans the blur radii up to (10 - 10/23)/5.5 = 1.74 and has the radius
+    # 0.87, and a blur of 10*(1 - 1/1.0526316) = 0.5 is in it: the impulse gets the 3x3 kernel
+    # [0.126653, 0.746694, 0.126653]^2 (a Disc of that radius would leave it at 1)
+    "CImgZDefocus level 0 of radius 0.87|net.sf.cimg.CImgZDefocus|general|float|max=0.557553,0.557553,0.557553,1+tol=1e-5||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:1.0526316,1.0526316,1.0526316,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=10 maxSize=10 autoLayerSpacing=0 layers=5 layerCurve=0"
     # The Depth of Field is a dead zone, subtracted from the normalized defocus:
     # radius = Size*(|1 - d/d_f| - dof/2) = 10*(1.667 - 0.305) = 13.6 pixels, level 34 of 40, of
     # radius 13.904: center weight 0.00190 (without the depth of focus, 16.7 pixels, level 37:
@@ -3044,25 +3049,24 @@ tests=(
     "CImgZDefocus depth of focus|net.sf.cimg.CImgZDefocus|general|float|max=0.00190,0.00190,0.00190,1+tol=0.00002||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:0.8,0.8,0.8,1 -i Filter=none -i Mask=none depthType=2 useFocusPoint=0 focus=0.3 depthOfFocus=0.61 size=10 maxSize=20"
     # The Disc filter on an impulse, at the blur radius 4 (Size*|1 - focus/depth| = 8*|1 - 1/2|):
     # kernel level 15 of 50 at Maximum Size 40, of radius 3.90384 (see "depth focus 0"). Its edge
-    # is the ellipse of y radius 3.33384 and x radius 3.33384*720/768, smoothed by a Gaussian of
-    # standard deviation 0.23 (each pixel weighs 0.5*erfc((d - 3.33384)/(0.23*sqrt(2))), with d
-    # its distance to the center along y, and times 768/720 along x), normalized: the peak is
-    # 0.029974, and the pixel (2, 3) from the center, on the edge, is 0.001963
-    "CImgZDefocus disc edge|net.sf.cimg.CImgZDefocus|general|float|max=0.029974,0.029974,0.029974,1+tol=1e-5||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=8 maxSize=40"
-    "CImgZDefocus disc edge, edge pixel|net.sf.cimg.CImgZDefocus|general|float|tol=1e-6+mean=0.001963,0.001963,0.001963,1||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=8 maxSize=40 --window 34,27,35,28"
+    # is the ellipse of y radius 3.40384 and x radius 3.40384*720/768, and each pixel weighs the
+    # fraction of its area inside it (the area of its intersection with the ellipse), normalized:
+    # the peak is 0.029305, and the pixel (2, 3) from the center, on the edge, is 0.005366
+    "CImgZDefocus disc edge|net.sf.cimg.CImgZDefocus|general|float|max=0.029305,0.029305,0.029305,1+tol=1e-5||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=8 maxSize=40"
+    "CImgZDefocus disc edge, edge pixel|net.sf.cimg.CImgZDefocus|general|float|tol=1e-6+mean=0.005366,0.005366,0.005366,1||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=8 maxSize=40 --window 34,27,35,28"
     # The Disc at the blur radius 120 (Size*|1 - focus/depth| = 240*|1 - 1/2|; level 48 of 50 at
     # Maximum Size 130, of radius 119.11966) takes the FFT path: the same kernel as above (x radius
-    # 119.11966*720/768), normalized: the peak is 0.0000241628, and the pixel 119 above the center,
-    # on the edge, is 0.0000006067 (one pixel off: 0 or 0.0000239); the tiles are the same as the
-    # full render
-    "CImgZDefocus disc, FFT|net.sf.cimg.CImgZDefocus|general|float|tile+tol=1e-8+max=0.0000241628,0.0000241628,0.0000241628,0.0000241628||--frames 0 -i Source=file:impulse256.pfm+impulse256.alpha.pfm#premult -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=240 maxSize=130 blurInside=0"
-    "CImgZDefocus disc, FFT, edge pixel|net.sf.cimg.CImgZDefocus|general|float|tol=1e-8+mean=0.0000006067,0.0000006067,0.0000006067,0.0000006067||--frames 0 -i Source=file:impulse256.pfm+impulse256.alpha.pfm#premult -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=240 maxSize=130 blurInside=0 --window 128,247,129,248"
+    # 119.11966*720/768), normalized: the peak is 0.0000241305, and the pixel 119 above the center,
+    # on the edge, is 0.0000028778 (one pixel off: 0 or 0.0000241305); the tiles are the same as
+    # the full render
+    "CImgZDefocus disc, FFT|net.sf.cimg.CImgZDefocus|general|float|tile+tol=1e-8+max=0.0000241305,0.0000241305,0.0000241305,0.0000241305||--frames 0 -i Source=file:impulse256.pfm+impulse256.alpha.pfm#premult -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=240 maxSize=130 blurInside=0"
+    "CImgZDefocus disc, FFT, edge pixel|net.sf.cimg.CImgZDefocus|general|float|tol=1e-8+mean=0.0000028778,0.0000028778,0.0000028778,0.0000028778||--frames 0 -i Source=file:impulse256.pfm+impulse256.alpha.pfm#premult -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=240 maxSize=130 blurInside=0 --window 128,247,129,248"
     # The same, unpremultiplied: the colour is 1 where the alpha is above 1e-6, and 0 elsewhere
     # (the FFT's round-off there, divided by the alpha, gave colours up to 5880). The mean colour
-    # is the fraction of the pixels whose alpha is above 1e-6: 41659 of the 65536 kernel weights
-    # above, normalized, exceed 1e-6, 0.635666 (a pixel is 1.5e-5), which pins the threshold: a
+    # is the fraction of the pixels whose alpha is above 1e-6: 41805 of the 65536 kernel weights
+    # above, normalized, exceed 1e-6, 0.637894 (a pixel is 1.5e-5), which pins the threshold: a
     # lower one counts more pixels, and 2.5e-5 (above the peak alpha) gives 0
-    "CImgZDefocus disc, FFT, unpremultiplied|net.sf.cimg.CImgZDefocus|general|float|tol=1e-5+max=1,1,1,0.0000241628+mean=0.635666,0.635666,0.635666,0.0000152588||--frames 0 -i Source=file:impulse256.pfm+impulse256.alpha.pfm -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=240 maxSize=130 blurInside=0"
+    "CImgZDefocus disc, FFT, unpremultiplied|net.sf.cimg.CImgZDefocus|general|float|tol=1e-5+max=1,1,1,0.0000241305+mean=0.637894,0.637894,0.637894,0.0000152588||--frames 0 -i Source=file:impulse256.pfm+impulse256.alpha.pfm -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=240 maxSize=130 blurInside=0"
     # Edge-repeat boundary conditions: outside of the Source, its edge pixels are repeated. The
     # vertical ramp (y + 0.5)/32, blurred by the Gaussian (Filter Shape 0) at the blur radius 4 (the
     # kernel of level 15, of radius 3.90384, as for "disc edge": a standard deviation of
@@ -3081,12 +3085,12 @@ tests=(
     "CImgZDefocus PAR ellipse, y radius|net.sf.cimg.CImgZDefocus|general|float|tol=1e-6+mean=0.000701,0.000701,0.000701,1||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=12 maxSize=40 filterShape=0 --window 32,30,33,31"
     # The defaults (Far = 0, focus 0, Size 5, Maximum Size 10, Disc): a disparity above 0 is
     # blurred by Maximum Size, the last level (20 of 20), the Disc of radius r0 + (M - r0)^2/M =
-    # 9.1502 on the PAL pixels (as for "disc edge"): peak 0.004618 (a radius of 10: 0.003824;
-    # Depth would blur it by Size, a Gaussian would have another peak)
-    "CImgZDefocus defaults|net.sf.cimg.CImgZDefocus|general|float|max=0.004618,0.004618,0.004618,1+tol=1e-6||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none"
+    # 9.1502 on the PAL pixels (as for "disc edge"): peak 0.004538 (Depth would blur it by Size,
+    # a Gaussian would have another peak)
+    "CImgZDefocus defaults|net.sf.cimg.CImgZDefocus|general|float|max=0.004538,0.004538,0.004538,1+tol=1e-6||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none"
     # The defaults at a disparity of 0 (the sky): blurred by Size, the blur radius 5, level 15 of
-    # 20, the Disc of radius 5.2710: peak 0.015206
-    "CImgZDefocus defaults, sky|net.sf.cimg.CImgZDefocus|general|float|max=0.015206,0.015206,0.015206,1+tol=1e-6||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:0,0,0,1 -i Filter=none -i Mask=none"
+    # 20, the Disc of radius 5.2710: peak 0.014916
+    "CImgZDefocus defaults, sky|net.sf.cimg.CImgZDefocus|general|float|max=0.014916,0.014916,0.014916,1+tol=1e-6||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:0,0,0,1 -i Filter=none -i Mask=none"
     # The Filter Shape Setup output: the Disc filter at the center of its 255x255 image, of peak 1
     "CImgZDefocus filter shape setup|net.sf.cimg.CImgZDefocus|general|float|tol=1e-6+mean=1,1,1,1||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none output=3 --window 127,127,128,128"
     # The Bladed filter's setup: Inner Brightness (0.8) at the center, and its catadioptric hole.

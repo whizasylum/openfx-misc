@@ -5273,8 +5273,10 @@ def zdefocus_case(image, size, max_size=40., gaussian=False):
     The Depth input is 2 everywhere (depth.Z in the reference) and the focus
     is 1, so the blur radius is Size/2 everywhere. The checks: the output
     near the image edges (edge repeat), the ellipse of the non-square pixels
-    (Size is canonical) and the profile of the disc (a smooth edge 0.57
-    inside the kernel radius of its level).
+    (Size is canonical) and the profile of the disc (the area coverage of
+    the disc of radius r - 0.5, with r the kernel radius of its level; the
+    ramp and impulse cases are documented differences, see KNOWN, with
+    their bound twins, see BOUNDS).
 
     The white cases are guards: a constant image stays constant with any
     normalized kernel, and they fail if the edge mode darkens or brightens
@@ -5669,17 +5671,12 @@ CASES += [
     # on the ramp, where the reference's Rec. 601 luma and our Rec. 709
     # luminance select other pixels (see KNOWN); then threshold 0.5 and
     # gain 4 on the grey ramp (R = G = B, the same luminance with any
-    # weights) at a blur of 10 at Maximum Size 20, 40
-    # and 80 (R = 10.20, 10.09 and 9.70: the boost 2.53, 1.76 and 1.36).
-    # The tolerance of these three is relative above 1 (up to 5.7 here):
-    # the difference of the disc kernels at the edges of the
-    # highlights (3e-4 of the value, as in the disc cases) grows with the
-    # boosted values, to 2.1e-3 at Maximum Size 20 (3.8e-4 of 5.68). From
-    # x = 5: at x = 0, the reference is off by 1.05e-3 on 0.53 at Maximum
-    # Size 20 and by 1.04e-3 on -0.94 at Maximum Size 80; both are below 1,
-    # where the check is absolute, and just exceed 1e-3 (the leftmost 5
-    # columns differ a little more than the rest). The default bloom case
-    # covers the whole image.
+    # weights) at a blur of 10 at Maximum Size 20, 40 and 80 (R = 10.20,
+    # 10.09 and 9.70: the boost 2.53, 1.76 and 1.36). The tolerance of these
+    # three is relative above 1 (up to 5.7 here): the difference of the
+    # disc kernels at the edges of the highlights (see KNOWN) grows with the
+    # boosted values. From x = 5: the leftmost 5 columns differ a little
+    # more than the rest. The default bloom case covers the whole image.
     zdefocus_param_case("bloom (ZDefocusCImg Bloom)",
                         dict(_DEPTH1[0], bloom=True),
                         dict(_DEPTH1[1], bloom=1), "depth2", image="ramp"),
@@ -7541,7 +7538,54 @@ KNOWN = {
         # weights select other pixels of the ramp, which get another boost:
         # up to 0.16 here. A difference by design, without a twin: the cases
         # on the grey ramp (R = G = B) check the rest of the bloom.
-        ("ZDefocus2 bloom (ZDefocusCImg Bloom)", None)],
+        ("ZDefocus2 bloom (ZDefocusCImg Bloom)", None),
+        # ZDefocusCImg's Disc of kernel radius r is the ellipse of radius
+        # r - 0.5 (on non-square pixels, of radii rx, ry times
+        # 1 - 0.5/max(rx, ry)), each pixel weighing the fraction of its area
+        # inside it, so that along its larger axis the kernel pixels are
+        # those whose centers are within r. The reference's disc edge is softer
+        # and spreads a little farther out. Commit 4ada054b had a fit to
+        # the reference's renders (removed on review), on the exact 2D
+        # kernel of commit b930b57d: the edge at r - 0.57 (radii rx, ry
+        # times 1 - 0.57/max(rx, ry)), smoothed by a Gaussian of standard
+        # deviation 0.23 pixel across it: the pixel (dx, dy) weighed
+        # 0.5*erfc((d - ey)/(0.23*sqrt(2))) with d = hypot(dx*ey/ex, dy)
+        # and ex, ey the radii of the edge, 0 where |d - ey| > 1.1,
+        # normalized. That fit matched these cases at their tolerance
+        # (1e-3, 2e-3 for aspect 2; the disc cases within 9e-4), with
+        # residuals on an impulse of 1.4e-4
+        # at a radius of 9.9, 8.9e-4 at 3.9 and 2.3e-3 at 2.9. The coverage
+        # differs by up to 5.2e-3 (gamma correction), and on an impulse by
+        # 5.9e-4 at a radius of 9.9 (Size 20, which passes), 1.1e-3 at
+        # about 7, 2.2e-3 at 4.9, 2.7e-3 at 3.9 and 3.0e-3 at about 3.5.
+        # Each has a bound twin (BOUNDS).
+        ("ZDefocus2 depth 2, focus 1, size 20, ramp (ZDefocusCImg disc)",
+         None),
+        ("ZDefocus2 depth 2, focus 1, size 10, ramp (ZDefocusCImg disc)",
+         None),
+        ("ZDefocus2 depth 2, focus 1, size 10, impulse (ZDefocusCImg disc)",
+         None),
+        ("ZDefocus2 depth 2, focus 1, size 8, ramp (ZDefocusCImg disc)",
+         None),
+        ("ZDefocus2 depth 2, focus 1, size 8, impulse (ZDefocusCImg disc)",
+         None),
+        ("ZDefocus2 depth 2, focus 1, size 9, maximum 7.3, ramp "
+         "(ZDefocusCImg disc)", None),
+        ("ZDefocus2 depth 2, focus 1, size 9, maximum 7.3, impulse "
+         "(ZDefocusCImg disc)", None),
+        ("ZDefocus2 depth 2, focus 1, size 14, maximum 60, ramp "
+         "(ZDefocusCImg disc)", None),
+        ("ZDefocus2 depth 2, focus 1, size 14, maximum 60, impulse "
+         "(ZDefocusCImg disc)", None),
+        ("ZDefocus2 10 layers, curve -1 (ZDefocusCImg Layer Curve)", None),
+        ("ZDefocus2 aspect 2 (ZDefocusCImg Aspect Ratio)", None),
+        ("ZDefocus2 aspect 0.5 (ZDefocusCImg Aspect Ratio)", None),
+        ("ZDefocus2 gamma correction (ZDefocusCImg Gamma Correction)", None),
+        ("ZDefocus2 bloom threshold 0.5, gain 4, maximum 20 "
+         "(ZDefocusCImg Bloom Threshold, Bloom Gain)", None),
+        ("ZDefocus2 depth of field 0.4 (ZDefocusCImg Depth of Field)", None),
+        ("ZDefocus2 mix 0.5 (ZDefocusCImg Mix)", None),
+        ("ZDefocus2 channels rgb (ZDefocusCImg Process A off)", None)],
 }
 _BY_NAME = {_c["name"]: _c for _c in CASES}
 for _known, _entries in KNOWN.items():
