@@ -1920,8 +1920,8 @@ VectorBlurPluginFactory::describeInContext(ImageEffectDescriptor &desc,
         Double2DParamDescriptor *param = desc.defineDouble2DParam(kParamMotionAmount);
         param->setLabel(kParamMotionAmountLabel);
         param->setHint(kParamMotionAmountHint);
-        // 0 is the knob default of the reference node, as created by a script. The default of a node created from
-        // the GUI menu is pending (a GUI probe): change it here if it differs.
+        // 0 is the knob default of the reference node, created by a script or by its menu's command with the
+        // knob defaults of its install (checked headless).
         param->setDefault(0., 0.);
         param->setDoubleType(eDoubleTypeScale);
         param->setDisplayRange(0., 0., 100., 100.);
