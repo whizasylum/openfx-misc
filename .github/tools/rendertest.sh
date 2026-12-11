@@ -2537,6 +2537,8 @@ tests=(
     "VectorBlur Soft Lines at Motion Amount 0|net.sf.openfx.VectorBlur|general|float|notidentity+tol=1e-6+mean=0.111111,0.111111,0.111111,1||-i Source=file:kimpulse.pfm -i UV=none -i Mask=none softLines=1 --frames 0 --window 32,32,33,33"
     # without Blur Inside, Soft Lines does not spread the still pixels: an identity at Motion Amount 0
     "VectorBlur Soft Lines without Blur Inside at Motion Amount 0|net.sf.openfx.VectorBlur|general|float|identity+tol=1e-6+mean=1,1,1,1||-i Source=file:kimpulse.pfm -i UV=none -i Mask=none softLines=1 blurInside=0 --frames 0 --window 32,32,33,33"
+    # nor when no pixel can move (no UV input, UV Offset 0), whatever Motion Amount is
+    "VectorBlur Soft Lines without Blur Inside, nothing moves|net.sf.openfx.VectorBlur|general|float|identity+bounds=93,100,375,300||-i Source=rod:100,100,400,300 -i UV=none -i Mask=none softLines=1 blurInside=0 motionAmount=1,1 --frames 0"
     # a short gaussian segment far from its pixel (0.70 to 0.71 pixel above it, a deviation of 1.6e-3 pixel):
     # the impulse moves to the pixel above, and its own pixel gets nothing (the weights do not underflow)
     "VectorBlur gaussian of a short far segment|net.sf.openfx.VectorBlur|general|float|tol=1e-6+mean=1,1,1,1||-i Source=file:kimpulse.pfm -i UV=none -i Mask=none uvOffset=0,0.01 shutterOffset=70 motionFalloff=0.08 motionAmount=1,1 --frames 0 --window 32,33,33,34"

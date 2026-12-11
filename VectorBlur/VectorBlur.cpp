@@ -205,13 +205,14 @@ enum BlurTypeEnum
 #define kParamSoftLines "softLines"
 #define kParamSoftLinesLabel "Soft Lines"
 #define kParamSoftLinesHint "Each pixel draws its segment three pixels wide (each pixel of the segment " \
-    "spread over the 3 by 3 pixels around it), for a softer blur. Still pixels are spread too, and so are the " \
-    "vectors of Blur UV."
+    "spread over the 3 by 3 pixels around it), for a softer blur. Still pixels are spread too when Blur Inside is " \
+    "checked (the default). The vectors of Blur UV are spread too, those of still pixels included."
 
 #define kParamBlurInside "blurInside"
 #define kParamBlurInsideLabel "Blur Inside"
 #define kParamBlurInsideHint "With Soft Lines, also spread the pixels that do not move (zero motion) over the 3 " \
-    "by 3 pixels around them, a small blur inside the still regions. Only used when Soft Lines is checked."
+    "by 3 pixels around them, a small blur inside the still regions. Only used when Soft Lines is checked. It " \
+    "applies to the colours: Blur UV spreads the vectors of the still pixels either way."
 
 #define kParamNormalize "normalize"
 #define kParamNormalizeLabel "Normalize"
@@ -314,6 +315,14 @@ struct VectorBlurSettings
     bool softLines; // each segment is drawn three pixels wide
     bool blurInside; // Soft Lines: the still pixels are spread too
     int reach; // no tap is further than this along an axis
+
+    // Soft Lines: is a pixel of vector (u, v) spread over the 3 by 3 pixels around it? (a still one only with Blur
+    // Inside)
+    bool spreads(double u,
+                 double v) const
+    {
+        return softLines && ( blurInside || (u != 0.) || (v != 0.) );
+    }
 
     VectorBlurSettings()
         : scaleX(1.), scaleY(1.), constantX(0.), constantY(0.), offset(-0.5), gaussian(false)
@@ -712,7 +721,6 @@ protected:
             }
         }
         std::vector<VectorTap> taps;
-        const int soft = _s.softLines ? 1 : 0;
         for (int y = b.y1; y < b.y2; ++y) {
             if ( _effect.abort() ) {
                 return;
@@ -726,8 +734,10 @@ protected:
                 } else {
                     _s.tapsFrom(su, sv, _s.offset, false, taps);
                 }
+                // (Soft Lines: each tap is spread over the 3 by 3 pixels around it, as in the blur, the still
+                // pixels too, whatever Blur Inside is: it applies to the colours only)
+                const int soft = _s.softLines ? 1 : 0;
                 for (std::size_t t = 0; t < taps.size(); ++t) {
-                    // (Soft Lines: each tap is spread over the 3 by 3 pixels around it, as in the blur)
                     for (int oy = -soft; oy <= soft; ++oy) {
                         for (int ox = -soft; ox <= soft; ++ox) {
                             const int tx = x + taps[t].dx + ox;
@@ -974,7 +984,7 @@ private:
                 const EdgeCut edge = edgeCut(x, y, u, v, taps);
                 // Soft Lines: each pixel of the segment (or the still pixel itself, with Blur Inside) is spread over
                 // the 3 by 3 pixels around it
-                const int soft = ( _s.softLines && ( _s.blurInside || (u != 0.) || (v != 0.) ) ) ? 1 : 0;
+                const int soft = _s.spreads(u, v) ? 1 : 0;
                 const double share = soft ? edge.factor / 9. : edge.factor;
                 for (std::size_t i = 0; i < taps.size(); ++i) {
                     const double tapWeight = taps[i].w * share *
@@ -1111,6 +1121,17 @@ private:
 
     // the region of definition of the output (false without a Source), see getRegionOfDefinition
     bool getRoD(double time, OfxRectD* rod) const;
+
+    // can a pixel move? (a UV input or a UV Offset along an axis whose Motion Amount is not 0)
+    bool somethingMoves(double time) const
+    {
+        const OfxPointD scale = _scale->getValueAtTime(time);
+        const OfxPointD constant = _constant->getValueAtTime(time);
+        const bool uvConnected = _uvClip && _uvClip->isConnected();
+
+        return ( (scale.x != 0.) && (uvConnected || (constant.x != 0.)) ) ||
+               ( (scale.y != 0.) && (uvConnected || (constant.y != 0.)) );
+    }
 
     void updateEnabled()
     {
@@ -1394,10 +1415,7 @@ VectorBlurPlugin::isIdentity(const IsIdentityArguments &args,
         return false;
     }
     // no vector moves a pixel, and the region of definition is the Source's
-    const OfxPointD scale = _scale->getValueAtTime(time);
-    const OfxPointD constant = _constant->getValueAtTime(time);
-    const bool uvConnected = _uvClip && _uvClip->isConnected();
-    if ( ( (scale.x == 0.) && (scale.y == 0.) ) || ( !uvConnected && (constant.x == 0.) && (constant.y == 0.) ) ) {
+    if ( !somethingMoves(time) ) {
         OfxRectD rod = {0., 0., 0., 0.};
         const OfxRectD srcRod = ( _srcClip && _srcClip->isConnected() ) ? _srcClip->getRegionOfDefinition(time) : rod;
         if ( !getRoD(time, &rod) || ( (rod.x1 == srcRod.x1) && (rod.y1 == srcRod.y1) && (rod.x2 == srcRod.x2) &&
@@ -1513,7 +1531,7 @@ VectorBlurPlugin::getRoD(double time,
     const OfxPointD scale = _scale->getValueAtTime(time);
     // Soft Lines spreads one pixel further (the still pixels only with Blur Inside)
     const double soft = ( _softLines->getValueAtTime(time) &&
-                          ( _blurInside->getValueAtTime(time) || (scale.x != 0.) || (scale.y != 0.) ) ) ? 1. : 0.;
+                          ( _blurInside->getValueAtTime(time) || somethingMoves(time) ) ) ? 1. : 0.;
     if ( Coords::rectIsEmpty(srcRod) ||
          ( ( !_uvClip || !_uvClip->isConnected() ) && (constant.x == 0.) && (constant.y == 0.) && (soft == 0.) ) ) {
         return true;

@@ -4806,6 +4806,14 @@ CASES += [
          (VECTORBLUR, {"motionAmount": [1, 1], "softLines": 1,
                        "blurInside": 0}),
          nuke_post=_vb_forward("uvblock"), **_VB_BLOCK),
+    # blur_uv with soft_lines and blur_inside off: blur_inside applies to the
+    # colours only, the still pixels' vectors are spread
+    case("VectorBlur2 blur_uv uniform, soft_lines, blur_inside off, vb_rand",
+         ("VectorBlur2", {"scale": 1, "blur_uv": "uniform",
+                          "soft_lines": True, "blur_inside": False}),
+         (VECTORBLUR, {"motionAmount": [1, 1], "blurUV": "Uniform",
+                       "softLines": 1, "blurInside": 0}),
+         nuke_post=_vb_forward("vb_rand"), **_VB_RAND_INSIDE),
     # invert_uv with blur_uv: at the default offset, the segments are centred
     # on their pixels, so inverting the vectors changes nothing
     case("VectorBlur2 invert_uv, blur_uv uniform, vb_rand",
