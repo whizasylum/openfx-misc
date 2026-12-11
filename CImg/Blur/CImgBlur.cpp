@@ -265,7 +265,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 // version 5.0 (Blur, Laplacian, Sharpen, Soften; version 4 kept): FIR Gaussian filter, the default (#312);
 //              Sharpen, Soften: Minimum and Maximum parameters, defaults 0 and 1 (#313);
 //              Blur: Quality parameter, default 15 (the FIR Gaussian, Box, Triangle and Quadratic blurs on a
-//              reduced image, as ErodeBlur 5; Box, Triangle and Quadratic sampled at the pixels) (#543)
+//              reduced image, as ErodeBlur 5); Box, Triangle and Quadratic sampled at the pixels (#543)
 // version 4.1 (EdgeDetect, kept for backward compatibility): also Prewitt filter and Threshold
 //              parameter, default 0 (#314, #406)
 // version 5.0 (EdgeDetect): fix the gradient direction in RMS multichannel mode; NaN/inf-safe premultiply
@@ -340,7 +340,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 #define kParamErodeQualityHint "Above a blur width of Quality pixels (twice the size), the blur is computed on the image reduced by the smallest integer factor that makes it no wider than Quality pixels, then enlarged: lower values are faster and give a softer edge."
 #define kParamErodeQualityDefault 15
 // Blur version 5: the same parameter, for the FIR Gaussian, Box, Triangle and Quadratic filters
-#define kParamBlurQualityHint "With the FIR Gaussian, Box, Triangle and Quadratic filters, above a size of Quality pixels, the blur is computed on the image reduced by the smallest integer factor that makes the size no larger than Quality pixels, then enlarged by linear interpolation: lower values are faster, and give a softer result. At a reduced render scale, the factor comes from the scaled size. Above 0, Box, Triangle and Quadratic are also the continuous filter sampled at the pixels, at any size (Box: with partly covered end pixels; Quadratic: a quadratic B-spline). 0 never reduces the image, and keeps Box, Triangle and Quadratic made of box filters. The other filters and the derivatives ignore it."
+#define kParamBlurQualityHint "With the FIR Gaussian, Box, Triangle and Quadratic filters, above a size of Quality pixels, the blur is computed on the image reduced by the smallest integer factor that makes the size no larger than Quality pixels, then enlarged by linear interpolation: lower values are faster, and give a softer result. At a reduced render scale, the factor comes from the scaled size. 0 never reduces the image. The other filters and the derivatives ignore it."
 #define kParamBlurQualityDefault 15
 
 #define kParamErodeBlur "blur"
@@ -426,6 +426,8 @@ enum ColorspaceEnum
 #define kParamFilter "filter"
 #define kParamFilterLabel "Filter"
 #define kParamFilterHint "Bluring filter. The quasi-Gaussian filter should be appropriate in most cases. The Gaussian filter is more isotropic (its impulse response has rotational symmetry), but slower."
+// Blur version 5
+#define kParamFilterHintBlurSampled kParamFilterHint " Without derivatives, Box, Triangle and Quadratic are the continuous filters sampled at the pixels: Box of width the size (with partly covered end pixels), Triangle of half-width the size, Quadratic the quadratic B-spline of knot spacing the size."
 #define kParamFilterOptionQuasiGaussian "Quasi-Gaussian", "Quasi-Gaussian filter (0-order recursive Deriche filter, faster) - IIR (infinite support / impulsional response).", "quasigaussian"
 #define kParamFilterOptionGaussian "Gaussian", "Gaussian filter (Van Vliet recursive Gaussian filter, more isotropic, slower) - IIR (infinite support / impulsional response).", "gaussian"
 #define kParamFilterOptionBox "Box", "Box filter - FIR (finite support / impulsional response).", "box"
@@ -1357,7 +1359,7 @@ struct CImgBlurParams
     double erodeSize;
     double erodeSizeX, erodeSizeY; // ErodeBlur version 5: the signed sizes (x not divided by the PAR)
     int erodeQuality; // ErodeBlur version 5
-    int quality; // Blur version 5: the Quality of the FIR Gaussian, Box, Triangle and Quadratic filters (0: off)
+    int quality; // Blur version 5: the Quality of the FIR Gaussian, Box, Triangle and Quadratic filters (0: no reduction; -1: no Quality, the other plug-ins and versions)
     double erodeBlur;
     double sharpenSoftenAmount;
     double sharpenSoftenMinimum; // version 5
@@ -2125,7 +2127,7 @@ public:
 
         params.erodeSizeX = params.erodeSizeY = 0.;
         params.erodeQuality = kParamErodeQualityDefault;
-        params.quality = _blurQuality ? _blurQuality->getValueAtTime(time) : 0;
+        params.quality = _blurQuality ? (std::max)(0, _blurQuality->getValueAtTime(time)) : -1;
         if (_erodeBlurGaussian) {
             // version 5: the signed sizes (see erodeBlurGeometry()); sizex and sizey, their absolute
             // values (sizex divided by the PAR below), are not used
@@ -3041,14 +3043,15 @@ public:
         return erodeBlurGeometry(params.erodeSizeX * renderScale.x / params.par, params.erodeSizeY * renderScale.y);
     }
 
-    // Blur version 5: true if the blur is done with the Quality (reducedBlur()): the FIR Gaussian, and the
-    // Box, Triangle and Quadratic filters
+    // Blur version 5: true if the blur is done by reducedBlur(), with the Quality: the FIR Gaussian, and the
+    // Box, Triangle and Quadratic filters sampled at the pixels (also with Quality 0, which does not reduce),
+    // without derivatives
     static bool usesQuality(const CImgBlurParams& params)
     {
         const bool filter = (params.filter == eFilterGaussianFIR) || (params.filter == eFilterBox) ||
                             (params.filter == eFilterTriangle) || (params.filter == eFilterQuadratic);
 
-        return params.quality > 0 && filter && params.orderX == 0 && params.orderY == 0;
+        return params.quality >= 0 && filter && params.orderX == 0 && params.orderY == 0;
     }
 
     // Blur version 5: the reduction factor of the axis of size s (1 without the Quality)
@@ -4239,7 +4242,7 @@ CImgBlurPlugin::describeInContext(ImageEffectDescriptor& desc,
         blurPlugin == eBlurPluginEdgeExtend) { // all except EdgeDetect and ErodeBlur
         ChoiceParamDescriptor *param = desc.defineChoiceParam(kParamFilter);
         param->setLabel(kParamFilterLabel);
-        param->setHint(kParamFilterHint);
+        param->setHint( (blurPlugin == eBlurPluginBlur && hasFIRGaussian(blurPlugin, majorVersion)) ? kParamFilterHintBlurSampled : kParamFilterHint );
         assert(param->getNOptions() == eFilterQuasiGaussian && param->getNOptions() == 0);
         param->appendOption(kParamFilterOptionQuasiGaussian);
         assert(param->getNOptions() == eFilterGaussian && param->getNOptions() == 1);
