@@ -4879,7 +4879,7 @@ CASES += [
          **dict(_VB_BLOCK, nuke_inputs=["vb_aa_block"],
                 clips={"Source": "vb_aa_block", "UV": "vb_aa_block"},
                 channels="rgba", tolerance=6e-3)),
-    # (vectors shorter than a pixel, from small alphas)
+    # (vectors shorter than a pixel, from small alphas: DOCUMENTED)
     case("VectorBlur2 blur_uv linear, output uvs, vb_rand",
          ("VectorBlur2", {"scale": 1, "output": "uvs", "blur_uv": "linear"}),
          (VECTORBLUR, {"motionAmount": [1, 1], "output": "UVs",
@@ -6492,6 +6492,15 @@ KNOWN = {
         # weights were not decoded
         ("VectorBlur2 gaussian, scale 2, offset 0, constant 5 0, vb_rand",
          None),
+        # VectorBlur2, Blur UV Linear (the maintainer's decision on #542,
+        # 2026-12-11): the reference adds 1 to the weight of a pixel's own
+        # vector when the vector is shorter than one pixel, so the weight
+        # jumps by 1 when the length crosses 1 pixel. The plug-in reads a
+        # vector shorter than one pixel as one pixel long (weight 1 on its
+        # own pixel), which is continuous from a still pixel to a moving
+        # one. vb_rand's small alphas make many short vectors: up to 0.43 in
+        # the UVs output.
+        ("VectorBlur2 blur_uv linear, output uvs, vb_rand", None),
         # Premult supports only RGBA: the host converts an RGB input to RGBA
         # (ofxClipPreferences.rst), with an alpha of 1 in hostDemo and Natron,
         # so Premult passes it through (issue #474); the reference gives black

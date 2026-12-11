@@ -141,8 +141,7 @@ enum OutputEnum
 #define kParamBlurUVOptionNone "None", "The vectors are used as they are.", "none"
 #define kParamBlurUVOptionUniform "Uniform", "The same weight all along the vector.", "uniform"
 #define kParamBlurUVOptionLinear "Linear", "A weight that falls from 1 at the pixel to 0 at half the length of the " \
-    "vector: a still pixel weighs as much as the middle of a moving one, and a vector shorter than one pixel " \
-    "weighs 1 more on its own pixel.", "linear"
+    "vector: a still pixel weighs as much as the middle of a moving one.", "linear"
 enum BlurUVEnum
 {
     eBlurUVNone = 0,
@@ -441,7 +440,8 @@ struct VectorBlurSettings
     // Blur UV Linear: the pixels of the segment of the vector (u, v) (already scaled, centred on the pixel), each
     // weighing by its length in the pixel and its share on the other axis, times 1 at the pixel down to 0 at
     // half the length of the vector (the distance from the pixel); the weights do not sum to 1. A segment
-    // shorter than one pixel adds 1 to the weight of its own pixel, as a still pixel has.
+    // shorter than one pixel covers its own pixel (one pixel long), so that the weights change continuously
+    // from a still pixel (1 on its pixel) to a moving one.
     void linearTaps(double u,
                     double v,
                     std::vector<VectorTap>& out) const
@@ -450,6 +450,10 @@ struct VectorBlurSettings
         bool alongX;
         double m0, m1;
         segment(u, v, -0.5, &alongX, &m0, &m1);
+        if (m1 - m0 < 1.) {
+            m0 = -0.5;
+            m1 = 0.5;
+        }
         const double along = alongX ? u : v;
         const double slope = (along != 0.) ? (alongX ? v : u) / along : 0.;
         const double half = 0.5 * std::sqrt(u * u + v * v);
@@ -474,11 +478,7 @@ struct VectorBlurSettings
                 const int dx = alongX ? k : j;
                 const int dy = alongX ? j : k;
                 const double tent = 1. - std::sqrt( (double)dx * dx + (double)dy * dy ) / half;
-                double w = cover * (i == 0 ? 1. - f : f) * tent;
-                if ( (dx == 0) && (dy == 0) && (m1 - m0 < 1.) ) {
-                    // a segment shorter than one pixel also keeps the weight of a still pixel on its own pixel
-                    w += 1.;
-                }
+                const double w = cover * (i == 0 ? 1. - f : f) * tent;
                 if (w > 0.) {
                     const VectorTap t = {dx, dy, w};
                     out.push_back(t);
