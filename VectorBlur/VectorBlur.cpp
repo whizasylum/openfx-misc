@@ -133,13 +133,15 @@ enum OutputEnum
 #define kParamBlurUV "blurUV"
 #define kParamBlurUVLabel "Blur UV"
 #define kParamBlurUVHint "Blur the vectors before they are used, to soften the blur between regions that move " \
-    "differently: each pixel spreads its vector (plus UV Offset, divided by the UV Alpha) along itself, centred " \
-    "on the pixel, whatever Motion Amount and Shutter Offset are, and each pixel gets the mean of what it " \
-    "receives. The UVs output shows the blurred vectors."
+    "differently: each pixel spreads its vector (plus UV Offset, divided by the UV Alpha, inverted by Invert UV) " \
+    "along itself, whatever Motion Amount is, and each pixel gets the mean of what it receives. The UVs output " \
+    "shows the blurred vectors."
 #define kParamBlurUVOptionNone "None", "The vectors are used as they are.", "none"
-#define kParamBlurUVOptionUniform "Uniform", "The same weight all along the vector.", "uniform"
+#define kParamBlurUVOptionUniform "Uniform", "The same weight all along the vector, over the part of it that " \
+    "Shutter Offset gives (centred on the pixel at -0.5).", "uniform"
 #define kParamBlurUVOptionLinear "Linear", "A weight that falls from 1 at the pixel to 0 at half the length of the " \
-    "vector: a still pixel weighs as much as the middle of a moving one.", "linear"
+    "vector, centred on the pixel whatever Shutter Offset is: a still pixel weighs as much as the middle of a " \
+    "moving one.", "linear"
 enum BlurUVEnum
 {
     eBlurUVNone = 0,
@@ -149,8 +151,8 @@ enum BlurUVEnum
 
 #define kParamInvertUV "invertUV"
 #define kParamInvertUVLabel "Invert UV"
-#define kParamInvertUVHint "Invert the vectors and the shutter together: each pixel blurs along the same segment, " \
-    "so neither the result nor the UVs output changes."
+#define kParamInvertUVHint "Invert the vectors before Blur UV blurs them. Only used when Blur UV is not None. " \
+    "At the default Shutter Offset (-0.5), the segments are centred on their pixels, so the result does not change."
 
 #define kParamUVOffset "uvOffset"
 #define kParamUVOffsetLabel "UV Offset"
@@ -207,7 +209,8 @@ enum BlurTypeEnum
 
 #define kParamBlurInside "blurInside"
 #define kParamBlurInsideLabel "Blur Inside"
-#define kParamBlurInsideHint "Kept for compatibility: it changes nothing."
+#define kParamBlurInsideHint "With Soft Lines, also spread the pixels that do not move (zero motion) over the 3 " \
+    "by 3 pixels around them, a small blur inside the still regions. Only used when Soft Lines is checked."
 
 #define kParamNormalize "normalize"
 #define kParamNormalizeLabel "Normalize"
@@ -306,13 +309,15 @@ struct VectorBlurSettings
     bool outputUVs; // the output is the vectors, not the blur
     double geomX, geomY; // Blur UV: a vector in pixels of the image being rendered (the render scale and the PAR)
     BlurUVEnum blurUV; // how the vectors are blurred before they are used
+    bool invert; // Blur UV: the vectors are inverted first
     bool softLines; // each segment is drawn three pixels wide
+    bool blurInside; // Soft Lines: the still pixels are spread too
     int reach; // no tap is further than this along an axis
 
     VectorBlurSettings()
         : scaleX(1.), scaleY(1.), constantX(0.), constantY(0.), offset(-0.5), gaussian(false)
         , falloff(0.33), normalize(true), outputUVs(false), geomX(1.)
-        , geomY(1.), blurUV(eBlurUVNone), softLines(false), reach(1)
+        , geomY(1.), blurUV(eBlurUVNone), invert(false), softLines(false), blurInside(true), reach(1)
     {
     }
 
@@ -655,6 +660,10 @@ protected:
         if (a > 0.) {
             *u /= a;
             *v /= a;
+            if (_s.invert) {
+                *u = -*u;
+                *v = -*v;
+            }
         } else {
             *u = *v = 0.;
         }
@@ -682,10 +691,10 @@ protected:
         rawVector(x, y, u, v);
     }
 
-    // Blur UV: each pixel of b spreads its vector along itself (centred on the pixel), uniform weights that sum
-    // to 1 or linear ones (see linearTaps); each pixel gets the mean of what it receives. This runs in preProcess, on one thread, over the whole Source
-    // within the format, for each render call: it keeps five doubles per pixel and costs the length of the
-    // vectors per pixel.
+    // Blur UV: each pixel of b spreads its vector along itself, uniform weights that sum to 1 over the shutter's
+    // part of it or linear ones centred on the pixel (see linearTaps); each pixel gets the mean of what it
+    // receives. This runs in preProcess, on one thread, over the whole Source within the format, for each render
+    // call: it keeps five doubles per pixel and costs the length of the vectors per pixel.
     void blurVectors(const OfxRectI& b)
     {
         const int width = b.x2 - b.x1;
@@ -714,7 +723,7 @@ protected:
                 if (_s.blurUV == eBlurUVLinear) {
                     _s.linearTaps(su, sv, taps);
                 } else {
-                    _s.tapsFrom(su, sv, -0.5, false, taps);
+                    _s.tapsFrom(su, sv, _s.offset, false, taps);
                 }
                 for (std::size_t t = 0; t < taps.size(); ++t) {
                     // (Soft Lines: each tap is spread over the 3 by 3 pixels around it, as in the blur)
@@ -962,9 +971,9 @@ private:
                 }
                 _s.taps(u, v, taps);
                 const EdgeCut edge = edgeCut(x, y, u, v, taps);
-                // Soft Lines: each pixel of the segment (or the still pixel itself) is spread over the 3 by 3 pixels
-                // around it
-                const int soft = _s.softLines ? 1 : 0;
+                // Soft Lines: each pixel of the segment (or the still pixel itself, with Blur Inside) is spread over
+                // the 3 by 3 pixels around it
+                const int soft = ( _s.softLines && ( _s.blurInside || (u != 0.) || (v != 0.) ) ) ? 1 : 0;
                 const double share = soft ? edge.factor / 9. : edge.factor;
                 for (std::size_t i = 0; i < taps.size(); ++i) {
                     const double tapWeight = taps[i].w * share *
@@ -1273,14 +1282,14 @@ VectorBlurPlugin::setupAndProcess(VectorBlurProcessorBase &processor,
     s.gaussian = (BlurTypeEnum)_blurType->getValueAtTime(time) == eBlurTypeGaussian;
     s.falloff = (std::max)( 0., _falloff->getValueAtTime(time) );
     s.normalize = _normalize->getValueAtTime(time);
-    // Invert UV changes nothing: it inverts the vectors and the shutter together
     s.outputUVs = (OutputEnum)_output->getValueAtTime(time) == eOutputUVs;
     // Blur UV spreads the vectors in square pixels, for the result and the UVs output alike
     s.geomX = args.renderScale.x / par;
     s.geomY = args.renderScale.y;
     s.blurUV = (BlurUVEnum)_blurUV->getValueAtTime(time);
+    s.invert = (s.blurUV != eBlurUVNone) && _invertUV->getValueAtTime(time);
     s.softLines = _softLines->getValueAtTime(time);
-    // Blur Inside changes nothing
+    s.blurInside = _blurInside->getValueAtTime(time);
     OfxRectI srcRodPixel = {0, 0, 0, 0};
     OfxRectI scatterArea = srcRodPixel; // the Source within the format
     OfxRectI formatPixel = srcRodPixel;
@@ -1379,8 +1388,8 @@ VectorBlurPlugin::isIdentity(const IsIdentityArguments &args,
     if ( (OutputEnum)_output->getValueAtTime(time) == eOutputUVs ) {
         return false;
     }
-    // Soft Lines spreads every pixel, still ones too
-    if ( _softLines->getValueAtTime(time) ) {
+    // Soft Lines with Blur Inside spreads every pixel, still ones too
+    if ( _softLines->getValueAtTime(time) && _blurInside->getValueAtTime(time) ) {
         return false;
     }
     // no vector moves a pixel, and the region of definition is the Source's
@@ -1512,9 +1521,11 @@ VectorBlurPlugin::getRoD(double time,
     const OfxPointD scale = _scale->getValueAtTime(time);
     const double offset = _offset->getValueAtTime(time);
     const OfxPointD grow = _growRoD->getValueAtTime(time);
-    // the vector of UV Offset times Motion Amount, and the growth, in pixels
-    const double cx = covers ? 0. : constant.x * scale.x / par;
-    const double cy = covers ? 0. : constant.y * scale.y;
+    // the vector of UV Offset times Motion Amount (inverted by Invert UV with Blur UV), and the growth, in pixels
+    const double sign = ( ( (BlurUVEnum)_blurUV->getValueAtTime(time) != eBlurUVNone ) &&
+                          _invertUV->getValueAtTime(time) ) ? -1. : 1.;
+    const double cx = covers ? 0. : sign * constant.x * scale.x / par;
+    const double cy = covers ? 0. : sign * constant.y * scale.y;
     const int shiftX = growPixels( std::nearbyint( (offset + 0.5) * cx ) );
     const int shiftY = growPixels( std::nearbyint( (offset + 0.5) * cy ) );
     const int growX = growPixels( std::ceil(0.5 * std::abs(cx) + grow.x / par) );

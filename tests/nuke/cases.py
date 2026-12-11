@@ -4583,7 +4583,7 @@ CASES += [
          (VECTORBLUR, {"motionAmount": [1, 1], "blurType": "Uniform",
                        "shutterOffset": 0, "normalize": 0}),
          nuke_post=_vb_forward("uvblock"), **_VB_BLOCK),
-    # invert_uv changes nothing
+    # invert_uv changes nothing without blur_uv
     case("VectorBlur2 uv = forward, invert_uv, offset 0",
          ("VectorBlur2", {"scale": 1, "invert_uv": True, "offset": 0}),
          (VECTORBLUR, {"motionAmount": [1, 1], "invertUV": 1,
@@ -4748,10 +4748,88 @@ CASES += [
          (VECTORBLUR, {"motionAmount": [1, 1], "softLines": 1,
                        "blurType": "Uniform", "alpha": 3}),
          nuke_post=_vb_forward("vb_rand"), **_VB_RAND_INSIDE),
-    # blur_inside changes nothing
+    # blur_inside changes nothing without soft_lines
     case("VectorBlur2 blur_inside off, vb_rand",
          ("VectorBlur2", {"scale": 1, "blur_inside": False}),
          (VECTORBLUR, {"motionAmount": [1, 1], "blurInside": 0}),
+         nuke_post=_vb_forward("vb_rand"), **_VB_RAND_INSIDE),
+    # blur_inside off with soft_lines: the still pixels are not spread, the
+    # moving ones are
+    case("VectorBlur2 soft_lines, blur_inside off, scale 0, vb_rand",
+         ("VectorBlur2", {"soft_lines": True, "blur_inside": False}),
+         (VECTORBLUR, {"softLines": 1, "blurInside": 0}),
+         nuke_post=_vb_forward("vb_rand"), **_VB_RAND_INSIDE),
+    case("VectorBlur2 soft_lines, blur_inside off, vb_rand",
+         ("VectorBlur2", {"scale": 1, "soft_lines": True,
+                          "blur_inside": False}),
+         (VECTORBLUR, {"motionAmount": [1, 1], "softLines": 1,
+                       "blurInside": 0}),
+         nuke_post=_vb_forward("vb_rand"), **_VB_RAND_INSIDE),
+    case("VectorBlur2 uv = forward, soft_lines, blur_inside off",
+         ("VectorBlur2", {"scale": 1, "soft_lines": True,
+                          "blur_inside": False}),
+         (VECTORBLUR, {"motionAmount": [1, 1], "softLines": 1,
+                       "blurInside": 0}),
+         nuke_post=_vb_forward("uvblock"), **_VB_BLOCK),
+    # invert_uv with blur_uv: at the default offset, the segments are centred
+    # on their pixels, so inverting the vectors changes nothing
+    case("VectorBlur2 invert_uv, blur_uv uniform, vb_rand",
+         ("VectorBlur2", {"scale": 1, "invert_uv": True,
+                          "blur_uv": "uniform"}),
+         (VECTORBLUR, {"motionAmount": [1, 1], "invertUV": 1,
+                       "blurUV": "Uniform"}),
+         nuke_post=_vb_forward("vb_rand"), **_VB_RAND_INSIDE),
+    case("VectorBlur2 blur_uv uniform, offset 0, vb_rand",
+         ("VectorBlur2", {"scale": 1, "blur_uv": "uniform", "offset": 0}),
+         (VECTORBLUR, {"motionAmount": [1, 1], "blurUV": "Uniform",
+                       "shutterOffset": 0}),
+         nuke_post=_vb_forward("vb_rand"), **_VB_RAND_INSIDE),
+    case("VectorBlur2 blur_uv linear, offset 0, vb_rand",
+         ("VectorBlur2", {"scale": 1, "blur_uv": "linear", "offset": 0}),
+         (VECTORBLUR, {"motionAmount": [1, 1], "blurUV": "Linear",
+                       "shutterOffset": 0}),
+         nuke_post=_vb_forward("vb_rand"), **_VB_RAND_INSIDE),
+    # (the reference with invert_uv blurs along the vectors, as the plug-in
+    # does without it: see the DOCUMENTED note on Blur UV's direction; each
+    # vector is spread over the shutter's part of it. The strict case is
+    # DOCUMENTED, its twin bounds the deviation: up to 0.063 next to the
+    # region's right edge, 9.1e-4 inside, not decoded)
+    case("VectorBlur2 blur_uv uniform, offset 0, vb_rand, against invert_uv",
+         ("VectorBlur2", {"scale": 1, "invert_uv": True,
+                          "blur_uv": "uniform", "offset": 0}),
+         (VECTORBLUR, {"motionAmount": [1, 1], "blurUV": "Uniform",
+                       "shutterOffset": 0}),
+         nuke_post=_vb_forward("vb_rand"), **_VB_RAND_INSIDE),
+    case("VectorBlur2 blur_uv uniform, offset 0, vb_rand, against invert_uv, "
+         "bound",
+         ("VectorBlur2", {"scale": 1, "invert_uv": True,
+                          "blur_uv": "uniform", "offset": 0}),
+         (VECTORBLUR, {"motionAmount": [1, 1], "blurUV": "Uniform",
+                       "shutterOffset": 0}),
+         nuke_post=_vb_forward("vb_rand"),
+         **dict(_VB_RAND_INSIDE, tolerance=.07)),
+    case("VectorBlur2 blur_uv linear, offset 0, vb_rand, against invert_uv",
+         ("VectorBlur2", {"scale": 1, "invert_uv": True,
+                          "blur_uv": "linear", "offset": 0}),
+         (VECTORBLUR, {"motionAmount": [1, 1], "blurUV": "Linear",
+                       "shutterOffset": 0}),
+         nuke_post=_vb_forward("vb_rand"), **_VB_RAND_INSIDE),
+    case("VectorBlur2 invert_uv, blur_uv uniform, offset 0, vb_rand",
+         ("VectorBlur2", {"scale": 1, "invert_uv": True,
+                          "blur_uv": "uniform", "offset": 0}),
+         (VECTORBLUR, {"motionAmount": [1, 1], "invertUV": 1,
+                       "blurUV": "Uniform", "shutterOffset": 0}),
+         nuke_post=_vb_forward("vb_rand"), **_VB_RAND_INSIDE),
+    case("VectorBlur2 invert_uv, blur_uv linear, offset 0, vb_rand",
+         ("VectorBlur2", {"scale": 1, "invert_uv": True,
+                          "blur_uv": "linear", "offset": 0}),
+         (VECTORBLUR, {"motionAmount": [1, 1], "invertUV": 1,
+                       "blurUV": "Linear", "shutterOffset": 0}),
+         nuke_post=_vb_forward("vb_rand"), **_VB_RAND_INSIDE),
+    case("VectorBlur2 invert_uv, offset 0, vb_rand",
+         ("VectorBlur2", {"scale": 1, "invert_uv": True, "offset": 0}),
+         (VECTORBLUR, {"motionAmount": [1, 1], "invertUV": 1,
+                       "shutterOffset": 0}),
          nuke_post=_vb_forward("vb_rand"), **_VB_RAND_INSIDE),
     # the edges: a segment is cut at them, and its weights sum to 1 over
     # what is left; the reference weighs the segments that cross
@@ -6585,6 +6663,24 @@ KNOWN = {
         ("VectorBlur2 alpha, vb_rand_box", None),
         ("VectorBlur2 alpha, vb_rand_box5", None),
         ("VectorBlur2 soft_lines, uniform, alpha, vb_rand", None),
+        # VectorBlur2, Blur UV at a Shutter Offset other than -0.5 (the
+        # maintainer's decision on #542, 2026-12-11): the reference spreads
+        # each vector over the shutter's part of it, then blurs the colours
+        # along the opposite of the blurred vectors, so the blur goes the
+        # other way (at -0.5, the segments are centred and the direction
+        # does not show); with invert_uv, it blurs along them. The plug-in
+        # blurs along the vectors without Invert UV, and Invert UV inverts
+        # them before Blur UV, as the docs describe. Linear at offset 0 also
+        # spreads the vectors in a way that was not decoded (the plug-in
+        # centres it on the pixel, as at -0.5).
+        ("VectorBlur2 blur_uv uniform, offset 0, vb_rand", None),
+        ("VectorBlur2 blur_uv linear, offset 0, vb_rand", None),
+        ("VectorBlur2 blur_uv uniform, offset 0, vb_rand, against invert_uv",
+         None),
+        ("VectorBlur2 blur_uv linear, offset 0, vb_rand, against invert_uv",
+         None),
+        ("VectorBlur2 invert_uv, blur_uv uniform, offset 0, vb_rand", None),
+        ("VectorBlur2 invert_uv, blur_uv linear, offset 0, vb_rand", None),
         # Premult supports only RGBA: the host converts an RGB input to RGBA
         # (ofxClipPreferences.rst), with an alpha of 1 in hostDemo and Natron,
         # so Premult passes it through (issue #474); the reference gives black
