@@ -5614,54 +5614,49 @@ CASES += [
                              innerFeather=.2, innerBrightness=.3), "depth2",
                         region=(67, 67, 188, 188, 4), nuke_par=1.,
                         tolerance=5e-3),
-    # The Image filter on the impulse (the Filter is bokeh_kernel, 16 x 8):
-    # in legacy resize mode (a kernel of 21 x 11 pixels, filled by the
-    # Filter: within 1.8e-3 at the sharp edges of its alpha, 8e-5 on its red
-    # ramp), its Filter Channel and Use Input Channels; without it (a
-    # kernel of 20 x 10 pixels, resampled with the cubic), the reference's
-    # kernel is half a pixel off its center (a documented difference).
-    zdefocus_param_case("image, legacy resize mode (ZDefocusCImg Image, "
-                        "Legacy Resize Mode)",
-                        dict(_DEPTH1[0], filter_type="image",
-                             legacy_resize_mode=True),
-                        dict(_DEPTH1[1], filterType="Image",
-                             legacyResizeMode=1), "depth2",
-                        filter="bokeh_kernel", tolerance=2e-3),
-    zdefocus_param_case("image, legacy, filter channel red (ZDefocusCImg "
-                        "Filter Channel)",
-                        dict(_DEPTH1[0], filter_type="image",
-                             legacy_resize_mode=True,
-                             filter_channel=Script("rgba.red")),
-                        dict(_DEPTH1[1], filterType="Image",
-                             legacyResizeMode=1, filterChannel="R"),
-                        "depth2", filter="bokeh_kernel", tolerance=2e-3),
-    zdefocus_param_case("image, legacy, use input channels (ZDefocusCImg "
-                        "Use Input Channels)",
-                        dict(_DEPTH1[0], filter_type="image",
-                             legacy_resize_mode=True,
-                             use_input_channels=True),
-                        dict(_DEPTH1[1], filterType="Image",
-                             legacyResizeMode=1, useInputChannels=1),
-                        "depth2", filter="bokeh_kernel", tolerance=2e-3),
-    zdefocus_param_case("image, legacy, in focus, blur inside off "
-                        "(ZDefocusCImg Image: level 0)",
-                        dict(_DEPTH1[0], filter_type="image",
-                             legacy_resize_mode=True, center=2.,
-                             blur_dof=False),
-                        dict(_DEPTH1[1], filterType="Image",
-                             legacyResizeMode=1, focus=2., blurInside=0),
-                        "depth2", filter="bokeh_kernel"),
+    # The Image filter on the impulse (the Filter is bokeh_kernel, 16 x 8),
+    # with the Cubic (the default) and Impulse filters, its Filter Channel
+    # and Use Input Channels: the reference's kernel is half a pixel off its
+    # center (a documented difference). The reference's Legacy Resize Mode
+    # (on its new nodes, a mode for older scripts) is off: ZDefocusCImg does
+    # not have it.
     zdefocus_param_case("image, cubic (ZDefocusCImg Image Filter)",
                         dict(_DEPTH1[0], filter_type="image",
                              legacy_resize_mode=False),
-                        dict(_DEPTH1[1], filterType="Image", legacyResizeMode=0),
+                        dict(_DEPTH1[1], filterType="Image"),
                         "depth2", filter="bokeh_kernel"),
     zdefocus_param_case("image, impulse (ZDefocusCImg Image Filter)",
                         dict(_DEPTH1[0], filter_type="image",
                              legacy_resize_mode=False,
                              image_filter="impulse"),
-                        dict(_DEPTH1[1], filterType="Image", legacyResizeMode=0,
+                        dict(_DEPTH1[1], filterType="Image",
                              imageFilter="Impulse"),
+                        "depth2", filter="bokeh_kernel"),
+    zdefocus_param_case("image, filter channel red (ZDefocusCImg Filter "
+                        "Channel)",
+                        dict(_DEPTH1[0], filter_type="image",
+                             legacy_resize_mode=False,
+                             filter_channel=Script("rgba.red")),
+                        dict(_DEPTH1[1], filterType="Image",
+                             filterChannel="R"),
+                        "depth2", filter="bokeh_kernel"),
+    zdefocus_param_case("image, use input channels (ZDefocusCImg Use Input "
+                        "Channels)",
+                        dict(_DEPTH1[0], filter_type="image",
+                             legacy_resize_mode=False,
+                             use_input_channels=True),
+                        dict(_DEPTH1[1], filterType="Image",
+                             useInputChannels=1),
+                        "depth2", filter="bokeh_kernel"),
+    # In focus, without Blur Inside: level 0 is not blurred, whatever the
+    # filter (the image passes through).
+    zdefocus_param_case("image, in focus, blur inside off (ZDefocusCImg "
+                        "Image: level 0)",
+                        dict(_DEPTH1[0], filter_type="image",
+                             legacy_resize_mode=False, center=2.,
+                             blur_dof=False),
+                        dict(_DEPTH1[1], filterType="Image", focus=2.,
+                             blurInside=0),
                         "depth2", filter="bokeh_kernel"),
     # Gamma correction (2.2 between 0 and 1), on the ramp.
     zdefocus_param_case("gamma correction (ZDefocusCImg Gamma Correction)",
@@ -7482,14 +7477,34 @@ KNOWN = {
         # by the blurred foreground unfilled, as its tooltip says.
         ("ZDefocus2 fill foreground off (ZDefocusCImg Fill Foreground)",
          None),
-        # Without Legacy Resize Mode, the reference's Image filter kernel has
-        # an even number of pixels and is half a pixel off its center, to
-        # the bottom left of the blurred pixel; ZDefocusCImg centers it.
-        # The reference's kernel size also depends on the size of the
-        # Filter: 18 x 8 pixels here (with a constant Filter and Impulse),
-        # where ZDefocusCImg's is 21 x 11 (ZDefocus.md 7.5).
+        # The Image filter, with the reference's Legacy Resize Mode off:
+        # its kernel has an even number of pixels and is half a pixel off
+        # its center, to the bottom left of the blurred pixel (a defect);
+        # ZDefocusCImg centers it. The reference's kernel size also depends
+        # on the size of the Filter: 18 x 8 pixels here (with a constant
+        # Filter and Impulse), where ZDefocusCImg's is 21 x 11 (ZDefocus.md
+        # 7.5).
+        # ZDefocusCImg has no Legacy Resize Mode (the reference documents
+        # it as "Enabled automatically on older scripts", a compatibility
+        # mode; it is on by default on its new nodes). The reference's rule
+        # in that mode (commit 57a45edc implemented it): the kernel is
+        # (2*ceil(rx') + 1) x (2*ceil(ry') + 1) pixels, with
+        # rx' = r*w/max(w, h) and ry' = r*h/max(w, h) for a
+        # Filter of w x h pixels, r the smallest blur radius of the kernel
+        # level (the lower end of its step, R(k/(N + 1/2)) in KernelLevels),
+        # so the size goes in steps of one pixel; the Filter's region of
+        # definition (its format, with Filter Bounds Format) fills it,
+        # resampled by area (each kernel pixel the mean of the Filter over
+        # its footprint). The kernel is then centered. This matched the
+        # reference within 1.8e-3 at the sharp edges of this Filter's alpha
+        # (21 x 11 pixels at r = 10) and within 8e-5 on its red ramp, also
+        # with Filter Channel red and Use Input Channels (tolerance 2e-3).
         ("ZDefocus2 image, cubic (ZDefocusCImg Image Filter)", None),
         ("ZDefocus2 image, impulse (ZDefocusCImg Image Filter)", None),
+        ("ZDefocus2 image, filter channel red (ZDefocusCImg Filter Channel)",
+         None),
+        ("ZDefocus2 image, use input channels (ZDefocusCImg Use Input "
+         "Channels)", None),
         # With Blur Inside, the reference softens the pixels whose blur is
         # exactly 0 (within the depth of field) with a kernel of about 0.5
         # pixel, and leaves the pixels whose blur is up to about 0.43 pixel

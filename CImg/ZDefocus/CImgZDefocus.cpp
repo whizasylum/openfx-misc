@@ -86,7 +86,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              Fill Foreground, Automatic Layer Spacing, Depth Layers, Layer Curve, Filter Type,
 //              Filter Shape, Aspect Ratio, Gamma Correction, Bloom, the channels, Mask and Mix;
 //              the Bladed filter and its controls (Blades to Catadioptric);
-//              the Image filter's controls (Legacy Resize Mode to Filter Bounds); its kernel is the
+//              the Image filter's controls (Filter Channel to Clamp Image Filter); its kernel is the
 //              Filter within its region of definition (not the bounding box of its significant pixels)
 #define kPluginVersionMajor 1 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
 #define kPluginVersionMinor 0 // Increment this when you have fixed a bug or made it faster.
@@ -109,7 +109,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 #define kClipFilter "Filter"
 #define kClipMask "Mask"
 
-#define kClipFilterHint "Filter kernel (bokeh), used if 'Filter Type' is 'Image', for example made with the DiscBlades generator. The kernel is the Filter Channel (or each channel, with Use Input Channels) within the Filter's region of definition (or its format, see 'Filter Bounds'), centered on its center (unlike ConvolveCImg, which centers the kernel on the Filter format center by default). If not connected or empty, the Disc filter is used."
+#define kClipFilterHint "Filter kernel (bokeh), used if 'Filter Type' is 'Image', for example made with the DiscBlades generator. The kernel is the Filter Channel (or each channel, with Use Input Channels) within the Filter's region of definition, centered on its center (unlike ConvolveCImg, which centers the kernel on the Filter format center by default). If not connected or empty, the Disc filter is used."
 
 #define kParamDepthChannel "depthChannel"
 #define kParamDepthChannelLabel "Depth Channel"
@@ -216,17 +216,13 @@ constexpr int kFilterShapeSize = 255;
 #define kParamBokehFilterHint "The aperture (the blur kernel, or bokeh). Draft renders and renders at a reduced scale (proxy) always use the Gaussian (a Disc of Filter Shape 0)."
 #define kParamBokehFilterOptionDisc "Disc", "A disc, or a Gaussian, or a blend of both (see 'Filter Shape').", "disc"
 #define kParamBokehFilterOptionBladed "Bladed", "A polygonal iris, as the blades of a camera diaphragm make (see 'Blades' to 'Catadioptric'). The radius of its corners is the blur radius plus one pixel.", "bladed"
-#define kParamBokehFilterOptionImage "Image", "The kernel given by the Filter input (see 'Legacy Resize Mode' to 'Filter Bounds'). Large kernels use the FFT, which is slower than Disc. If the Filter input is not connected or empty, or its Filter Channel is zero everywhere (such as the alpha of an RGB Filter), Disc is used.", "image"
+#define kParamBokehFilterOptionImage "Image", "The kernel given by the Filter input (see 'Filter Channel' to 'Clamp Image Filter'). Large kernels use the FFT, which is slower than Disc. If the Filter input is not connected or empty, or its Filter Channel is zero everywhere (such as the alpha of an RGB Filter), Disc is used.", "image"
 enum FilterTypeEnum
 {
     eFilterTypeDisc = 0,
     eFilterTypeBladed,
     eFilterTypeImage,
 };
-
-#define kParamLegacyResizeMode "legacyResizeMode"
-#define kParamLegacyResizeModeLabel "Legacy Resize Mode"
-#define kParamLegacyResizeModeHint "How the Image filter is resized to the blur size. Unchecked: the Filter's region of definition is scaled so that its larger dimension is twice the blur radius, and resampled with 'Image Filter'. Checked: the kernel is 2*ceil(r) + 1 pixels wide along each axis (r is the smallest blur radius of the depth layer, along that axis), so that its size goes in steps of one pixel, and the 'Filter Bounds' fill it, resampled by area."
 
 #define kParamFilterChannel "filterChannel"
 #define kParamFilterChannelLabel "Filter Channel"
@@ -238,7 +234,7 @@ enum FilterTypeEnum
 
 #define kParamImageFilter "imageFilter"
 #define kParamImageFilterLabel "Image Filter"
-#define kParamImageFilterHint "Without Legacy Resize Mode, the filter that resamples the Filter image to the kernel size; when the kernel is smaller than the Filter image, the filter is widened by the ratio, so that every Filter pixel counts. The filters marked (*) have negative lobes (see 'Clamp Image Filter')."
+#define kParamImageFilterHint "The filter that resamples the Filter image to the kernel size; when the kernel is smaller than the Filter image, the filter is widened by the ratio, so that every Filter pixel counts. The filters marked (*) have negative lobes (see 'Clamp Image Filter')."
 // the options of kParamImageFilter, in the order of the reference (SupportExt's Box is not one of them)
 constexpr FilterEnum kImageFilters[] = { eFilterImpulse, eFilterBilinear, eFilterCubic, eFilterKeys, eFilterSimon, eFilterRifman,
                                          eFilterMitchell, eFilterParzen, eFilterNotch, eFilterLanczos4, eFilterLanczos6, eFilterSinc4 };
@@ -246,18 +242,7 @@ constexpr int kImageFilterDefault = 2; // Cubic
 
 #define kParamClampImageFilter "clampImageFilter"
 #define kParamClampImageFilterLabel "Clamp Image Filter"
-#define kParamClampImageFilterHint "Without Legacy Resize Mode, set the negative values of the resampled kernel to 0, which removes the ringing of the image filters that have negative lobes."
-
-#define kParamFilterBounds "filterBounds"
-#define kParamFilterBoundsLabel "Filter Bounds"
-#define kParamFilterBoundsHint "With Legacy Resize Mode, the part of the Filter image that fills the kernel. Without it, the Filter's region of definition is used."
-#define kParamFilterBoundsOptionShape "Shape", "The Filter's region of definition (its bounding box): the center of the kernel is its center.", "shape"
-#define kParamFilterBoundsOptionFormat "Format", "The Filter's format (or the project window if the host has no formats), so that the kernel can be off its center.", "format"
-enum FilterBoundsEnum
-{
-    eFilterBoundsShape = 0,
-    eFilterBoundsFormat,
-};
+#define kParamClampImageFilterHint "Set the negative values of the resampled kernel to 0, which removes the ringing of the image filters that have negative lobes."
 
 #define kParamFilterShape "filterShape"
 #define kParamFilterShapeLabel "Filter Shape"
@@ -488,17 +473,6 @@ public:
 
         // the number of boundaries <= rc (they are increasing)
         return static_cast<int>( std::upper_bound(_bounds.begin(), _bounds.end(), rc) - _bounds.begin() );
-    }
-
-    // the smallest blur radius of level k in [0, count()], the lower end of its step (the Image
-    // filter's legacy resize mode sizes its kernel with it, as the reference does)
-    double lowerRadius(int k) const
-    {
-        if ( (k < 0) || !(_range > 0.) ) {
-            return 0.;
-        }
-
-        return position( (std::min)(k, _n) / (_n + 0.5) );
     }
 
     // the blur radius of the kernel of level k in [0, count()]
@@ -973,13 +947,13 @@ kernelBlur(CImg<cimgpix_t>& img,
 }
 
 // The Image filter (see kParamBokehFilterOptionImage): the kernel images (the Filter channel, and with
-// Use Input Channels one per Source channel), within the filter bounds, and how they are resized.
+// Use Input Channels one per Source channel), within the Filter's region of definition, and how they
+// are resized.
 struct ImageFilter
 {
     std::vector<CImg<cimgpix_t> > kernels; // [0]: the Filter Channel; then the kernel of each Source channel, if any
     int nComps = 0; // the number of Source channels (the layer channels, see LayerChannels)
     bool perChannel = false; // Use Input Channels: the color channel c of a layer uses kernels[1 + c]
-    bool legacy = false;
     FilterEnum filter = eFilterCubic;
     bool clamp = false;
 
@@ -989,14 +963,12 @@ struct ImageFilter
 // The resampling weights from the n pixels of a Filter image to the 2h + 1 kernel pixels at the
 // offsets -h..h from the kernel center (rows: kernel pixels, columns: Filter pixels), for the scale
 // s (kernel pixels per Filter pixel): the Filter's center is the kernel center (the center of
-// the pixel at offset 0). With area, each
-// kernel pixel is the average of the Filter over its footprint; otherwise the filter samples it
-// at the footprint's center, widened by 1/s when s < 1 (impulse: the nearest Filter pixel).
+// the pixel at offset 0). The filter samples the Filter at the center of the kernel pixel's
+// footprint, widened by 1/s when s < 1 (impulse: the nearest Filter pixel).
 CImg<double>
 resampleWeights(int n,
                 int h,
                 double s,
-                bool area,
                 FilterEnum filter)
 {
     CImg<double> w(n, 2 * h + 1, 1, 1, 0.);
@@ -1005,13 +977,7 @@ resampleWeights(int n,
     for (int o = -h; o <= h; ++o) {
         const double u = 0.5 * n + o / s; // in Filter pixels, the pixel i spanning [i, i + 1]
         double* row = w.data(0, o + h);
-        if (area) {
-            const double u1 = u - 0.5 / s;
-            const double u2 = u + 0.5 / s;
-            for (int i = (std::max)( 0, static_cast<int>( std::floor(u1) ) ); i < n && i < u2; ++i) {
-                row[i] = (std::max)( 0., (std::min)(u2, i + 1.) - (std::max)(u1, static_cast<double>(i)) );
-            }
-        } else if (filter == eFilterImpulse) {
+        if (filter == eFilterImpulse) {
             const int i = static_cast<int>( std::floor(u) );
             if ( (i >= 0) && (i < n) ) {
                 row[i] = 1.;
@@ -1049,7 +1015,7 @@ weightSpans(const CImg<double>& w)
 }
 
 // The size of the kernel of a Filter dimension of n pixels, for the blur radius r in pixels along
-// it, when the larger Filter dimension has m pixels (without Legacy Resize Mode): the larger
+// it, when the larger Filter dimension has m pixels: the larger
 // dimension is 2*floor(r) pixels, and the other one in proportion, rounded to an even number. As
 // the reference's renders (an even number of pixels).
 int
@@ -1060,16 +1026,11 @@ imageKernelSize(int n,
     return 2 * static_cast<int>( std::floor(std::floor(r) * n / m + 0.5) );
 }
 
-// The kernel of the Filter image k for the blur radii (rx, ry) in pixels (see
-// kParamLegacyResizeModeHint). In legacy mode, the kernel is (2*ceil(rx') + 1) x (2*ceil(ry') + 1)
-// pixels, (rx', ry') the radii of k's two dimensions (its larger one has the blur radius), and k
-// fills it, resampled by area. Otherwise the kernel has imageKernelSize() pixels, the centers of
-// the first and last pixels of k are those of the kernel, and k is resampled with the filter.
-// The reference's non-legacy kernels have the same size and, having an even number of pixels, are
-// off by half a pixel to the bottom left of the blurred pixel (a reference defect): they are
-// centered here, so these kernels are the reference's shifted by half a pixel. In legacy mode,
-// (rx, ry) are the smallest radii of the level (see KernelLevels::lowerRadius()), which give the
-// reference's kernel sizes.
+// The kernel of the Filter image k for the blur radii (rx, ry) in pixels: it has imageKernelSize()
+// pixels, the centers of the first and last pixels of k are those of the kernel, and k is
+// resampled with the filter. The reference's kernels have the same size and, having an even
+// number of pixels, are off by half a pixel to the bottom left of the blurred pixel (a reference
+// defect): they are centered here, so these kernels are the reference's shifted by half a pixel.
 CImg<cimgpix_t>
 resizeImageKernel(const CImg<cimgpix_t>& k,
                   double rx,
@@ -1080,34 +1041,23 @@ resizeImageKernel(const CImg<cimgpix_t>& k,
     const int kh = k.height();
     const double m = (std::max)(kw, kh);
     // the radii of the two dimensions of k, in kernel pixels
-    int hx, hy;
-    double sx, sy;
-    if (f.legacy) {
-        const double ax = rx * kw / m;
-        const double ay = ry * kh / m;
-        hx = static_cast<int>( std::ceil(ax) );
-        hy = static_cast<int>( std::ceil(ay) );
-        sx = (2 * hx + 1) / static_cast<double>(kw);
-        sy = (2 * hy + 1) / static_cast<double>(kh);
-    } else {
-        const int nx = imageKernelSize(kw, static_cast<int>(m), rx);
-        const int ny = imageKernelSize(kh, static_cast<int>(m), ry);
-        if ( (nx < 2) && (ny < 2) ) {
-            return CImg<cimgpix_t>(1, 1, 1, 1, 1); // less than a pixel: no blur
-        }
-        // the first and last pixel centers of k on those of the kernel
-        sx = ( (nx >= 2) && (kw >= 2) ) ? (nx - 1.) / (kw - 1.) : 1. / kw;
-        sy = ( (ny >= 2) && (kh >= 2) ) ? (ny - 1.) / (kh - 1.) : 1. / kh;
-        // up to the reach of the filter, but within the blur padding (see blurPadding())
-        const double reach = ofxsFilterRadius(f.filter);
-        hx = (std::min)( static_cast<int>( std::ceil( (std::max)(0, nx - 1) / 2. + reach * (std::max)(1., sx) ) ), blurPadding(rx) );
-        hy = (std::min)( static_cast<int>( std::ceil( (std::max)(0, ny - 1) / 2. + reach * (std::max)(1., sy) ) ), blurPadding(ry) );
+    const int nx = imageKernelSize(kw, static_cast<int>(m), rx);
+    const int ny = imageKernelSize(kh, static_cast<int>(m), ry);
+    if ( (nx < 2) && (ny < 2) ) {
+        return CImg<cimgpix_t>(1, 1, 1, 1, 1); // less than a pixel: no blur
     }
+    // the first and last pixel centers of k on those of the kernel
+    const double sx = ( (nx >= 2) && (kw >= 2) ) ? (nx - 1.) / (kw - 1.) : 1. / kw;
+    const double sy = ( (ny >= 2) && (kh >= 2) ) ? (ny - 1.) / (kh - 1.) : 1. / kh;
+    // up to the reach of the filter, but within the blur padding (see blurPadding())
+    const double reach = ofxsFilterRadius(f.filter);
+    const int hx = (std::min)( static_cast<int>( std::ceil( (std::max)(0, nx - 1) / 2. + reach * (std::max)(1., sx) ) ), blurPadding(rx) );
+    const int hy = (std::min)( static_cast<int>( std::ceil( (std::max)(0, ny - 1) / 2. + reach * (std::max)(1., sy) ) ), blurPadding(ry) );
     if ( !(sx > 0.) || !(sy > 0.) ) {
         return CImg<cimgpix_t>();
     }
-    const CImg<double> wx = resampleWeights(kw, hx, sx, f.legacy, f.filter);
-    const CImg<double> wy = resampleWeights(kh, hy, sy, f.legacy, f.filter);
+    const CImg<double> wx = resampleWeights(kw, hx, sx, f.filter);
+    const CImg<double> wy = resampleWeights(kh, hy, sy, f.filter);
     // out = wy * k * wx^T, in two passes, over the few non-zero weights of each row
     const std::vector<std::pair<int, int> > spanY = weightSpans(wy);
     const std::vector<std::pair<int, int> > spanX = weightSpans(wx);
@@ -1125,7 +1075,7 @@ resizeImageKernel(const CImg<cimgpix_t>& k,
         for (int i = spanX[x].first; i < spanX[x].second; ++i) {
             v += wx(i, x) * tmp(i, y);
         }
-        out(x, y) = static_cast<cimgpix_t>( (f.clamp && !f.legacy) ? (std::max)(0., v) : v );
+        out(x, y) = static_cast<cimgpix_t>( f.clamp ? (std::max)(0., v) : v );
     }
 
     return out;
@@ -1929,12 +1879,10 @@ public:
         , _layers( fetchIntParam(kParamLayers) )
         , _layerCurve( fetchDoubleParam(kParamLayerCurve) )
         , _filterType( fetchChoiceParam(kParamBokehFilter) )
-        , _legacyResizeMode( fetchBooleanParam(kParamLegacyResizeMode) )
         , _filterChannel( fetchChoiceParam(kParamFilterChannel) )
         , _useInputChannels( fetchBooleanParam(kParamUseInputChannels) )
         , _imageFilter( fetchChoiceParam(kParamImageFilter) )
         , _clampImageFilter( fetchBooleanParam(kParamClampImageFilter) )
-        , _filterBounds( fetchChoiceParam(kParamFilterBounds) )
         , _filterShape( fetchDoubleParam(kParamFilterShape) )
         , _aspectRatio( fetchDoubleParam(kParamAspectRatio) )
         , _blades( fetchIntParam(kParamBlades) )
@@ -1963,8 +1911,8 @@ public:
         assert(_depthClip && _filterClip && _maskClip);
         assert(_processR && _processG && _processB && _processA && _depthChannel && _math && _output && _showImage &&
                _fillForeground && _focus && _useFocusPoint && _focusPoint && _depthOfFocus && _blurInside && _size &&
-               _maxSize && _autoLayerSpacing && _layers && _layerCurve && _filterType && _legacyResizeMode && _filterChannel &&
-               _useInputChannels && _imageFilter && _clampImageFilter && _filterBounds && _filterShape && _aspectRatio &&
+               _maxSize && _autoLayerSpacing && _layers && _layerCurve && _filterType && _filterChannel &&
+               _useInputChannels && _imageFilter && _clampImageFilter && _filterShape && _aspectRatio &&
                _blades && _roundness && _rotation && _innerSize && _innerFeather && _innerBrightness && _catadioptricSize &&
                _catadioptric &&
                _bloomGamma && _bloom && _bloomThreshold && _bloomGain && _maskInvert && _maskFringe && _mix);
@@ -2030,12 +1978,10 @@ private:
     IntParam* _layers;
     DoubleParam* _layerCurve;
     ChoiceParam* _filterType;
-    BooleanParam* _legacyResizeMode;
     ChoiceParam* _filterChannel;
     BooleanParam* _useInputChannels;
     ChoiceParam* _imageFilter;
     BooleanParam* _clampImageFilter;
-    ChoiceParam* _filterBounds;
     DoubleParam* _filterShape;
     DoubleParam* _aspectRatio;
     IntParam* _blades;
@@ -2101,28 +2047,14 @@ ZDefocusPlugin::getImageFilter(const RenderArguments &args,
     }
     f.nComps = nComps;
     f.perChannel = _useInputChannels->getValueAtTime(time);
-    f.legacy = _legacyResizeMode->getValueAtTime(time);
     const int imageFilter = _imageFilter->getValueAtTime(time);
     f.filter = kImageFilters[ ( (imageFilter >= 0) && ( imageFilter < static_cast<int>(sizeof(kImageFilters) / sizeof(kImageFilters[0]) ) ) ) ?
                               imageFilter : kImageFilterDefault ];
     f.clamp = _clampImageFilter->getValueAtTime(time);
-    // the kernel is the Filter image within its (finite) RoD, or in legacy mode its format
+    // the kernel is the Filter image within its (finite) RoD
     OfxRectD rod;
     OfxPointD formatCenter;
     cimgGetFilterRoD(*this, _filterClip, time, &rod, &formatCenter);
-    if ( f.legacy && (static_cast<FilterBoundsEnum>( _filterBounds->getValueAtTime(time) ) == eFilterBoundsFormat) ) {
-        const OfxPointD size = getProjectSize();
-        const OfxPointD offset = getProjectOffset();
-        rod = {offset.x, offset.y, offset.x + size.x, offset.y + size.y};
-#ifdef OFX_EXTENSIONS_NATRON
-        OfxRectI format;
-        _filterClip->getFormat(format);
-        if ( !Coords::rectIsEmpty(format) ) {
-            const OfxPointD rs1 = {1., 1.};
-            Coords::toCanonical(format, rs1, _filterClip->getPixelAspectRatio(), &rod);
-        }
-#endif
-    }
     OfxRectI kernelRect;
     Coords::toPixelEnclosing(rod, args.renderScale, _filterClip->getPixelAspectRatio(), &kernelRect);
     if ( Coords::rectIsEmpty(kernelRect) ) {
@@ -2482,9 +2414,7 @@ ZDefocusPlugin::render(const RenderArguments &args)
             }
             // the Image filter keeps the shape of the Filter in pixels (which have the same aspect
             // ratio as the Source's), so its radius is the same number of pixels along x and y
-            // (its legacy resize mode sizes the kernel with the smallest radius of the level)
-            const double r = ( (aperture == eApertureImage) && image.legacy ) ? levels.lowerRadius( std::abs(k) ) :
-                             levels.radius( std::abs(k) );
+            const double r = levels.radius( std::abs(k) );
             // level 0 is not blurred, whatever the filter, when its radius is within the Disc's
             // edge inset (as with the automatic spacing, where it is kLevelMinRadius), as in the
             // reference's renders; a larger level 0 (from a negative Layer Curve) is blurred. This
@@ -2618,13 +2548,10 @@ ZDefocusPlugin::updateGUI()
     const FilterTypeEnum filterType = static_cast<FilterTypeEnum>( _filterType->getValue() );
     const bool bladed = (filterType == eFilterTypeBladed);
     const bool image = (filterType == eFilterTypeImage);
-    const bool legacy = _legacyResizeMode->getValue();
-    _legacyResizeMode->setEnabled(image);
     _filterChannel->setEnabled( image && !_useInputChannels->getValue() );
     _useInputChannels->setEnabled(image);
-    _imageFilter->setEnabled(image && !legacy);
-    _clampImageFilter->setEnabled(image && !legacy);
-    _filterBounds->setEnabled(image && legacy);
+    _imageFilter->setEnabled(image);
+    _clampImageFilter->setEnabled(image);
     _filterShape->setEnabled(filterType == eFilterTypeDisc);
     _aspectRatio->setEnabled(filterType != eFilterTypeImage);
     _blades->setEnabled(bladed);
@@ -2644,7 +2571,7 @@ ZDefocusPlugin::changedParam(const InstanceChangedArgs & /*args*/,
                              const std::string &paramName)
 {
     if ( (paramName == kParamUseFocusPoint) || (paramName == kParamOutput) || (paramName == kParamAutoLayerSpacing) ||
-         (paramName == kParamBokehFilter) || (paramName == kParamCatadioptric) || (paramName == kParamLegacyResizeMode) ||
+         (paramName == kParamBokehFilter) || (paramName == kParamCatadioptric) ||
          (paramName == kParamUseInputChannels) || (paramName == kParamBloom) ) {
         updateGUI();
     }
@@ -2899,8 +2826,6 @@ ZDefocusPluginFactory::describeInContext(ImageEffectDescriptor &desc,
         param->setDefault( static_cast<int>(eFilterTypeDisc) );
         addToPage(page, param);
     }
-    // on, as on the reference's new nodes (also those its createNode() makes)
-    defineBoolean(desc, page, kParamLegacyResizeMode, kParamLegacyResizeModeLabel, kParamLegacyResizeModeHint, true);
     {
         ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamFilterChannel);
         param->setLabel(kParamFilterChannelLabel);
@@ -2940,17 +2865,6 @@ ZDefocusPluginFactory::describeInContext(ImageEffectDescriptor &desc,
         addToPage(page, param);
     }
     defineBoolean(desc, page, kParamClampImageFilter, kParamClampImageFilterLabel, kParamClampImageFilterHint, false);
-    {
-        ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamFilterBounds);
-        param->setLabel(kParamFilterBoundsLabel);
-        param->setHint(kParamFilterBoundsHint);
-        assert(param->getNOptions() == eFilterBoundsShape);
-        param->appendOption(kParamFilterBoundsOptionShape);
-        assert(param->getNOptions() == eFilterBoundsFormat);
-        param->appendOption(kParamFilterBoundsOptionFormat);
-        param->setDefault( static_cast<int>(eFilterBoundsShape) );
-        addToPage(page, param);
-    }
     defineDouble(desc, page, kParamFilterShape, kParamFilterShapeLabel, kParamFilterShapeHint, 1., 0., 1., 0., 1.);
     defineDouble(desc, page, kParamAspectRatio, kParamAspectRatioLabel, kParamAspectRatioHint, 1., 0.01, 100., 0.5, 2.);
     {
