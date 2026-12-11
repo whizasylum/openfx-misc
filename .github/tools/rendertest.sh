@@ -2493,8 +2493,9 @@ tests=(
     # a Source entirely beyond the right and the top of the format draws nothing: with the mix, the output is the
     # Source where it shows through (without the mix, the region of definition is empty)
     "VectorBlur mix 0.5 outside the format|net.sf.openfx.VectorBlur|general|float|bounds=800,600,900,700||-i Source=rod:853.3333333333334,600,960,700 -i UV=none -i Mask=none uvOffset=3,1 mix=0.5 motionAmount=1,1 blurType=Uniform --frames 0 --window 700,560,1000,720"
-    # the constant 0 as Alpha: every pixel has alpha 0, so nothing splats
-    "VectorBlur Alpha constant 0|net.sf.openfx.VectorBlur|general|float|tol=1e-6+mean=0,0,0,0||-i Source=solid:1,1,1,1 -i UV=solid:1,0,0,1 -i Mask=none alpha=4 motionAmount=1,1 blurType=Uniform --frames 0 --window 100,100,101,101"
+    # the constant 0 as Alpha: every pixel has alpha 0, so no pixel moves, and the colours are not weighed by it:
+    # the impulse stays whole
+    "VectorBlur Alpha constant 0|net.sf.openfx.VectorBlur|general|float|tol=1e-6+mean=1,1,1,1||-i Source=file:kimpulse.pfm -i UV=solid:12,0,0,1 -i Mask=none alpha=4 motionAmount=1,1 blurType=Uniform --frames 0 --window 32,32,33,33"
     "VectorBlur tile|net.sf.openfx.VectorBlur|general|float|nonconst+tile||-i Source=checker:8 -i UV=ramp -i Mask=none motionAmount=40,20 blurType=Uniform --frames 0 --window 100,100,300,250"
     # an Alpha image (the ramp's alpha, UV.a): a window renders the same pixels as the full frame, at
     # every depth and at render scale 0.5

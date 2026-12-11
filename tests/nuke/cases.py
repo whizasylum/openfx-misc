@@ -4618,9 +4618,9 @@ CASES += [
                 region=(6, 6, WIDTH - 6, HEIGHT - 6))),
 ] + [
     # the alpha (uv alpha): every pixel of alpha above 0 moves along its
-    # vector (plus uv_offset) divided by its alpha, above 1 too, and its
-    # colour weighs by its alpha, not the divisor of normalize; a pixel of
-    # alpha 0 does not move and brings its weight only
+    # vector (plus uv_offset) divided by its alpha, above 1 too, and a pixel
+    # of alpha 0 does not move; the reference also weighs the colours by the
+    # alpha, the plug-in does not (DOCUMENTED below)
     case("VectorBlur2 alpha, uvblock_premult",
          ("VectorBlur2", {"scale": 1, "alpha": "rgba.alpha"}),
          (VECTORBLUR, {"motionAmount": [1, 1], "alpha": 3}),
@@ -4648,7 +4648,8 @@ CASES += [
          nuke_post=_vb_forward("vb_sparse"),
          **dict(_VB_RAND_INSIDE, nuke_inputs=["vb_sparse"],
                 clips={"Source": "vb_sparse", "UV": "vb_sparse"})),
-    # with no motion, the pixels are multiplied by their alpha
+    # with no motion, the reference multiplies the pixels by their alpha,
+    # the plug-in gives the Source back (DOCUMENTED below)
     case("VectorBlur2 alpha, scale 0, vb_rand",
          ("VectorBlur2", {"alpha": "rgba.alpha"}),
          (VECTORBLUR, {"alpha": 3}),
@@ -6569,6 +6570,21 @@ KNOWN = {
          None),
         ("VectorBlur2 gaussian, scale 2, offset 0, before x = 29, constant 5 0, vb_rand",
          None),
+        # VectorBlur2, the alpha (uv alpha; the maintainer's decision on #542,
+        # 2026-12-11): the docs describe it as the channel the vectors are
+        # premultiplied by. The reference also weighs each pixel's colour by
+        # it (not the divisor of normalize), so the result is multiplied by
+        # the alpha even at Motion Amount 0, and the constant 0 gives black.
+        # The plug-in only divides the vectors by it: the colours are not
+        # weighed, and Motion Amount 0 gives the Source back.
+        ("VectorBlur2 alpha, uvblock_premult", None),
+        ("VectorBlur2 alpha, uniform, vb_rand", None),
+        ("VectorBlur2 alpha, uv_offset 1 -0.5, vb_sparse", None),
+        ("VectorBlur2 alpha, not normalized, vb_sparse", None),
+        ("VectorBlur2 alpha, scale 0, vb_rand", None),
+        ("VectorBlur2 alpha, vb_rand_box", None),
+        ("VectorBlur2 alpha, vb_rand_box5", None),
+        ("VectorBlur2 soft_lines, uniform, alpha, vb_rand", None),
         # Premult supports only RGBA: the host converts an RGB input to RGBA
         # (ofxClipPreferences.rst), with an alpha of 1 in hostDemo and Natron,
         # so Premult passes it through (issue #474); the reference gives black

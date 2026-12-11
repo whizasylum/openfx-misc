@@ -162,10 +162,9 @@ enum BlurUVEnum
 #define kParamAlpha "alpha"
 #define kParamAlphaLabel "UV Alpha"
 #define kParamAlphaHint "The channel of the UV input that the vectors are premultiplied by. The vectors (plus UV " \
-    "Offset) are divided by it, and each pixel of the Source weighs by it in the result (not in the Normalize " \
-    "divisor), so the result is multiplied by it; a pixel where it is 0 or below does not move and brings its " \
-    "weight but no colour (the constant 0 gives black). Blur UV and the UVs output follow the same rule. The " \
-    "default, the constant 1, changes nothing. Not used without a UV input."
+    "Offset) are divided by it, and a pixel where it is 0 or below does not move. It only unpremultiplies the " \
+    "vectors: the colours are not weighed by it. Blur UV and the UVs output follow the same rule. The default, " \
+    "the constant 1, changes nothing. Not used without a UV input."
 
 #define kParamBlurType "blurType"
 #define kParamBlurTypeLabel "Blur Type"
@@ -623,8 +622,8 @@ protected:
         double lo = 0., hi = 0.;
         for (int y = b.y1; y < b.y2; ++y) {
             for (int x = b.x1; x < b.x2; ++x) {
-                double u, v, a;
-                splatVector(x, y, &u, &v, &a);
+                double u, v;
+                splatVector(x, y, &u, &v);
                 lo = (std::min)( lo, (std::min)(t0 * v, t1 * v) );
                 hi = (std::max)( hi, (std::max)(t0 * v, t1 * v) );
             }
@@ -643,22 +642,20 @@ protected:
         return (std::size_t)(y - b.y1) * (std::size_t)(b.x2 - b.x1) + (std::size_t)(x - b.x1);
     }
 
-    // the vector of the pixel (x, y) of the UV input, plus UV Offset, before Motion Amount, divided by its alpha
-    // *a, or 0 where the alpha is 0 or below (*a is then 0). Finite, and within the range of floats.
+    // the vector of the pixel (x, y) of the UV input, plus UV Offset, before Motion Amount, divided by its alpha,
+    // or 0 where the alpha is 0 or below. Finite, and within the range of floats.
     void rawVector(int x,
                    int y,
                    double* u,
-                   double* v,
-                   double* a) const
+                   double* v) const
     {
-        *a = _alpha.get(x, y);
+        const double a = _alpha.get(x, y);
         *u = _u.get(x, y) + _s.constantX;
         *v = _v.get(x, y) + _s.constantY;
-        if (*a > 0.) {
-            *u /= *a;
-            *v /= *a;
+        if (a > 0.) {
+            *u /= a;
+            *v /= a;
         } else {
-            *a = 0.;
             *u = *v = 0.;
         }
         if ( !std::isfinite(*u) || !std::isfinite(*v) ) {
@@ -672,22 +669,17 @@ protected:
     void uvVector(int x,
                   int y,
                   double* u,
-                  double* v,
-                  double* a) const
+                  double* v) const
     {
         if ( !_fieldU.empty() && (_fieldBounds.x1 <= x) && (x < _fieldBounds.x2) && (_fieldBounds.y1 <= y) &&
              (y < _fieldBounds.y2) ) {
-            *a = _alpha.get(x, y);
-            if ( !(*a > 0.) ) {
-                *a = 0.;
-            }
             const std::size_t i = indexIn(_fieldBounds, x, y);
             *u = _fieldU[i];
             *v = _fieldV[i];
 
             return;
         }
-        rawVector(x, y, u, v, a);
+        rawVector(x, y, u, v);
     }
 
     // Blur UV: each pixel of b spreads its vector along itself (centred on the pixel), uniform weights that sum
@@ -705,9 +697,8 @@ protected:
         std::vector<double> u(n), v(n), accU(n, 0.), accV(n, 0.), weights(n, 0.);
         for (int y = b.y1; y < b.y2; ++y) {
             for (int x = b.x1; x < b.x2; ++x) {
-                double a;
                 const std::size_t i = indexIn(b, x, y);
-                rawVector(x, y, &u[i], &v[i], &a);
+                rawVector(x, y, &u[i], &v[i]);
             }
         }
         std::vector<VectorTap> taps;
@@ -764,16 +755,14 @@ protected:
         return b;
     }
 
-    // the vector the pixel (x, y) of the Source moves along (plus UV Offset, divided by its alpha *a, then
-    // times Motion Amount). A pixel of alpha 0 or below does not move, and brings its weight but no colour (*a is
-    // 0).
+    // the vector the pixel (x, y) of the Source moves along (plus UV Offset, divided by its alpha, then times
+    // Motion Amount). A pixel of alpha 0 or below does not move.
     void splatVector(int x,
                      int y,
                      double* u,
-                     double* v,
-                     double* a) const
+                     double* v) const
     {
-        uvVector(x, y, u, v, a);
+        uvVector(x, y, u, v);
         *u *= _s.scaleX;
         *v *= _s.scaleY;
         if ( !std::isfinite(*u) || !std::isfinite(*v) ) {
@@ -924,8 +913,8 @@ private:
             }
             PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
             for (int x = procWindow.x1; x < procWindow.x2; x++, dstPix += nComponents) {
-                double u, v, a;
-                uvVector(x, y, &u, &v, &a);
+                double u, v;
+                uvVector(x, y, &u, &v);
                 std::fill(tmpPix, tmpPix + nComponents, 0.f);
                 if (nComponents >= 2) {
                     tmpPix[0] = toFloat(u);
@@ -958,8 +947,8 @@ private:
                 continue;
             }
             for (int x = bounds.x1; x < bounds.x2; x++, srcPix += nComponents) {
-                double u, v, alpha;
-                splatVector(x, y, &u, &v, &alpha);
+                double u, v;
+                splatVector(x, y, &u, &v);
                 // does the segment of this pixel reach the window? (one pixel more: the other axis is shared
                 // between two pixels)
                 const double ax = (std::max)( (double)-_s.reach, (std::min)(t0 * u, t1 * u) );
@@ -992,9 +981,8 @@ private:
                             }
                             double* a = &acc[( (std::size_t)dy * width + dx ) * n];
                             const double w = tapWeight;
-                            // the colour weighs by the alpha, the divisor does not
                             for (int c = 0; c < nComponents; ++c) {
-                                a[c] += w * alpha * srcPix[c];
+                                a[c] += w * srcPix[c];
                             }
                             a[nComponents] += w;
                         }
@@ -1097,7 +1085,6 @@ private:
     virtual void render(const RenderArguments &args) OVERRIDE FINAL;
     virtual bool isIdentity(const IsIdentityArguments &args, Clip * &identityClip, double &identityTime, int& view, std::string& plane) OVERRIDE FINAL;
 
-    bool alphaIsOne(double time);
     virtual void getRegionsOfInterest(const RegionsOfInterestArguments &args, RegionOfInterestSetter &rois) OVERRIDE FINAL;
     virtual bool getRegionOfDefinition(const RegionOfDefinitionArguments &args, OfxRectD &rod) OVERRIDE FINAL;
     virtual void getClipPreferences(ClipPreferencesSetter &clipPreferences) OVERRIDE FINAL;
@@ -1373,21 +1360,6 @@ VectorBlurPlugin::render(const RenderArguments &args)
     }
 }
 
-// with a UV input, is the Alpha choice the constant 1?
-bool
-VectorBlurPlugin::alphaIsOne(double time)
-{
-    if (gIsMultiPlaneV2) {
-        Clip* clip = 0;
-        MultiPlane::ImagePlaneDesc plane;
-        int index = -1;
-
-        return getPlaneNeeded(_alpha->getName(), &clip, &plane, &index) == MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedConstant1;
-    }
-
-    return _alpha->getValueAtTime(time) == 5;
-}
-
 bool
 VectorBlurPlugin::isIdentity(const IsIdentityArguments &args,
                              Clip * &identityClip,
@@ -1415,9 +1387,7 @@ VectorBlurPlugin::isIdentity(const IsIdentityArguments &args,
     const OfxPointD scale = _scale->getValueAtTime(time);
     const OfxPointD constant = _constant->getValueAtTime(time);
     const bool uvConnected = _uvClip && _uvClip->isConnected();
-    // (an Alpha channel other than the constant 1 multiplies the pixels by their alpha, even when they do not move)
-    const bool dropsPixels = uvConnected && !alphaIsOne(time);
-    if ( ( (scale.x == 0.) && (scale.y == 0.) && !dropsPixels ) || ( !uvConnected && (constant.x == 0.) && (constant.y == 0.) ) ) {
+    if ( ( (scale.x == 0.) && (scale.y == 0.) ) || ( !uvConnected && (constant.x == 0.) && (constant.y == 0.) ) ) {
         OfxRectD rod = {0., 0., 0., 0.};
         const OfxRectD srcRod = ( _srcClip && _srcClip->isConnected() ) ? _srcClip->getRegionOfDefinition(time) : rod;
         if ( !getRoD(time, &rod) || ( (rod.x1 == srcRod.x1) && (rod.y1 == srcRod.y1) && (rod.x2 == srcRod.x2) &&
