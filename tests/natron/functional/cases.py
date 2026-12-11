@@ -537,9 +537,9 @@ def vector_blur_source_inside_format(app):
     Crop's output is black at x = 19 and y = 99, and 1 from x = 20), moved by 12 pixels along x
     (UV Offset): the pixels of the format left of the Source are still black pixels of weight 1,
     the black column x = 19 of the Source moves like the others, and the segments are cut at the
-    format's edges, not at the Source's, so x = 14 to 20 fade from 1/27 to 13/15. With the still
-    pixels left out, x = 14 to 18 would be 1; with the cut at the Source's edges, x = 14 to 16
-    would receive nothing.
+    format's edges, not at the Source's, so x = 14 to 18 fade from 1/27 to 9/35; x = 19 and 20,
+    in the Source, have no still weight (11/13 and 13/15). With the still pixels left out, x = 14
+    to 18 would be 1; with the cut at the Source's edges, x = 14 to 16 would receive nothing.
 
     The same below the Source, moved by 12 pixels along y: y = 94 to 99 of column 48 get the
     same values, since the plug-in treats both axes alike (not measured on the reference host).
