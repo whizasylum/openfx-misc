@@ -289,7 +289,7 @@ constexpr int kImageFilterDefault = 2; // Cubic
 
 #define kParamBloom "bloom"
 #define kParamBloomLabel "Bloom"
-#define kParamBloomHint "Boost the highlights, to make the lens shape effects more visible: the out-of-focus pixels whose luminance (Rec. 709: 0.2126 R + 0.7152 G + 0.0722 B, after the gamma correction, as the Luminance of Depth Channel and Filter Channel) is above 'Bloom Threshold' are boosted before the blur (see 'Bloom Gain'), even those too close to the focus to be blurred. The in-focus pixels (a blur of 0) are unchanged."
+#define kParamBloomHint "Boost the highlights, to make the lens shape effects more visible: the out-of-focus pixels whose luminance (Rec. 709: 0.2126 R + 0.7152 G + 0.0722 B, after the gamma correction, as the Luminance of Depth Channel and Filter Channel) is above 'Bloom Threshold' are boosted before the blur (see 'Bloom Gain'). The pixels that the defocus does not blur (in focus, or too close to the focus) are unchanged."
 
 #define kParamBloomThreshold "bloomThreshold"
 #define kParamBloomThresholdLabel "Bloom Threshold"
@@ -297,7 +297,7 @@ constexpr int kImageFilterDefault = 2; // Cubic
 
 #define kParamBloomGain "bloomGain"
 #define kParamBloomGainLabel "Bloom Gain"
-#define kParamBloomGainHint "With Bloom, the boost of the highlights above 'Bloom Threshold', which grows with the blur: a highlight is multiplied by 1 + (Bloom Gain - 1)*R/(Maximum Size), with R the radius of its kernel level (the largest is about Maximum Size - 0.87)."
+#define kParamBloomGainHint "With Bloom, the boost of the highlights above 'Bloom Threshold', which grows with the blur: a highlight is multiplied by 1 + (Bloom Gain - 1)*R/Rmax, with R the blur radius of its depth layer and Rmax that of the most blurred layer (the layer of Maximum Size), so that the most blurred highlights get the full Bloom Gain, and those that are not blurred none."
 
 #ifdef OFX_EXTENSIONS_NATRON
 #define kParamProcessR kNatronOfxParamProcessR
@@ -1665,16 +1665,15 @@ gammaCorrect(float v,
 }
 
 // The Gamma Correction and the Bloom of the RGB channels of the premultiplied image img, in place,
-// before the blur (see kParamBloomGammaHint and kParamBloomHint). The Bloom boosts only the
-// out-of-focus pixels (not isInFocus() of their slice coordinate in sliceCoord), also those of
-// level 0, which are not blurred, by 1 + (gain - 1)*R/maxRadius, with R the radius of the pixel's
-// kernel level in levels and maxRadius the Maximum Size, as in the reference's renders: a boost
-// that grows with the blur (the last level's radius is about Maximum Size - 0.87).
+// before the blur (see kParamBloomGammaHint and kParamBloomHint). The Bloom boosts the
+// out-of-focus pixels (not isInFocus() of their slice coordinate in sliceCoord) by
+// 1 + (gain - 1)*R/Rmax, with R the blur radius of the pixel's slice (levelBlurRadius()) and Rmax
+// that of the last level: a boost that grows with the blur, the full gain on the last level, and
+// none on an unblurred level 0.
 void
 gammaAndBloom(CImg<cimgpix_t>& img,
               const CImg<float>& sliceCoord,
               const KernelLevels& levels,
-              double maxRadius,
               bool gamma,
               bool bloom,
               double threshold,
@@ -1685,9 +1684,10 @@ gammaAndBloom(CImg<cimgpix_t>& img,
     }
     // the factor of each kernel level
     std::vector<double> factor(levels.count() + 1, 1.);
+    const double maxRadius = levelBlurRadius( levels, levels.count() );
     if (maxRadius > 0.) {
         for (std::size_t k = 0; k < factor.size(); ++k) {
-            factor[k] = 1. + (gain - 1.) * levels.radius( static_cast<int>(k) ) / maxRadius;
+            factor[k] = 1. + (gain - 1.) * levelBlurRadius( levels, static_cast<int>(k) ) / maxRadius;
         }
     }
     cimg_forXY(img, x, y) {
@@ -2441,7 +2441,7 @@ ZDefocusPlugin::render(const RenderArguments &args)
     const OfxRectI srcEdges = sourceEdges(*src);
     CImg<cimgpix_t> img = loadPremultiplied(*src, procRect, srcEdges);
     const CImg<float> sliceCoord = sliceCoordinates(depth.get(), procRect, srcEdges, depthChannel, blurModel);
-    gammaAndBloom( img, sliceCoord, levels, maxRadius, gamma, _bloom->getValueAtTime(time), _bloomThreshold->getValueAtTime(time), _bloomGain->getValueAtTime(time) );
+    gammaAndBloom( img, sliceCoord, levels, gamma, _bloom->getValueAtTime(time), _bloomThreshold->getValueAtTime(time), _bloomGain->getValueAtTime(time) );
     const std::vector<OfxRectI> sliceBox = sliceBoxes(sliceCoord, slices);
 
     // Blur each slice and merge it over the result, from far (most negative) to near.

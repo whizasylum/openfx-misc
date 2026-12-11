@@ -5665,16 +5665,17 @@ CASES += [
                         dict(_DEPTH1[0], bloom_gamma=True),
                         dict(_DEPTH1[1], bloomGamma=1), "depth2",
                         image="ramp"),
-    # Bloom: the highlights (luminance above the threshold) are
-    # multiplied by 1 + (gain - 1)*R/Maximum Size before the blur, R the
-    # radius of their kernel level. The defaults (threshold 0.8, gain 2),
-    # on the ramp, where the reference's Rec. 601 luma and our Rec. 709
-    # luminance select other pixels (see KNOWN); then threshold 0.5 and
-    # gain 4 on the grey ramp (R = G = B, the same luminance with any
-    # weights) at a blur of 10 at Maximum Size 20, 40 and 80 (R = 10.20,
-    # 10.09 and 9.70: the boost 2.53, 1.76 and 1.36). The tolerance of these
-    # three is relative above 1 (up to 5.7 here): the difference of the
-    # disc kernels at the edges of the highlights (see KNOWN) grows with the
+    # Bloom: the highlights (luminance above the threshold) are multiplied
+    # by 1 + (gain - 1)*R/Rmax before the blur, R the radius of their kernel
+    # level and Rmax that of the last level (the reference divides by
+    # Maximum Size, see KNOWN). The defaults (threshold 0.8, gain 2), on the
+    # ramp, where the reference's Rec. 601 luma and our Rec. 709 luminance
+    # select other pixels (see KNOWN); then threshold 0.5 and gain 4 on the
+    # grey ramp (R = G = B, the same luminance with any weights) at a blur
+    # of 10 at Maximum Size 20, 40 and 80 (R = 10.20, 10.09 and 9.70, Rmax =
+    # 19.14, 39.14 and 79.13: the boost 2.60, 1.77 and 1.37, the
+    # reference's 2.53, 1.76 and 1.36). The tolerance of these three is
+    # relative above 1 (up to 5.7 here): the differences grow with the
     # boosted values. From x = 5: the leftmost 5 columns differ a little
     # more than the rest. The default bloom case covers the whole image.
     zdefocus_param_case("bloom (ZDefocusCImg Bloom)",
@@ -5692,18 +5693,16 @@ CASES += [
     for m in (20., 40., 80.)
 ] + [
     # The out-of-focus pixels of level 0 (a blur of 0.2, not blurred) are
-    # boosted too, by 1 + 3*0.436/40 = 1.0327; without Blur Inside, which
-    # the reference does not apply to them (see KNOWN). At square pixels:
-    # with non-square ones, the reference's level 0 counts as R times the
-    # pixel aspect ratio (0.464 at 1.0667), its other levels do not.
+    # not boosted (the reference boosts them, see KNOWN); without Blur
+    # Inside, which the reference does not apply to them. At square
+    # pixels, and at the cases' PAR (1.0667), where the reference boosts
+    # them by another amount.
     zdefocus_param_case("bloom, level 0, gain 4 (ZDefocusCImg Bloom)",
                         dict(_DEPTH1[0], bloom=True, bloom_threshold=.5,
                              bloom_gain=4., blur_dof=False),
                         dict(_DEPTH1[1], bloom=1, bloomThreshold=.5,
                              bloomGain=4., blurInside=0), "depth_r02",
                         image="grey_ramp", nuke_par=1.),
-    # The same at the cases' non-square pixels (PAR 1.0667), where the
-    # reference's defect shows (see KNOWN).
     zdefocus_param_case("bloom, level 0, gain 4, PAR 1.0667 (ZDefocusCImg "
                         "Bloom)",
                         dict(_DEPTH1[0], bloom=True, bloom_threshold=.5,
@@ -7531,11 +7530,37 @@ KNOWN = {
         # on review); it matched within 1e-5. The binomial differs by
         # 4.95e-3 at the center; its bound twin (BOUNDS) passes just above.
         ("ZDefocus2 blur inside, in focus (ZDefocusCImg Blur Inside)", None),
-        # With non-square pixels, the reference's bloom counts its level 0
-        # as R times the pixel aspect ratio (0.464 at PAR 1.0667, 0.436 at
-        # PAR 1), and its other levels as R (probe p22). ZDefocusCImg uses
-        # R = 0.436 whatever the PAR (the boost 1.0327 at gain 4, the
-        # reference's 1.0348).
+        # Bloom Gain: ZDefocusCImg multiplies a highlight by
+        # 1 + (gain - 1)*R/Rmax, with R the blur radius of its slice (0 for
+        # an unblurred level 0) and Rmax that of the last level, so that the
+        # most blurred highlights get the full gain and the unblurred ones
+        # none. The reference multiplies by 1 + (gain - 1)*R/Maximum Size,
+        # with R the radius of the kernel level, also on level 0, which it
+        # does not blur (R = 0.436, the boost 1.0327 at gain 4 and Maximum
+        # Size 40), so the last level (R = Maximum Size - 0.87) never gets
+        # the full gain; with non-square pixels, its level 0 counts as R
+        # times the pixel aspect ratio (0.464 at PAR 1.0667: the boost
+        # 1.0348), and its other levels as R (renders at PAR 1.0667, gain 4,
+        # Maximum Size 40: a highlight at a blur of 0.2, level 0, is boosted
+        # by 1.0348 = 1 + 3*0.464/40, one at a blur of 10 by 1 + 3*R/40, as
+        # at PAR 1). Commit 06cc7362
+        # implemented the Maximum Size rule (removed on review), with which
+        # these cases matched at their tolerance (all but the PAR one: it
+        # used R = 0.436 whatever the PAR). With the R/Rmax rule, the boost
+        # at a blur of 10 is 2.60, 1.77 and 1.37 at Maximum Size 20, 40 and
+        # 80 instead of 2.53, 1.76 and 1.36: the relative differences are
+        # 2.7e-2, 9.3e-3 and 2.7e-3, with bound twins (BOUNDS; at Maximum
+        # Size 20, also the difference of the disc edges, see above). The
+        # level-0 cases are a difference by design over the whole image (no
+        # boost against 1.0327 and 1.0348: up to 0.049 and 0.052), without
+        # a twin.
+        ("ZDefocus2 bloom threshold 0.5, gain 4, maximum 20 "
+         "(ZDefocusCImg Bloom Threshold, Bloom Gain)", None),
+        ("ZDefocus2 bloom threshold 0.5, gain 4, maximum 40 "
+         "(ZDefocusCImg Bloom Threshold, Bloom Gain)", None),
+        ("ZDefocus2 bloom threshold 0.5, gain 4, maximum 80 "
+         "(ZDefocusCImg Bloom Threshold, Bloom Gain)", None),
+        ("ZDefocus2 bloom, level 0, gain 4 (ZDefocusCImg Bloom)", None),
         ("ZDefocus2 bloom, level 0, gain 4, PAR 1.0667 (ZDefocusCImg Bloom)",
          None),
         # Bloom Threshold applies to the Rec. 709 luminance (0.2126 R +
@@ -7545,8 +7570,9 @@ KNOWN = {
         # implemented in commit 06cc7362, removed on review), with which
         # this case matched within 1e-3 (with the disc of that time). The
         # weights select other pixels of the ramp, which get another boost:
-        # up to 0.16 here. A difference by design, without a twin: the cases
-        # on the grey ramp (R = G = B) check the rest of the bloom.
+        # up to 0.16 here (with the Bloom Gain rule above). A difference by
+        # design, without a twin: the cases on the grey ramp (R = G = B)
+        # check the rest of the bloom.
         ("ZDefocus2 bloom (ZDefocusCImg Bloom)", None),
         # ZDefocusCImg's Disc of kernel radius r is the ellipse of radius
         # r - 0.5 (on non-square pixels, of radii rx, ry times
@@ -7590,8 +7616,6 @@ KNOWN = {
         ("ZDefocus2 aspect 2 (ZDefocusCImg Aspect Ratio)", None),
         ("ZDefocus2 aspect 0.5 (ZDefocusCImg Aspect Ratio)", None),
         ("ZDefocus2 gamma correction (ZDefocusCImg Gamma Correction)", None),
-        ("ZDefocus2 bloom threshold 0.5, gain 4, maximum 20 "
-         "(ZDefocusCImg Bloom Threshold, Bloom Gain)", None),
         ("ZDefocus2 depth of field 0.4 (ZDefocusCImg Depth of Field)", None),
         ("ZDefocus2 mix 0.5 (ZDefocusCImg Mix)", None),
         ("ZDefocus2 channels rgb (ZDefocusCImg Process A off)", None)],

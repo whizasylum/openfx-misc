@@ -3030,6 +3030,11 @@ tests=(
     # Blur Inside blurs every pixel that the defocus does not blur: a pixel just out of focus
     # (radius 0.05, kernel level 0, which is not blurred) gets it too, as one in focus
     "CImgZDefocus blur inside, slightly out of focus|net.sf.cimg.CImgZDefocus|general|float|max=0.5625,0.5625,0.5625,1+tol=1e-6||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2.01,2.01,2.01,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=2 size=10 maxSize=20"
+    # Bloom Gain: a highlight of the last level (a blur of 20*(1 - 1/4) = 15, beyond Maximum Size
+    # 10) gets the full gain, 4; one of an unblurred level 0 (a blur of 20*(1 - 1/1.01) = 0.198)
+    # none. The constant Source stays constant through the normalized blur.
+    "CImgZDefocus bloom, last level|net.sf.cimg.CImgZDefocus|general|float|tol=1e-5+mean=4,4,4,1||--frames 0 -i Source=solid:1,1,1,1 -i Depth=solid:4,4,4,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=20 maxSize=10 bloom=1 bloomThreshold=0.5 bloomGain=4"
+    "CImgZDefocus bloom, level 0|net.sf.cimg.CImgZDefocus|general|float|tol=1e-5+mean=1,1,1,1||--frames 0 -i Source=solid:1,1,1,1 -i Depth=solid:1.01,1.01,1.01,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=20 maxSize=10 bloom=1 bloomThreshold=0.5 bloomGain=4"
     # A disparity map with a focus of 0: the ratio disparity/focus is infinite, so every pixel with
     # a disparity above 0 is blurred by Maximum Size, the last level (4 of 4 at Maximum Size 2),
     # of radius r0 + (M - r0)^2/M = 1.2512 pixels: center weight 0.601671 (2 pixels: 0.1426)

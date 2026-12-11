@@ -424,8 +424,8 @@ the depth with edge-aware filtering and matting before rendering [51, 2015], [54
 ### 3.7 Highlights and bokeh
 
 Bright bokeh discs only appear if the input is scene-linear and not clipped (the plug-in works in
-float, so HDR input works). There is no bloom or gamma option for display-referred input. With the
-Gaussian filter there are no bokeh shapes at all.
+float, so HDR input works). For display-referred input, Gamma Correction and Bloom (7.2) brighten
+the highlights before the blur. With the Gaussian filter there are no bokeh shapes at all.
 
 ### 3.8 Other limitations
 
@@ -711,7 +711,7 @@ renders do not (1.3).
 | legacy resize mode, filter bounds | none: a mode for older scripts (7.3) |
 | filter shape, aspect ratio | Filter Shape (a Gaussian at 0, a disc at 1, a flat top with the Gaussian's falloff in between), Aspect Ratio (also of the Bladed filter) |
 | blades, roundness, rotation, inner size, inner feather, inner brightness, catadioptric size, catadioptric | Blades, Roundness, Rotation, Inner Size, Inner Feather, Inner Brightness, Catadioptric Size, Catadioptric (the Bladed filter, 7.4) |
-| gamma correction, bloom, bloom threshold, bloom gain | Gamma Correction (2.2 for the values between 0 and 1, the negative values set to 0 before the blur), Bloom, Bloom Threshold (on the Rec. 709 luminance of the out-of-focus pixels, as the Luminance options; the reference's renders use the Rec. 601 luma, 7.3), Bloom Gain (the boost 1 + (Bloom Gain - 1)*R/Maximum Size, with R the radius of the kernel level, also at level 0; the last level's radius is about Maximum Size - 0.87) |
+| gamma correction, bloom, bloom threshold, bloom gain | Gamma Correction (2.2 for the values between 0 and 1, the negative values set to 0 before the blur), Bloom, Bloom Threshold (on the Rec. 709 luminance of the out-of-focus pixels, as the Luminance options; the reference's renders use the Rec. 601 luma, 7.3), Bloom Gain (the boost 1 + (Bloom Gain - 1)*R/Rmax, with R the blur radius of the kernel level and Rmax that of the last level: the full gain at Maximum Size, none on an unblurred level 0; 7.3) |
 | mask, invert, fringe, mix | the Mask input, Invert Mask, Fringe, Mix |
 
 ### 7.3 Differences
@@ -724,9 +724,13 @@ renders do not (1.3).
   defocus does not blur. It is a strict xfail in tests/nuke. Its kernel is also slightly
   stronger: its in-focus impulse gives the separable [0.126653, 0.746694, 0.126653] (a center
   weight of 0.557553), ours the binomial [1/8, 3/4, 1/8] (0.5625).
-- **The reference's bloom**, with non-square pixels, counts its level 0 as its radius times the
-  pixel aspect ratio (0.464 instead of 0.436 at 1.0667), its other levels do not; ours uses the
-  level radius. It is a strict xfail in tests/nuke.
+- **The reference's bloom** multiplies a highlight by 1 + (Bloom Gain - 1)*R/Maximum Size, with
+  R the radius of its kernel level, so the highlights at Maximum Size never get the full gain (the
+  last level's radius is about Maximum Size - 0.87), and it also boosts the pixels of level 0,
+  which are not blurred; with non-square pixels, it counts its level 0 as its radius times the
+  pixel aspect ratio (0.464 instead of 0.436 at 1.0667). Ours divides by the radius of the last
+  level instead, so that the most blurred highlights get the full gain, and leaves the unblurred
+  pixels alone. These are documented differences in tests/nuke.
 - **The Bloom Threshold** applies to the Rec. 709 luminance (0.2126 R + 0.7152 G + 0.0722 B), as
   the plug-in's Luminance options; the reference's renders threshold the Rec. 601 luma (0.299 R +
   0.587 G + 0.114 B), which its documentation does not give.
