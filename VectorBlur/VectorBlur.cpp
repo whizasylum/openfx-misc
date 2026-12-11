@@ -1136,6 +1136,8 @@ private:
     void updateEnabled()
     {
         _falloff->setEnabled( (BlurTypeEnum)_blurType->getValue() == eBlurTypeGaussian );
+        _invertUV->setEnabled( (BlurUVEnum)_blurUV->getValue() != eBlurUVNone );
+        _blurInside->setEnabled( _softLines->getValue() );
     }
 
 private:
@@ -1622,7 +1624,7 @@ void
 VectorBlurPlugin::changedParam(const InstanceChangedArgs &args,
                                const std::string &paramName)
 {
-    if (paramName == kParamBlurType) {
+    if ( (paramName == kParamBlurType) || (paramName == kParamBlurUV) || (paramName == kParamSoftLines) ) {
         updateEnabled();
     }
     if ( (paramName == kParamPresets) && (args.reason == eChangeUserEdit) ) {
