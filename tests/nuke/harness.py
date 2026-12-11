@@ -815,7 +815,8 @@ def compare(case, nuke_results, ofx_results):
     """Compares the Nuke and openfx-misc renders of a case.
 
     Each value as difference(), relative in the channels of "relative"
-    (e.g. "g").
+    (e.g. "g"); with "encloses" (a "rod" case), only by how much each side
+    of the region is inside the reference's.
 
     With "outliers": N (the bound twin of an expected failure), up to N
     pixels may be past "tolerance", and each of them must still be within
@@ -854,6 +855,10 @@ def compare(case, nuke_results, ofx_results):
                     continue
                 d = difference(n, o, c in case.get("relative", ""),
                                nuke_inf_finite)
+                if case.get("encloses") and math.isfinite(d):
+                    # a region that contains the reference's: only the
+                    # sides inside it count (x1, y1 in r, g; x2, y2 in b, a)
+                    d = max(0., (o - n) if c in "rg" else (n - o))
                 if d > pixel or pixel_where is None:
                     pixel = max(pixel, d)
                     pixel_where = ("%sx=%d y=%d %s: Nuke %.6g, openfx-misc %.6g"

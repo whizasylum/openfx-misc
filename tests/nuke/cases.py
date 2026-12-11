@@ -43,7 +43,9 @@ Cases: CASES is a list of dicts with
 - "compare": "rod" compares the regions of definition (Nuke's bounding
   boxes, in pixels; channels "rgba" are x1, y1, x2, y2) instead of pixels:
   for views of different sizes, where the pixels differ outside an input's
-  box (Nuke repeats its edges, OFX inputs are black there);
+  box (Nuke repeats its edges, OFX inputs are black there); with
+  "encloses", the region may be larger than Nuke's, never smaller (only
+  the sides inside Nuke's count, against "tolerance");
 - "ofx_times": the times hostDemo renders, one per frame, for a case whose
   "nuke_post" adds a time node (e.g. a Retime) that samples the node at
   those, maybe fractional, times (Nuke's sample() only takes whole frames);
@@ -5904,9 +5906,18 @@ def _db(name, knobs, node="DirBlur", **kwargs):
 
 
 def _db_rod(name, knobs, **kwargs):
-    """A DirBlur2Bare case that compares the regions of definition (bbox)."""
+    """A DirBlur2Bare case that compares the regions of definition (bbox).
+
+    Zoom's may be larger than the reference's, never smaller ("encloses"):
+    DirBlur2 grows the Source by the reach of the samples, the same on every
+    side, where the reference's is one pixel smaller than that at the bottom
+    left, even though its samples read the Source there (the maintainer's
+    decision of 2026-12-11).
+    """
+    zoom = not name.startswith(("radial", "linear"))
     return _db(name + ", RoD", knobs,
-               **dict(dict(compare="rod", tolerance=1e-6), **kwargs))
+               **dict(dict(compare="rod", tolerance=1e-6, encloses=zoom),
+                      **kwargs))
 
 
 # Quality: the reference's menu creates DirBlurWrapper, which renders its
@@ -6015,9 +6026,12 @@ CASES += [
     _dbw("zoom, alpha not blurred, Quality 3, RGB",
          dict(_DB_C, BlurLength=6, Quality=3), input="hash_alpha_ramp",
          channels="rgb"),
+    # (the pixels in the reference's region of definition: DirBlur2's is
+    # larger, the maintainer's decision of 2026-12-11, and outside of it the
+    # blur of the boxes beyond the Source shows, where the reference's is cut)
     _dbw("zoom, Source smaller than the format, Quality 3",
          {"BlurCenter": [16, 16], "Quality": 3}, input="element",
-         channels="rgb"),
+         channels="rgb", region=(1, 1, 20, 29)),
     # pixeloffset: the first samples count as black
     _db("zoom, pixeloffset 1", dict(_DB_C, BlurLength=6, pixeloffset=1)),
     _db("zoom, pixeloffset 2.5, samples 2",

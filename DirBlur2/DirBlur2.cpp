@@ -1162,10 +1162,11 @@ private:
         *padY = reach(length, renderScale.y) / renderScale.y;
     }
 
-    // the region of definition of the blur of the pixels src (pixels of the image it is done on, Length lq and
-    // the centre c in those pixels; see getRegionOfDefinition())
+    // the region of definition of the blur of the pixels src (pixels of the image it is done on, at the render
+    // scale renderScale, Length lq and the centre c in those pixels; see getRegionOfDefinition())
     OfxRectD blurRod(double time,
                      double par,
+                     double renderScale,
                      const OfxRectD& src,
                      double lq,
                      const OfxPointD& c) const;
@@ -1523,16 +1524,15 @@ DirBlur2Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     rois.setRegionOfInterest(*_srcClip, roi);
 }
 
-// The region of the Source src (pixels of the image the blur is done on, Length lq and the centre c in those pixels),
-// grown: Linear by the length of the blur along each axis, rounded up; Zoom by the whole part f of the length, one
-// pixel less towards the bottom left and one more towards the top right, and to the centre (f plus one pixel around
-// it, and one more above); Zoom with a negative Length, from the Source and the centre, by the length plus f,
-// rounded outwards, one pixel less towards the bottom left and one more towards the top right; Radial to the box of
-// the circle around the centre through the farthest corner of the Source, plus one pixel. Length 0: the region of
-// the Source. A negative Length grows Linear and Radial as the positive one.
+// The region of the Source src (pixels of the image the blur is done on, at the render scale renderScale, Length lq
+// and the centre c in those pixels), grown: Linear by the length of the blur along each axis, rounded up; Zoom, with
+// the pixels around the centre, by the reach of the samples (see below), the same on every side; Radial to the box
+// of the circle around the centre through the farthest corner of the Source, plus one pixel. Length 0: the region
+// of the Source. A negative Length grows Linear and Radial as the positive one.
 OfxRectD
 DirBlur2Plugin::blurRod(double time,
                         double par,
+                        double renderScale,
                         const OfxRectD& src,
                         double lq,
                         const OfxPointD& c) const
@@ -1555,18 +1555,31 @@ DirBlur2Plugin::blurRod(double time,
         break;
     }
     case eTypeZoom: {
-        const double f = std::floor(lq);
-        if (_length->getValueAtTime(time) < 0.) {
-            r.x1 = (std::min)( src.x1, std::ceil( (std::min)(src.x1, c.x) - lq ) + 1. - f );
-            r.y1 = (std::min)( src.y1, std::ceil( (std::min)(src.y1, c.y) - lq ) + 1. - f );
-            r.x2 = std::floor( (std::max)(src.x2, c.x) + lq ) + f + 1.;
-            r.y2 = std::floor( (std::max)(src.y2, c.y) + lq ) + f + 1.;
-            break;
+        // The samples of a pixel are at most the length away from it, along its ray (the walk of a holdout goes
+        // on only over held pixels, which are in the Source), or the reach of the samples that a negative Pixel
+        // Offset adds; a horizontal step is up to 1 / |Pixel Aspect| pixels wide; plus one pixel for the
+        // rounding to the nearest pixel. The region also covers the centre, with one pixel around it.
+        double reach = lq;
+        const int skip = pixelOffsetSamples(time, renderScale);
+        if (skip < 0) {
+            reach = (std::max)( reach, -skip / samples(time) );
         }
-        r.x1 = (std::min)( src.x1, (std::min)( src.x1, std::trunc(c.x) ) - f + 1. );
-        r.y1 = (std::min)( src.y1, (std::min)( src.y1, std::trunc(c.y) ) - f + 1. );
-        r.x2 = (std::max)( src.x2, (std::max)( src.x2 + f + 1., std::floor(c.x + 0.5) + f + 1. ) );
-        r.y2 = (std::max)( src.y2, (std::max)( src.y2 + f + 1., std::floor(c.y + 0.5) + f + 2. ) );
+        const double padX = std::floor( reach * (std::max)( 1., 1. / std::fabs( pixelAspect(time) ) ) ) + 1.;
+        const double padY = std::floor(reach) + 1.;
+        r.x1 = (std::min)( src.x1, std::floor(c.x) - 1. ) - padX;
+        r.y1 = (std::min)( src.y1, std::floor(c.y) - 1. ) - padY;
+        r.x2 = (std::max)( src.x2, std::floor(c.x) + 2. ) + padX;
+        r.y2 = (std::max)( src.y2, std::floor(c.y) + 2. ) + padY;
+        if (_length->getValueAtTime(time) < 0.) {
+            // with a negative Length, at least the region of the reference: from the Source and the centre, by
+            // the length plus its whole part f, rounded outwards, one pixel less towards the bottom left and
+            // one more towards the top right
+            const double f = std::floor(lq);
+            r.x1 = (std::min)( r.x1, std::ceil( (std::min)(src.x1, c.x) - lq ) + 1. - f );
+            r.y1 = (std::min)( r.y1, std::ceil( (std::min)(src.y1, c.y) - lq ) + 1. - f );
+            r.x2 = (std::max)( r.x2, std::floor( (std::max)(src.x2, c.x) + lq ) + f + 1. );
+            r.y2 = (std::max)( r.y2, std::floor( (std::max)(src.y2, c.y) + lq ) + f + 1. );
+        }
         break;
     }
     case eTypeRadial: {
@@ -1619,14 +1632,14 @@ DirBlur2Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &args,
         shrinkRange( clampPixel( std::floor(src.x1) ), clampPixel( std::ceil(src.x2) ), q, &sx1, &sx2 );
         shrinkRange( clampPixel( std::floor(src.y1) ), clampPixel( std::ceil(src.y2) ), q, &sy1, &sy2 );
         const OfxRectD shrunk = {(double)sx1, (double)sy1, (double)sx2, (double)sy2};
-        const OfxRectD b = blurRod(time, par, shrunk, lq, c);
+        const OfxRectD b = blurRod(time, par, 1., shrunk, lq, c);
         const int h = (q - 1) / 2;
         r.x1 = b.x1 * q + h;
         r.y1 = b.y1 * q + h;
         r.x2 = b.x2 * q - h;
         r.y2 = b.y2 * q - h;
     } else {
-        r = blurRod(time, par, src, lq, c);
+        r = blurRod(time, par, 1., src, lq, c);
     }
     rod.x1 = r.x1 * par;
     rod.y1 = r.y1;
@@ -1658,7 +1671,7 @@ DirBlur2Plugin::shrinkWindows(double time,
     const OfxPointD c = {center.x * renderScale.x / par / q, center.y * renderScale.y / q};
     const double lq = absLength(time) * renderScale.x / q;
     const OfxRectD shrunk = {(double)sh->src.x1, (double)sh->src.y1, (double)sh->src.x2, (double)sh->src.y2};
-    const OfxRectD b = blurRod(time, par, shrunk, lq, c);
+    const OfxRectD b = blurRod(time, par, renderScale.x, shrunk, lq, c);
     sh->blurred.x1 = clampPixel( std::floor(b.x1) );
     sh->blurred.y1 = clampPixel( std::floor(b.y1) );
     sh->blurred.x2 = clampPixel( std::ceil(b.x2) );

@@ -2930,6 +2930,12 @@ tests=(
     # 0.5, one sample: dirblur2q.pfm at (15, 21), green 15.5 / 64; turned as if pi / 2 pixels right of the line, it
     # read (17, 21), green 17.5 / 64). x 16 is pixel 15 at the PAR 768/720
     "DirBlur2 Radial centre column|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=0,0.2421875,0.4479167,1||-i Source=file:dirblur2q.pfm type=Radial length=0.5 center=16,15 --frames 0 --window 15,21,16,22"
+    # Zoom, Length 5, Samples 10, on the grey 0.5 of dirblur2a.pfm (64x48 from 0, 0), centre far to the right on
+    # row 24 and far above on column 10: the pixels 5 left of and 5 below the Source, (-5, 24) and (10, -5), read it
+    # with their last 5 of 50 samples (0.05, alpha 0: not blurred, outside of the Source); the region of definition
+    # holds them (it stopped 4 pixels from the Source on those sides)
+    "DirBlur2 Zoom region left|net.sf.openfx.DirBlur2|filter|float|bounds=-5,24,-4,25+tol=1e-6+mean=0.05,0.05,0.05,0||-i Source=file:dirblur2a.pfm -i Mask=none length=5 samples=10 center=213.3333333,24 --frames 0 --window -5,24,-4,25"
+    "DirBlur2 Zoom region bottom|net.sf.openfx.DirBlur2|filter|float|bounds=10,-5,11,-4+tol=1e-6+mean=0.05,0.05,0.05,0||-i Source=file:dirblur2a.pfm -i Mask=none length=5 samples=10 center=10.6666667,200 --frames 0 --window 10,-5,11,-4"
     # DirBlur2Bare (obsolete): Quality only divides Length and Center, at full resolution: Length 0 is an
     # identity (DirBlur2 shrinks and enlarges, above), and Length 10 with Quality 2 takes 5 samples, the first one
     # black with Pixel Offset 1 (0.8; 10 samples would give 0.9)
