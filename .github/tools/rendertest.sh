@@ -2894,6 +2894,12 @@ tests=(
     # The default Center and Target are canonical, (320, 240) and (480, 240), whatever the project's PAR (here
     # 1.0667)
     "DirBlur2 default positions|net.sf.openfx.DirBlur2|filter|float|value:center=320,240+value:target=480,240||-i Source=checker:32 --frames 0"
+    # Pixel Offset 1: a pixel closer to the centre than one step is its only sample, black (half a pixel from
+    # the centre), except at the centre, where it is kept (x 16 is pixel 15 at the PAR 768/720)
+    "DirBlur2 pixel offset near the centre|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=0,0,0,1||-i Source=solid:1,1,1,1 center=16,10.5 length=6 pixelOffset=1 --frames 0 --window 15,10,16,11"
+    "DirBlur2 pixel offset at the centre|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=1,1,1,1||-i Source=solid:1,1,1,1 center=16,10 length=6 pixelOffset=1 --frames 0 --window 15,10,16,11"
+    # Pixel Offset -2: the pixel near the centre gets no added samples (1, not 3)
+    "DirBlur2 negative pixel offset near the centre|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=1,1,1,1||-i Source=solid:1,1,1,1 center=16,10.5 length=6 pixelOffset=-2 --frames 0 --window 15,10,16,11"
     # Pixel Offset at render scale 0.5: the same share of the samples is left out as at scale 1 (4 of 5)
     "DirBlur2 pixel offset scale 0.5|net.sf.openfx.DirBlur2|filter|float|mean=0.8,0.8,0.8,1||-i Source=solid:1,1,1,1 length=10 pixelOffset=2 --scale 0.5 --frames 0 --window 0,0,20,20"
     # Linear keeps the channels that are not blurred (alpha, by default): the ramp of dirblur2a.alpha.pfm, a mean

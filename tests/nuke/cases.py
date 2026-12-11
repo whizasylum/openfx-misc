@@ -5859,6 +5859,9 @@ def _db_params(knobs):
 #   the regions of definition;
 # - Pixel Offset, which counts samples: at Samples 100 it covers another
 #   distance, so that render is another blur, not the converged one;
+# - the pixels closer to the centre than one step (a centre between pixels),
+#   which are their only sample: at Samples 100, a step is a hundredth of a
+#   pixel, so that rule covers other pixels;
 # - the cases where the check could not fail (a flat image at the converged
 #   render's mean passes it: Zoom with Pixel Aspect 0.01, whose converged
 #   render is nearly flat), or where the render does not depend on the
@@ -5873,7 +5876,8 @@ _DB_QUALITY = {"knob": "Samples", "samples": 100,
                "tolerance": _DB_QUALITY_TOLERANCE}
 _DB_EQUAL = ("defaults", "length 0,", "BlurLayer", "not blurred",
              "Target on Center", "alpha blurred", "1100 pixels away",
-             "far bottom right", "pixeloffset", "PixelAspect 0.01",
+             "far bottom right", "pixeloffset", "centre between pixels",
+             "PixelAspect 0.01",
              "linear, length 0.4", "holdout alpha, PixelAspect 0")
 # (full names: "radial, PixelAspect 0" and "linear, PixelAspect 0" are not
 # in it)
@@ -6007,6 +6011,10 @@ CASES += [
          clips={"Source": "hash", "Mask": "mask"}),
     _dbw("zoom, alpha not blurred, Quality 3",
          dict(_DB_C, BlurLength=6, Quality=3), input="hash_alpha_ramp"),
+    # (RGB only: the alpha, not blurred, is a documented difference)
+    _dbw("zoom, alpha not blurred, Quality 3, RGB",
+         dict(_DB_C, BlurLength=6, Quality=3), input="hash_alpha_ramp",
+         channels="rgb"),
     _dbw("zoom, Source smaller than the format, Quality 3",
          {"BlurCenter": [16, 16], "Quality": 3}, input="element",
          channels="rgb"),
@@ -6014,6 +6022,49 @@ CASES += [
     _db("zoom, pixeloffset 1", dict(_DB_C, BlurLength=6, pixeloffset=1)),
     _db("zoom, pixeloffset 2.5, samples 2",
         dict(_DB_C, BlurLength=6, pixeloffset=2.5, Samples=2)),
+    # a pixel closer to the centre than one step is its only sample: black
+    # with Pixel Offset 1 (the centre between pixels), but kept at the centre
+    _db("zoom, pixeloffset 1, centre between pixels",
+        {"BlurCenter": [10.5, 20.5], "BlurLength": 6, "pixeloffset": 1}),
+    # (one step is a third of a pixel: only (10, 20) is that close)
+    _db("zoom, pixeloffset 1, samples 3, centre between pixels",
+        {"BlurCenter": [10.2, 20.1], "BlurLength": 6, "pixeloffset": 1,
+         "Samples": 3}, region=(9, 19, 12, 22)),
+    # and a negative Pixel Offset adds no samples to it: on row 20, a
+    # horizontal ray where the others get theirs ((11, 20) pins the rule;
+    # (10, 20) matches only because, at half-way, the reference's
+    # row-of-the-centre rule documented below also gives its own Source)
+    _db("zoom, pixeloffset -2, centre between pixels",
+        {"BlurCenter": [10.5, 20], "BlurLength": 6, "pixeloffset": -2},
+        region=(8, 20, 14, 21)),
+    # with a negative Length, the pixels near the centre are blurred like the
+    # others: Pixel Offset 1 does not make them black, -2 adds samples (the
+    # four pixels around the centre)
+    _db("zoom, length -6, pixeloffset 1, centre between pixels",
+        {"BlurCenter": [10.5, 20.5], "BlurLength": -6, "pixeloffset": 1},
+        region=(10, 20, 12, 22)),
+    _db("zoom, length -6, pixeloffset -2, centre between pixels",
+        {"BlurCenter": [10.5, 20.5], "BlurLength": -6, "pixeloffset": -2},
+        region=(10, 20, 12, 22)),
+    # and the pixel at the centre is kept
+    _db("zoom, length -6, pixeloffset 1, at the centre",
+        dict(_DB_C, BlurLength=-6, pixeloffset=1), region=(9, 19, 12, 22)),
+    # on a vertical ray, Pixel Offset 1 makes both pixels near the centre
+    # black
+    _db("zoom, pixeloffset 1, centre between pixels on its column",
+        {"BlurCenter": [10, 20.5], "BlurLength": 6, "pixeloffset": 1},
+        region=(9, 19, 12, 23)),
+    # (on the row of the centre, the reference gives the pixel just left of
+    # the centre the value of the pixel nearest the centre: documented below)
+    _db("zoom, length -6, centre between pixels on its row",
+        {"BlurCenter": [10.5, 20], "BlurLength": -6}, region=(8, 20, 14, 21)),
+    _dbw("zoom, length -6, centre between pixels on its row",
+         {"BlurCenter": [10.5, 20], "BlurLength": -6}, region=(8, 20, 14, 21)),
+    _db("zoom, pixeloffset 1, centre between pixels on its row",
+        {"BlurCenter": [10.5, 20], "BlurLength": 6, "pixeloffset": 1},
+        region=(8, 20, 14, 21)),
+    _db("zoom, centre between pixels on its row, past the middle",
+        {"BlurCenter": [10.6, 20], "BlurLength": 6}, region=(8, 20, 14, 21)),
     # Outside of its box, the reference's Source repeats its edges, which the
     # channels that are not blurred keep: RGB only
     _db("zoom, Source smaller than the format",
@@ -6405,6 +6456,22 @@ CASES += [
     _db("zoom, holdout red, length 6.1, pixeloffset -1, samples 3",
         {"BlurLength": 6.1, "BlurCenter": [10.4, 19.7], "pixeloffset": -1,
          "Samples": 3, "holdout": "rgba.red"}, input="hash_holdout"),
+    # a pixel closer to the centre than one step is its only sample, held or
+    # not: (10, 20) and (10, 21) are held, and kept (the four pixels around
+    # the centre; elsewhere, the row stop of the reference)
+    _db("zoom, holdout alpha, centre between pixels",
+        {"BlurLength": 6, "BlurCenter": [10.5, 20.5],
+         "holdout": "rgba.alpha"}, input="hash_holdout",
+        region=(10, 20, 12, 22)),
+    _db("zoom, holdout alpha, pixeloffset -2, centre between pixels",
+        {"BlurLength": 6, "BlurCenter": [10.5, 20.5], "pixeloffset": -2,
+         "holdout": "rgba.alpha"}, input="hash_holdout",
+        region=(10, 20, 12, 22)),
+    # (and black with Pixel Offset 1, held or not)
+    _db("zoom, holdout alpha, pixeloffset 1, centre between pixels",
+        {"BlurLength": 6, "BlurCenter": [10.5, 20.5], "pixeloffset": 1,
+         "holdout": "rgba.alpha"}, input="hash_holdout",
+        region=(10, 20, 12, 22)),
     # --- Up to the limit of 32768 samples per pixel (above it, the samples
     # are spread, by design; the reference has no limit)
     # Radial far from the centre: about 28000 and 30000 samples per pixel,
@@ -8215,6 +8282,40 @@ KNOWN = {
         ("DirBlur zoom, pixeloffset -5.5", None),
         ("DirBlur zoom, length -5, pixeloffset -10", None),
         ("DirBlur zoom, length -2, pixeloffset -10", None),
+        # - Zoom, on the row of a centre that is not on a whole pixel (a
+        #   horizontal ray): the reference gives the pixel just left of the
+        #   centre the Source value of the pixel nearest the centre (its own
+        #   up to half-way, that of the pixel to its right past it), whatever
+        #   the Length, its sign and the Pixel Offset. DirBlur2 treats it as
+        #   any pixel that close: with a positive Length it is its only
+        #   sample, black with a Pixel Offset of 1 or more, and with a
+        #   negative Length it is blurred. On the hash input, the Source is
+        #   (0.323, 0.621, 0.304) at (10, 20) and (0, 0.621, 0.391) at
+        #   (11, 20). With Length -6 and centre (10.5, 20), (10, 20) is
+        #   (0.323, 0.621, 0.304) in the reference and (0.263, 0.632, 0.609)
+        #   in DirBlur2, while (11, 20), as close to the centre, is
+        #   (0.328, 0.632, 0.464) in both. With Length 6 and Pixel Offset 1,
+        #   (10, 20) is (0.323, 0.621, 0.304) in the reference and black in
+        #   DirBlur2, and (11, 20) is black in both. With Length 6 and centre
+        #   (10.6, 20), (10, 20) is (0, 0.621, 0.391) in the reference and
+        #   its Source in DirBlur2: the default Length and Pixel Offset show
+        #   it too. The same at centres (10.4, 20), (10.9, 20) and (16.5, 15),
+        #   with Length -2, Pixel Offset -2, 0 and 1, with a Holdout, and in
+        #   DirBlurWrapper at Quality 1. It is not a tie-break: it holds off
+        #   the middle of the two pixels. On a vertical ray (centres
+        #   (10, 20.4), (10, 20.5) and (10, 20.6), Length 6 and -6, Pixel
+        #   Offset 0 and 1) and off the row (centres (10.5, 20.2) and
+        #   (10.5, 20.5)), the reference treats both pixels near the centre
+        #   as DirBlur2 does. It is a defect: on the row of the centre only,
+        #   and on one side of the centre only, a pixel takes the value of
+        #   another pixel.
+        ("DirBlur zoom, length -6, centre between pixels on its row", None),
+        ("DirBlurWrapper zoom, length -6, centre between pixels on its "
+         "row", None),
+        ("DirBlur zoom, pixeloffset 1, centre between pixels on its "
+         "row", None),
+        ("DirBlur zoom, centre between pixels on its row, past the "
+         "middle", None),
         # - With Zoom and a Holdout, the reference goes on smearing past the
         #   centre to replace held samples, and stops on the first row one
         #   pixel or more past the centre, so on a horizontal ray it never
@@ -8233,16 +8334,16 @@ KNOWN = {
         #   The case has one sample per pixel, so it is judged against the
         #   reference at Samples 100, in RGB (the alpha, not blurred, is the
         #   Quality difference above): DirBlur2 is at a distance of 0.762
-        #   (max, the same as the reference's) and 0.0785 (mean) from it,
-        #   the reference at Samples 1 at 0.762 and 0.0554. At Quality 3 the alpha of the shrunk image is
-        #   a box mean, and a box is free only if none of its columns is a
-        #   multiple of 5 and none of its rows is 4 modulo 5: about 84 % of
-        #   the shrunk pixels are held. The walk then often finds nothing
-        #   before DirBlur2's stop, one pixel past the centre, where the
-        #   reference's row stop lets it go on. For example, at (19, 19), G:
-        #   the reference 0.264, DirBlur2 0, the reference at Samples 100
-        #   0.383; in G, 28 pixels are 0 in DirBlur2 and above 0.1 in the
-        #   reference.
+        #   (max, the same as the reference's) and 0.0785 (mean) from it, the
+        #   reference at Samples 1 at 0.762 and 0.0554. At Quality 3 the alpha
+        #   of the shrunk image is a box mean, and a box is free only if none
+        #   of its columns is a multiple of 5 and none of its rows is 4 modulo
+        #   5: about 84 % of the shrunk pixels are held. The walk then often
+        #   finds nothing before DirBlur2's stop, one pixel past the centre,
+        #   where the reference's row stop lets it go on. For example, at
+        #   (19, 19), G: the reference 0.264, DirBlur2 0, the reference at
+        #   Samples 100 0.383; in G, 28 pixels are 0 in DirBlur2 and above 0.1
+        #   in the reference.
         ("DirBlur zoom, holdout alpha", None),
         ("DirBlur zoom, holdout red, samples 3", None),
         ("DirBlur zoom, holdout alpha, length 20", None),

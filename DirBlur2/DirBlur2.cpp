@@ -101,7 +101,8 @@ enum TypeEnum
     "left out, and the smear goes on towards the centre to replace them, and past it, but not more than one pixel " \
     "past the centre: the samples that are not replaced count as black. With a negative Length, the smear goes on " \
     "away from the centre, but not more than Length away from the pixel. A channel that the Source does not have " \
-    "holds nothing."
+    "holds nothing. With a positive Length, a pixel closer to the centre than one step is its only sample, held or " \
+    "not (see Pixel Offset)."
 #define kParamHoldoutOptionNone "None", "No holdout.", "none"
 #define kParamHoldoutOptionR "R", "The red channel of the Source.", "r"
 #define kParamHoldoutOptionG "G", "The green channel of the Source.", "g"
@@ -169,10 +170,12 @@ enum HoldoutEnum
 #define kParamPixelOffset "pixelOffset"
 #define kParamPixelOffsetLabel "Pixel Offset"
 #define kParamPixelOffsetHint "Zoom: the first samples of each pixel, as many as the whole part of this value, count " \
-    "as black (the pixels closer to the centre than one step are kept). A negative value adds as many samples " \
-    "before the pixel, on the other side from the centre (towards it with a negative Length); the mean is still " \
-    "divided by the number of samples without them, so the result can be brighter than the Source. With a " \
-    "holdout, they count as samples: the smear then takes as many more."
+    "as black. A negative value adds as many samples before the pixel, on the other side from the centre (towards " \
+    "it with a negative Length); the mean is still divided by the number of samples without them, so the result can " \
+    "be brighter than the Source. With a holdout, they count as samples: the smear then takes as many more. With a " \
+    "positive Length, a pixel closer to the centre than one step is its only sample, held or not: black with a " \
+    "value of 1 or more (but the pixel at the centre is kept), and otherwise the pixel, with no samples added. " \
+    "With a negative Length, it is blurred like the other pixels, except the pixel at the centre, which is kept."
 
 #ifdef OFX_EXTENSIONS_NATRON
 #define kParamProcessR kNatronOfxParamProcessR
@@ -702,12 +705,18 @@ private:
         // above kMaxSamples, the samples are spread over the whole length (0: 1 / samples apart)
         double spread = _s.spread;
         // towards the centre, not farther from it than the length: the samples stop before the centre (at the
-        // length exactly, that is floor(length * samples) of them); closer to the centre than one step (or at
-        // the centre), the pixel is kept
+        // length exactly, that is floor(length * samples) of them); closer to the centre than one step, the
+        // pixel is its only sample, which a Pixel Offset of 1 or more makes black, except at the centre: a
+        // negative Pixel Offset adds no samples to it, and the holdout does not apply (with a negative Length, the
+        // samples go away from the centre, and such a pixel, except the one at the centre, takes the walk below
+        // like the others)
         if ( (!_s.outward && (len <= _s.length)) || (len == 0.) ) {
             const double steps = len * _s.samples;
             n = (int)(std::min)( std::floor(steps), (double)kMaxSamples );
             if (n < 1) {
+                if ( (_s.skip > 0) && (len > 0.) ) {
+                    return 1; // black
+                }
                 add(sourcePixel(x, y), acc);
 
                 return 1;
