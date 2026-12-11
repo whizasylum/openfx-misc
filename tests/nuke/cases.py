@@ -6077,7 +6077,8 @@ CASES += [
     _db("radial, length 8, samples 3",
         dict(_DB_RAD, BlurLength=8, Samples=3, BlurCenter=[16.5, 16.5]),
         input="ramp"),
-    # The vertical line through a centre on a whole pixel (#560)
+    # The vertical line through a centre on a whole pixel (#560; the
+    # reference's turn of it is documented below, not copied)
     _db("radial, centre on a whole pixel",
         dict(_DB_RAD, BlurLength=20, BlurCenter=[16, 16])),
     _db("radial, centre on a whole pixel, length 2, PixelAspect 2",
@@ -8371,6 +8372,35 @@ KNOWN = {
         ("DirBlurWrapper zoom, length 13, Quality 2.7", None),
         ("DirBlurWrapper radial, length 20, Quality 2", None),
         ("DirBlurWrapper linear, Quality 2, samples 2", None),
+        # - Radial, on the vertical line through the centre (vx = 0, or vx
+        #   times PixelAspect = 0, but not at the centre): the reference
+        #   turns the pixel as if it were pi / 2 = 1.5708 pixels right of
+        #   that line. It takes vxs = pi / 2 in place of vx * PixelAspect, so
+        #   that the distance to the centre is r = sqrt(vy^2 + pi^2 / 4) and
+        #   the start angle atan(vy / (pi / 2)), not +-90 degrees; the samples
+        #   are at the centre plus r (cos, sin) of that angle plus k steps
+        #   (x divided by PixelAspect). For a pixel 10 rows above the centre,
+        #   r = 10.12 and the start angle is 81.1 degrees: its first sample,
+        #   which is the pixel itself everywhere else, reads the pixel 2
+        #   columns to the right (r cos = 1.57, rounded), and the whole column
+        #   is a seam. DirBlur2 turns that pixel from +-90 degrees, at its
+        #   distance |vy| (DirBlur2 had the rule from 8cdd8f9c, "the
+        #   reference's defaults, edges, region of definition and pixels",
+        #   until this change). It is a defect: a distance in pixels stands
+        #   for an angle, on one column only. Few samples: judged against the
+        #   reference at Samples 100, which has the rule too, DirBlur2 is at
+        #   max 0.268, mean 0.00904 from it (the reference at Samples 1:
+        #   0.0261, 0.00259) with centre (16, 16) and Length 20; 0.636,
+        #   0.0120 (0.072, 0.00898) with Length 2 and PixelAspect 2; 0.935,
+        #   0.0232 (0.224, 0.0155) with centre (16, 12), Length 30 and
+        #   Samples 2; and, at Quality 3 (centre (21, 41), column 7 of the
+        #   image made 3 times smaller), 0.5, 0.00608 (0.0255, 0.00356).
+        ("DirBlur radial, centre on a whole pixel", None),
+        ("DirBlur radial, centre on a whole pixel, length 2, PixelAspect "
+         "2", None),
+        ("DirBlur radial, centre on a whole pixel, length 30, samples "
+         "2", None),
+        ("DirBlurWrapper radial, length 20, Quality 3", None),
         # HistEQCImg, Mode Fraction: a brightness of 0 or less is shifted (the
         # same amount added to R, G and B, as our hint says), where the
         # reference outputs a grey that loses the colour; and a mask between

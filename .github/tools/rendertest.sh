@@ -2926,6 +2926,10 @@ tests=(
     # Source, which hostDemo cannot make, also at Quality 1): the shrunk region stays finite, black here
     "DirBlur2 Quality 2 Zoom infinite Source|net.sf.openfx.DirBlur2|filter|float|tol=0+mean=0,0,0,0||-i Source=rod:-2147483648,-2147483648,2147483647,2147483647 length=10 quality=2 --frames 0 --window 0,0,8,8"
     "DirBlur2 Quality 3 Linear infinite Source|net.sf.openfx.DirBlur2|filter|float|tol=0+mean=0,0,0,0||-i Source=rod:-2147483648,-2147483648,2147483647,2147483647 type=Linear length=10 quality=3 --frames 0 --window 0,0,8,8"
+    # Radial on the vertical line through the centre: a pixel there is its own first sample, as everywhere (Length
+    # 0.5, one sample: dirblur2q.pfm at (15, 21), green 15.5 / 64; turned as if pi / 2 pixels right of the line, it
+    # read (17, 21), green 17.5 / 64). x 16 is pixel 15 at the PAR 768/720
+    "DirBlur2 Radial centre column|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=0,0.2421875,0.4479167,1||-i Source=file:dirblur2q.pfm type=Radial length=0.5 center=16,15 --frames 0 --window 15,21,16,22"
     # DirBlur2Bare (obsolete): Quality only divides Length and Center, at full resolution: Length 0 is an
     # identity (DirBlur2 shrinks and enlarges, above), and Length 10 with Quality 2 takes 5 samples, the first one
     # black with Pixel Offset 1 (0.8; 10 samples would give 0.9)

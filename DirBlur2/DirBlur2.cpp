@@ -776,15 +776,13 @@ private:
             return zoom(x, y, holdout, acc);
         case eTypeRadial: {
             // the pixel is turned around the centre (counter-clockwise, y up, or clockwise), with x times Pixel
-            // Aspect; where x times Pixel Aspect is 0 (on the vertical line through the centre, but not at the
-            // centre), the pixel is turned as if it were pi / 2 to the right of that line.
-            // The pixel is turned in polar coordinates: its angle is the arc tangent of vy / vxs (half a turn more
-            // on the left of the centre, vx < 0: the distance is then negative), and a sample at the angle k step
-            // from it is at the distance times its cosine and sine from the centre.
+            // Aspect, in polar coordinates: its angle is the arc tangent of vy / vxs (half a turn more on the left
+            // of the centre, vx < 0: the distance is then negative; up or down on the vertical line through the
+            // centre), and a sample at the angle k step from it is at the distance times its cosine and sine from
+            // the centre.
             const double vy = y - _s.zcy;
             const double vx = x - _s.zcx;
-            const double vxp = vx * _s.pixelAspect;
-            const double vxs = ( (vxp == 0.) && ( (vy != 0.) || (vx != 0.) ) ) ? OFXS_PI / 2 : vxp;
+            const double vxs = vx * _s.pixelAspect;
             const double r = std::sqrt(vxs * vxs + vy * vy);
             const RadialSteps steps = radialSamples(_s.theta, _s.samples, r);
             double angle0 = 0.;
