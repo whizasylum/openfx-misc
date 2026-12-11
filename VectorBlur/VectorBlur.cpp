@@ -59,9 +59,8 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
     "multiplies the weights by a gaussian of the distance to the middle of the segment, of deviation Motion " \
     "Falloff times half the length of the segment.\n" \
     "With Normalize, a pixel that receives nothing (a hole, where the vectors point away from it) keeps the " \
-    "Source. A pixel of the format outside the Source counts as a still black pixel. A segment that goes beyond " \
-    "an edge of the format is cut 1.5 pixels beyond it, horizontally and vertically, and its weights sum to 1 " \
-    "over what is left, alike at the four edges."
+    "Source. A pixel of the format outside the Source counts as a still black pixel. A segment that goes beyond an " \
+    "edge of the format is cut at that edge, and its weights sum to 1 over what is left."
 
 #define kPluginIdentifier "net.sf.openfx.VectorBlur"
 // history:
@@ -249,9 +248,6 @@ static bool gIsMultiPlaneV2;
 
 // the longest segment, in pixels (for an infinite Source RoD)
 constexpr double kMaxReachPixels = 1e5;
-
-// a segment is cut this far (in pixels) beyond the edges of the format
-constexpr double kEdgeCut = 1.5;
 
 // a gaussian tap that weighs less than this (once the weights sum to 1) is left out
 constexpr double kMinGaussianWeight = 1e-7;
@@ -807,11 +803,11 @@ protected:
         }
     };
 
-    // A segment that goes beyond the format is cut 1.5 pixels beyond its edges, along both axes: its taps
-    // beyond the cut are left out, and its weights are divided by what is left of them (each tap weighs by the
-    // part of its piece of the segment within the cut), so that they sum to 1 over the cut segment. The cut is
-    // an interval of the axis the segment follows most: where the segment is within 1.5 pixels of the format
-    // along that axis and along the other one. The four edges are treated alike.
+    // A segment that goes beyond the format is cut at its edges, along both axes: its taps beyond the cut are
+    // left out, and its weights are divided by what is left of them (each tap weighs by the part of its piece
+    // of the segment within the format), so that they sum to 1 over the cut segment. The cut is an interval of
+    // the axis the segment follows most: where the segment is within the format along that axis and along the
+    // other one.
     EdgeCut edgeCut(int x,
                     int y,
                     double u,
@@ -829,15 +825,15 @@ protected:
         }
         const int n = e.alongX ? (_format.x2 - _format.x1) : (_format.y2 - _format.y1);
         const double centre = 0.5 + (e.alongX ? (x - _format.x1) : (y - _format.y1));
-        e.lo = -kEdgeCut - centre;
-        e.hi = n + kEdgeCut - centre;
+        e.lo = -centre;
+        e.hi = n - centre;
         // the other axis: the segment moves along it by slope per pixel of the main axis
         const double along = e.alongX ? u : v;
         const double slope = (along != 0.) ? (e.alongX ? v : u) / along : 0.;
         const int nOther = e.alongX ? (_format.y2 - _format.y1) : (_format.x2 - _format.x1);
         const double centreOther = 0.5 + (e.alongX ? (y - _format.y1) : (x - _format.x1));
-        const double loOther = -kEdgeCut - centreOther;
-        const double hiOther = nOther + kEdgeCut - centreOther;
+        const double loOther = -centreOther;
+        const double hiOther = nOther - centreOther;
         // (only the pixels of the format splat, so the pixel itself is within the cut on both axes)
         if (slope != 0.) {
             const double a = loOther / slope;

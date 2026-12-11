@@ -2514,19 +2514,19 @@ tests=(
     # VectorBlur, the cut at the four edges of the format: vectors of 12 (square) pixels, Normalize off (each
     # pixel is the sum of the weights it receives, so the cut's factor shows), 8 pixels at each edge. The four edges
     # are cut alike, so the left and right edges give the same mean, and so do the bottom and top edges. The PAL pixel
-    # aspect (768/720) makes the vectors along x 11.25 pixels long, hence the two means (1-D model: 0.6340, 0.7229,
-    # ..., 1.0236, mean 0.901684 along x; mean 0.896638 along y)
-    "VectorBlur cut at the left edge|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.901684,0.901684,0.901684,0.901684||-i Source=solid:1,1,1,1 -i UV=solid:-12,0,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform normalize=0 --frames 0 --window 0,100,8,101"
-    "VectorBlur cut at the right edge|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.901684,0.901684,0.901684,0.901684||-i Source=solid:1,1,1,1 -i UV=solid:12,0,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform normalize=0 --frames 0 --window 712,100,720,101"
-    "VectorBlur cut at the bottom edge|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.896638,0.896638,0.896638,0.896638||-i Source=solid:1,1,1,1 -i UV=solid:0,-12,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform normalize=0 --frames 0 --window 100,0,101,8"
-    "VectorBlur cut at the top edge|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.896638,0.896638,0.896638,0.896638||-i Source=solid:1,1,1,1 -i UV=solid:0,12,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform normalize=0 --frames 0 --window 100,568,101,576"
+    # aspect (768/720) makes the vectors along x 11.25 pixels long, hence the two means (a 1-D model of the cut:
+    # 0.993541 along x, 0.988438 along y)
+    "VectorBlur cut at the left edge|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.993541,0.993541,0.993541,0.993541||-i Source=solid:1,1,1,1 -i UV=solid:-12,0,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform normalize=0 --frames 0 --window 0,100,8,101"
+    "VectorBlur cut at the right edge|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.993541,0.993541,0.993541,0.993541||-i Source=solid:1,1,1,1 -i UV=solid:12,0,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform normalize=0 --frames 0 --window 712,100,720,101"
+    "VectorBlur cut at the bottom edge|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.988438,0.988438,0.988438,0.988438||-i Source=solid:1,1,1,1 -i UV=solid:0,-12,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform normalize=0 --frames 0 --window 100,0,101,8"
+    "VectorBlur cut at the top edge|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.988438,0.988438,0.988438,0.988438||-i Source=solid:1,1,1,1 -i UV=solid:0,12,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform normalize=0 --frames 0 --window 100,568,101,576"
     # The same along the other axis: diagonal vectors (12, 8) with Shutter Offset 0 (the segments start at their
     # pixel), whose other axis goes beyond the bottom, top, left or right edge, are cut there too, alike. A model of
-    # the cut gives a mean of 1.172440 for the bottom and top rows and 1.153088 for the left and right columns
-    "VectorBlur cut at the bottom edge, other axis|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=1.172440,1.172440,1.172440,1.172440||-i Source=solid:1,1,1,1 -i UV=solid:12,-8,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform shutterOffset=0 normalize=0 --frames 0 --window 100,0,101,8"
-    "VectorBlur cut at the top edge, other axis|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=1.172440,1.172440,1.172440,1.172440||-i Source=solid:1,1,1,1 -i UV=solid:12,8,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform shutterOffset=0 normalize=0 --frames 0 --window 100,568,101,576"
-    "VectorBlur cut at the left edge, other axis|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=1.153088,1.153088,1.153088,1.153088||-i Source=solid:1,1,1,1 -i UV=solid:-8,12,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform shutterOffset=0 normalize=0 --frames 0 --window 0,100,8,101"
-    "VectorBlur cut at the right edge, other axis|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=1.153088,1.153088,1.153088,1.153088||-i Source=solid:1,1,1,1 -i UV=solid:8,12,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform shutterOffset=0 normalize=0 --frames 0 --window 712,100,720,101"
+    # the cut gives a mean of 1.435415 for the bottom and top rows and 1.402928 for the left and right columns
+    "VectorBlur cut at the bottom edge, other axis|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=1.435415,1.435415,1.435415,1.435415||-i Source=solid:1,1,1,1 -i UV=solid:12,-8,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform shutterOffset=0 normalize=0 --frames 0 --window 100,0,101,8"
+    "VectorBlur cut at the top edge, other axis|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=1.435415,1.435415,1.435415,1.435415||-i Source=solid:1,1,1,1 -i UV=solid:12,8,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform shutterOffset=0 normalize=0 --frames 0 --window 100,568,101,576"
+    "VectorBlur cut at the left edge, other axis|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=1.402928,1.402928,1.402928,1.402928||-i Source=solid:1,1,1,1 -i UV=solid:-8,12,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform shutterOffset=0 normalize=0 --frames 0 --window 0,100,8,101"
+    "VectorBlur cut at the right edge, other axis|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=1.402928,1.402928,1.402928,1.402928||-i Source=solid:1,1,1,1 -i UV=solid:8,12,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform shutterOffset=0 normalize=0 --frames 0 --window 712,100,720,101"
     # Soft Lines at Motion Amount 0 (the default): every pixel is spread over 3 by 3, so it is no identity
     "VectorBlur Soft Lines at Motion Amount 0|net.sf.openfx.VectorBlur|general|float|notidentity+tol=1e-6+mean=0.111111,0.111111,0.111111,1||-i Source=file:kimpulse.pfm -i UV=none -i Mask=none softLines=1 --frames 0 --window 32,32,33,33"
     # a short gaussian segment far from its pixel (0.70 to 0.71 pixel above it, a deviation of 1.6e-3 pixel):

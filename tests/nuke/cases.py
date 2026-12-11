@@ -4752,8 +4752,8 @@ CASES += [
          ("VectorBlur2", {"scale": 1, "blur_inside": False}),
          (VECTORBLUR, {"motionAmount": [1, 1], "blurInside": 0}),
          nuke_post=_vb_forward("vb_rand"), **_VB_RAND_INSIDE),
-    # the edges: a segment is cut 1.5 pixels beyond them, and its weights sum
-    # to 1 over what is left; the reference weighs the segments that cross
+    # the edges: a segment is cut at them, and its weights sum to 1 over
+    # what is left; the reference weighs the segments that cross
     # the left and bottom edges asymmetrically, and the plug-in treats the
     # four edges alike and does not copy it (the maintainer's decision,
     # 2026-12-10), so the default is compared 5 pixels away from those two
@@ -4765,8 +4765,8 @@ CASES += [
          **dict(_VB_BLOCK, nuke_inputs=["vb_edges"],
                 clips={"Source": "vb_edges", "UV": "vb_edges"},
                 region=(5, 5, WIDTH, HEIGHT))),
-    # (at Motion Amount 2, the segments go beyond the right and top edges by
-    # more than 1.5 pixels, and those of the left edge reach x = 8)
+    # (at Motion Amount 2, the segments go beyond the right and top edges,
+    # and those of the left edge reach x = 8)
     case("VectorBlur2 uniform, scale 2, vb_edges",
          ("VectorBlur2", {"scale": 2, "blur_type": "uniform"}),
          (VECTORBLUR, {"motionAmount": [2, 2], "blurType": "Uniform"}),
@@ -4785,8 +4785,8 @@ CASES += [
                 clips={"Source": "vb_edges", "UV": "vb_edges"},
                 region=(9, 6, WIDTH, HEIGHT))),
     # Impulses on and near the left and right edges, vectors (12, 0): a
-    # segment that goes beyond an edge is cut 1.5 pixels beyond it, its
-    # weights summing to 1 over what is left
+    # segment that goes beyond an edge is cut there, its weights summing to 1
+    # over what is left
     # (from x = 12: at the left edge the reference differs, and the plug-in
     # does not copy it: the maintainer's decision, 2026-12-10)
     case("VectorBlur2 uniform, impulses at the edges",
@@ -4807,8 +4807,8 @@ CASES += [
          **dict(_VB_BLOCK, nuke_inputs=["vb_box_one"],
                 clips={"Source": "vb_box_one", "UV": "vb_box_one_u12"},
                 channels="rgba")),
-    # the gaussian (the default) at the edges: cut 1.5 pixels beyond them as
-    # the uniform weights are, each tap weighing by its part within the cut
+    # the gaussian (the default) at the edges: cut at them as the uniform
+    # weights are, each tap weighing by its part within the cut
     # (from 5 and 9 pixels: along the left and bottom edges the reference
     # differs, and the plug-in does not copy it: the maintainer's decision,
     # 2026-12-10)
@@ -4957,7 +4957,7 @@ CASES += [
          region=(4, 4, WIDTH - 4, HEIGHT - 4)),
 ]
 # VectorBlur2, one vector for the whole frame (as a camera move gives), on
-# vb_rand: diagonal vectors at the edges. A segment is cut 1.5 pixels beyond
+# vb_rand: diagonal vectors at the edges. A segment is cut at the edges of
 # the format along both axes: where it goes beyond the top edge along the
 # axis it does not follow most, its weights sum to 1 over the part that
 # stays within (the cases at offset 0 and at Motion Amount 2 fail without
@@ -6548,6 +6548,9 @@ KNOWN = {
         # along the edges while the inside blurs. The plug-in moves every
         # pixel alike, and a pixel that receives nothing keeps the Source
         # (with Normalize). These cases put vectors on or across the edges.
+        # The plug-in also cuts a segment at the edges of the format, where
+        # the reference cuts it 1.5 pixels beyond them (a constant of no
+        # documented meaning; the maintainer's decision on #542, 2026-12-11).
         ("VectorBlur2 uniform, vb_edges", None),
         ("VectorBlur2 uniform, scale 2, vb_edges", None),
         ("VectorBlur2 uniform, scale 1.3, vb_edges", None),
