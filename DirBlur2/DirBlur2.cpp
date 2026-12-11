@@ -49,7 +49,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
     "Blur the image along a direction (Linear), towards a centre (Zoom) or around a centre (Radial).\n" \
     "Each pixel of the output is the plain mean of point samples of the Source, each taken at the nearest pixel: " \
     "the samples start at the pixel and go one way only (against the direction for Linear, towards the centre " \
-    "for Zoom, without going past it, counter-clockwise around the centre for Radial). DirBlurOFX instead " \
+    "for Zoom, without going past it, counter-clockwise around the centre for Radial). DirBlur (Transform) instead " \
     "averages transformed copies of the whole image (translated, scaled or rotated), filtered, on both sides " \
     "of the pixel when Centered is checked.\n" \
     "Outside of the format, Linear reads the pixels of its edge; outside of the Source, it reads black, and so " \

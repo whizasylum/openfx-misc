@@ -321,7 +321,7 @@ grouping).
 * ConvolveCImg: Convolve the input by an arbitrary kernel image (e.g. an aperture shape, for bokeh effects), using the FFT.
 * DenoiseSharpen: Denoise and/or sharpen images using wavelet-based algorithms.
 * DilateCImg/ErodeCImg: Dilate/erode input stream by a rectangular structuring element of specified size and Neumann (a.k.a. nearest) boundary conditions.
-* DirBlurOFX: Directional blur.
+* DirBlur (Transform)OFX: Directional blur, the mean of transformed copies of the image.
 * DirBlur2OFX: Directional, zoom or radial blur: the mean of point samples of the image along a line, towards a centre or around it.
 * DirBlur2BareOFX (the inner step of DirBlur2OFX, not meant for direct use; the hosts that support the obsolete flag hide it; see DirBlur2OFX): the blur of DirBlur2OFX with Quality dividing Length and Center at full resolution.
 * Distance: Compute the distance from each pixel to the closest zero-valued pixel.
