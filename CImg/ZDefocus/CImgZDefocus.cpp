@@ -80,7 +80,6 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              Size and Maximum Size in canonical coordinates (an ellipse on non-square pixels);
 //              the Disc filter is an exact 2D kernel, antialiased by area (not row-separable);
 //              the defaults are Far = 0, Size 5, Maximum Size 10 and the Disc filter;
-//              the Blur Inside kernel is [0.126653, 0.746694, 0.126653] (it was [0.125, 0.75, 0.125]);
 //              the blur radii go in kernel levels, one slice per level (no Focus Slices parameter);
 //              the reference node's parameters: Math (8 options), Output (setup views), Show Image,
 //              Fill Foreground, Automatic Layer Spacing, Depth Layers, Layer Curve, Filter Type,
@@ -209,7 +208,7 @@ constexpr int kFilterShapeSize = 255;
 
 #define kParamBlurInside "blurInside"
 #define kParamBlurInsideLabel "Blur Inside"
-#define kParamBlurInsideHint "Slightly blur the pixels that the defocus does not blur (those in focus, within the Depth of Field or exactly at the focus plane, and those too close to the focus to be blurred), with a 3x3 separable kernel [0.1267, 0.7467, 0.1267] of variance 0.2533 (a standard deviation of about 0.5 pixel), the smallest blur that softens one-pixel edges."
+#define kParamBlurInsideHint "Slightly blur the pixels that the defocus does not blur (those in focus, within the Depth of Field or exactly at the focus plane, and those too close to the focus to be blurred), with the 3x3 separable binomial kernel [1/8, 3/4, 1/8] of variance 1/4 (a standard deviation of 0.5 pixel), the smallest blur that softens one-pixel edges."
 
 #define kParamBokehFilter "filterType"
 #define kParamBokehFilterLabel "Filter Type"
@@ -1394,10 +1393,9 @@ bladedBlur(CImg<cimgpix_t>& img,
     kernelBlur(img, filter.kernel(hx, hy, cx, cy), effect);
 }
 
-// The Blur Inside kernel: a separable [a, b, a] with a = 0.126653 and b = 1 - 2a, whatever the
-// aperture: a variance of 2a = 0.253306 (a standard deviation of 0.5033 pixel). It matches the
-// reference's renders of an in-focus impulse (0.557553, 0.094571 and 0.016041).
-constexpr float kInsideSide = 0.126653f;
+// The Blur Inside kernel: the separable binomial [a, b, a] with a = 1/8 and b = 1 - 2a = 3/4,
+// whatever the aperture: a variance of 2a = 1/4 (a standard deviation of 0.5 pixel).
+constexpr float kInsideSide = 0.125f;
 constexpr float kInsideCenter = 1.f - 2 * kInsideSide;
 
 // In-place "blur inside" of all channels of img (see kInsideCenter), at the render scale: a

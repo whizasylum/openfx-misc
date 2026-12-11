@@ -3025,11 +3025,11 @@ tests=(
     # 10*(0.3/0.1 - 1) = 20 pixels, the last level: 0.0010)
     "CImgZDefocus disparity offset|net.sf.cimg.CImgZDefocus|general|float|max=0.142642,0.142642,0.142642,1+tol=1e-5||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:0.3,0.3,0.3,1 -i Filter=none -i Mask=none depthType=4 useFocusPoint=0 focus=0.1 size=10 maxSize=20"
     # Blur Inside (on by default): an in-focus impulse gets the 3x3 kernel
-    # [0.126653, 0.746694, 0.126653]^2, whose center weight is 0.557553
-    "CImgZDefocus blur inside|net.sf.cimg.CImgZDefocus|general|float|max=0.557553,0.557553,0.557553,1+tol=1e-5||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=2"
+    # [1/8, 3/4, 1/8]^2, whose center weight is 0.5625
+    "CImgZDefocus blur inside|net.sf.cimg.CImgZDefocus|general|float|max=0.5625,0.5625,0.5625,1+tol=1e-6||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2,2,2,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=2"
     # Blur Inside blurs every pixel that the defocus does not blur: a pixel just out of focus
     # (radius 0.05, kernel level 0, which is not blurred) gets it too, as one in focus
-    "CImgZDefocus blur inside, slightly out of focus|net.sf.cimg.CImgZDefocus|general|float|max=0.557553,0.557553,0.557553,1+tol=1e-5||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2.01,2.01,2.01,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=2 size=10 maxSize=20"
+    "CImgZDefocus blur inside, slightly out of focus|net.sf.cimg.CImgZDefocus|general|float|max=0.5625,0.5625,0.5625,1+tol=1e-6||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:2.01,2.01,2.01,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=2 size=10 maxSize=20"
     # A disparity map with a focus of 0: the ratio disparity/focus is infinite, so every pixel with
     # a disparity above 0 is blurred by Maximum Size, the last level (4 of 4 at Maximum Size 2),
     # of radius r0 + (M - r0)^2/M = 1.2512 pixels: center weight 0.601671 (2 pixels: 0.1426)
@@ -3040,8 +3040,8 @@ tests=(
     # Level 0 of radius at most 1 is not blurred, and gets Blur Inside: with 5 layers and curve 0 at
     # Maximum Size 10, level 0 spans the blur radii up to (10 - 10/23)/5.5 = 1.74 and has the radius
     # 0.87, and a blur of 10*(1 - 1/1.0526316) = 0.5 is in it: the impulse gets the 3x3 kernel
-    # [0.126653, 0.746694, 0.126653]^2 (a Disc of that radius would leave it at 1)
-    "CImgZDefocus level 0 of radius 0.87|net.sf.cimg.CImgZDefocus|general|float|max=0.557553,0.557553,0.557553,1+tol=1e-5||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:1.0526316,1.0526316,1.0526316,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=10 maxSize=10 autoLayerSpacing=0 layers=5 layerCurve=0"
+    # [1/8, 3/4, 1/8]^2 (a Disc of that radius would leave it at 1)
+    "CImgZDefocus level 0 of radius 0.87|net.sf.cimg.CImgZDefocus|general|float|max=0.5625,0.5625,0.5625,1+tol=1e-6||--frames 0 -i Source=file:impulse.pfm -i Depth=solid:1.0526316,1.0526316,1.0526316,1 -i Filter=none -i Mask=none depthType=1 useFocusPoint=0 focus=1 size=10 maxSize=10 autoLayerSpacing=0 layers=5 layerCurve=0"
     # The Depth of Field is a dead zone, subtracted from the normalized defocus:
     # radius = Size*(|1 - d/d_f| - dof/2) = 10*(1.667 - 0.305) = 13.6 pixels, level 34 of 40, of
     # radius 13.904: center weight 0.00190 (without the depth of focus, 16.7 pixels, level 37:

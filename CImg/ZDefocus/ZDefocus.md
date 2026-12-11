@@ -148,11 +148,11 @@ of the depth of focus. A Depth of Field never adds blur, and the blur stays mono
 
 With **Blur Inside** (on by default: a small amount of blur is applied to the in-focus region),
 the pixels that the defocus does not blur (those with no blur, in the depth of focus or exactly
-at the focus, and those of an unblurred level 0, 6.2) get a fixed 3x3 separable kernel [a, b, a]
-= [0.126653, 0.746694, 0.126653], which matches the reference's renders of an in-focus impulse:
-a variance of 2a = 0.2533, i.e. a standard deviation of about 0.5 pixel, the smallest blur that
-softens one-pixel edges. So the sharpness stays monotonic in depth: no pixel near the focus is
-sharper than those in focus.
+at the focus, and those of an unblurred level 0, 6.2) get a fixed 3x3 separable binomial kernel
+[a, b, a] = [1/8, 3/4, 1/8]: a variance of 2a = 1/4, i.e. a standard deviation of 0.5 pixel, the
+smallest blur that softens one-pixel edges (the reference's in-focus blur is slightly stronger,
+7.3). So the sharpness stays monotonic in depth: no pixel near the focus is sharper than those in
+focus.
 
 Physically, the depth of field is the range where c is below an acceptable CoC c_max: in inverse
 depth it is symmetric, |1/z - 1/z_f| < c_max/(c_inf*z_f), and in depth it is asymmetric (more
@@ -721,7 +721,9 @@ renders do not (1.3).
 - **The reference's Blur Inside** blurs only the pixels whose blur is exactly 0 (in the depth of
   focus, or at the focus), and leaves those of level 0 with a blur up to about 0.43 sharp, a sharp
   band between the softened focus and the blurred background; ours blurs every pixel that the
-  defocus does not blur. It is a strict xfail in tests/nuke.
+  defocus does not blur. It is a strict xfail in tests/nuke. Its kernel is also slightly
+  stronger: its in-focus impulse gives the separable [0.126653, 0.746694, 0.126653] (a center
+  weight of 0.557553), ours the binomial [1/8, 3/4, 1/8] (0.5625).
 - **The reference's bloom**, with non-square pixels, counts its level 0 as its radius times the
   pixel aspect ratio (0.464 instead of 0.436 at 1.0667), its other levels do not; ours uses the
   level radius. It is a strict xfail in tests/nuke.

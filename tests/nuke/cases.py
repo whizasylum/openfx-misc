@@ -7515,13 +7515,22 @@ KNOWN = {
          "Channels)", None),
         # With Blur Inside, the reference softens the pixels whose blur is
         # exactly 0 (within the depth of field) with a kernel of about 0.5
-        # pixel, and leaves the pixels whose blur is up to about 0.43 pixel
+        # pixel (see the in-focus case below), and leaves the pixels whose blur is up to about 0.43 pixel
         # unblurred (the level-0 rule of #575). ZDefocusCImg applies the
         # Blur Inside kernel to every pixel that the defocus does not blur.
         # A defect: sharpness is not monotonic in depth, which makes a sharp
         # band between the softened focus and the blurred background.
         # Evidence: this case passed with the copy.
         ("ZDefocus2 blur inside, level 0 (ZDefocusCImg Blur Inside)", None),
+        # ZDefocusCImg's Blur Inside kernel is the separable binomial
+        # [1/8, 3/4, 1/8] (a variance of 1/4, a standard deviation of 0.5
+        # pixel; its center weight is 0.5625). The reference's in-focus
+        # impulse gives the separable [a, 1 - 2a, a] with a = 0.126653 (a
+        # variance of 0.253306; the center 0.557553 and the neighbours
+        # 0.094571 and 0.016041), which commit e36a0728 implemented (removed
+        # on review); it matched within 1e-5. The binomial differs by
+        # 4.95e-3 at the center; its bound twin (BOUNDS) passes just above.
+        ("ZDefocus2 blur inside, in focus (ZDefocusCImg Blur Inside)", None),
         # With non-square pixels, the reference's bloom counts its level 0
         # as R times the pixel aspect ratio (0.464 at PAR 1.0667, 0.436 at
         # PAR 1), and its other levels as R (probe p22). ZDefocusCImg uses
