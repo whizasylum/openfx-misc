@@ -158,6 +158,7 @@ ofxmisc_plugin(GodRays ID net.sf.openfx.GodRays COMPONENTS THREADS TRANSFORM3X3 
 ofxmisc_plugin(Grade ID net.sf.openfx.GradePlugin COMPONENTS THREADS)
 ofxmisc_plugin(HSVTool ID net.sf.openfx.HSVToolPlugin COMPONENTS THREADS LUT RECTANGLE_INTERACT)
 ofxmisc_plugin(HueCorrect ID net.sf.openfx.HueCorrect COMPONENTS THREADS LUT LINK_GL)
+ofxmisc_plugin(HueShift ID net.sf.openfx.HueShift COMPONENTS THREADS MULTIPLANE)
 ofxmisc_plugin(ImageStatistics ID net.sf.openfx.ImageStatistics COMPONENTS THREADS LUT RECTANGLE_INTERACT)
 ofxmisc_plugin(Invert ID net.sf.openfx.Invert COMPONENTS THREADS)
 ofxmisc_plugin(JoinViews ID net.sf.openfx.joinViewsPlugin COMPONENTS THREADS)

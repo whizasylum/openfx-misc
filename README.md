@@ -290,6 +290,7 @@ grouping).
 * HistEqCImg: Equalize the luminance histogram. 
 * HSVToolOFX: Adjust hue, saturation and brightness, or perform color replacement.
 * HueCorrectOFX: Apply hue-dependent color adjustments using lookup curves.
+* HueShiftOFX: Shift the hue and change the saturation in CIE XYZ space, with a single 3x3 matrix.
 * InvertOFX: Inverse the selected channels.
 * Log2LinOFX: Convert from/to the logarithmic space used by Cineon files
 * Math/AddOFX: Add a constant to the selected channels.

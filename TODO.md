@@ -47,7 +47,6 @@ Create OpenFX equivalents to the following Nuke nodes:
 - Channel group
   - *Copy*
 - Color group
-  - *HueShift*
   - *Sampler* (+sampler along a segment)
 - Filter group
   - *Defocus*
