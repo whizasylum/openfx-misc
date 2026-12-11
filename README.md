@@ -359,6 +359,7 @@ grouping).
 
 ### Merge
 
+* AddMixOFX: Add A and B, each weighted by a curve of the alpha of A.
 * ContactSheetOFX: Make a contact sheet from several inputs or frames.
 * CopyRectangleOFX: Copies a rectangle from the input A to the input B in output.
 * DissolveOFX: Weighted average of two inputs.

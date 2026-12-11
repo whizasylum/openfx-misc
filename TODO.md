@@ -51,6 +51,4 @@ Create OpenFX equivalents to the following Nuke nodes:
 - Filter group
   - *Defocus*
   - *Glow*
-- Merge group
-  - *AddMix*
 

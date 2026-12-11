@@ -121,6 +121,7 @@ endfunction()
 
 # Misc.ofx.bundle
 ofxmisc_plugin(Add ID net.sf.openfx.AddPlugin COMPONENTS THREADS)
+ofxmisc_plugin(AddMix ID net.sf.openfx.AddMix COMPONENTS THREADS)
 ofxmisc_plugin(AdjustRoD ID net.sf.openfx.AdjustRoDPlugin COMPONENTS THREADS)
 ofxmisc_plugin(Anaglyph ID net.sf.openfx.anaglyphPlugin COMPONENTS THREADS)
 ofxmisc_plugin(AppendClip ID net.sf.openfx.AppendClip COMPONENTS THREADS)
