@@ -1517,9 +1517,10 @@ clampSide(int* a,
 
 // The output is where the Source is, grown by UV Offset (by half its length times Motion Amount on each side,
 // moved along it by Shutter Offset, unless the Source covers the format), by Grow RoD, and by one pixel for Soft
-// Lines, each side rounded outwards. A side of the Source at or inside the format stays within it. The output stays within the format, unless the mix or a mask lets the Source
-// through. A Source entirely outside the format draws nothing: the output is empty, or the Source where it shows
-// through. Without a UV input, with UV Offset at zero and without Soft Lines, it is the Source's.
+// Lines, each side rounded outwards. A side of the Source at or inside the format stays within it. The output
+// stays within the format, unless the mix or a mask lets the Source through. A Source entirely outside the
+// format draws nothing: the output is empty, or the Source where it shows through. Without a UV input, with UV
+// Offset at zero and without Soft Lines, it is the Source's.
 bool
 VectorBlurPlugin::getRoD(double time,
                          OfxRectD* rod) const
