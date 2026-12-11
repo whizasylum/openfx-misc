@@ -6501,6 +6501,19 @@ KNOWN = {
         # one. vb_rand's small alphas make many short vectors: up to 0.43 in
         # the UVs output.
         ("VectorBlur2 blur_uv linear, output uvs, vb_rand", None),
+        # VectorBlur2, a Source entirely outside the format (the maintainer's
+        # decision on #542, 2026-12-11): nothing is drawn, since only the
+        # pixels within the format move. OFX defines the region of definition
+        # as the area the effect can fill (ofxImageEffect.h,
+        # kOfxImageEffectActionGetRegionOfDefinition): the plug-in's is empty,
+        # or the Source where the mix lets it through (-12, 8, -4, 24). The
+        # reference's is the column of the format next to the Source, grown
+        # along y (0, 5, 1, 27), and with the mix the Source's columns, grown
+        # along y (-12, 5, -4, 27), although nothing moves.
+        ("VectorBlur2 uv_offset 3 1, grow_bbox 2.4, Source outside the format, RoD",
+         None),
+        ("VectorBlur2 uv_offset 3 1, grow_bbox 2.4, mix 0.5, Source outside the format, RoD",
+         None),
         # Premult supports only RGBA: the host converts an RGB input to RGBA
         # (ofxClipPreferences.rst), with an alpha of 1 in hostDemo and Natron,
         # so Premult passes it through (issue #474); the reference gives black
