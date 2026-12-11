@@ -2872,19 +2872,20 @@ tests=(
     # The limit of 32768 samples per pixel, on Sources of zeros and ones (exact sums), just under and just over it
     # (above it, the samples are spread over the whole arc or length; the first 32768 samples alone would give
     # 0.5754, 0.2140 and 0.2991 in the three cap cases, and all the samples wanted 0.5406452, 0.2125103 and
-    # 0.2962963: the cap cases are pinned at 1e-7). Radial about 200 pixels from the centre (360, 288), Length
+    # 0.2962963: the cap cases are pinned at 1e-7). Radial about 200 pixels from the centre (360.53, 288.5), Length
     # 1000 (one pixel of arc apart divided by Samples): Samples 8, just under the limit; Samples 9, about 35000
     # wanted, 32768 spread over the arc (Samples 8.5 already reaches the limit)
-    "DirBlur2 Radial under the limit|net.sf.openfx.DirBlur2|filter|float|tol=1e-4+mean=0.5406408,0.5406408,0.5406408,1||-i Source=file:vstep.pfm type=Radial length=1000 samples=8 center=360,288 --frames 0 --window 558,286,562,290"
-    "DirBlur2 Radial cap|net.sf.openfx.DirBlur2|filter|float|tol=1e-7+mean=0.5406437,0.5406437,0.5406437,1||-i Source=file:vstep.pfm type=Radial length=1000 samples=9 center=360,288 --frames 0 --window 558,286,562,290"
+    "DirBlur2 Radial under the limit|net.sf.openfx.DirBlur2|filter|float|tol=1e-4+mean=0.5406408,0.5406408,0.5406408,1||-i Source=file:vstep.pfm type=Radial length=1000 samples=8 center=360.53333333333333,288.5 --frames 0 --window 558,286,562,290"
+    "DirBlur2 Radial cap|net.sf.openfx.DirBlur2|filter|float|tol=1e-7+mean=0.5406437,0.5406437,0.5406437,1||-i Source=file:vstep.pfm type=Radial length=1000 samples=9 center=360.53333333333333,288.5 --frames 0 --window 558,286,562,290"
     # Linear, Length 1000, up, on row 500 of the rows y >= 288 (below row 0, the format repeats it): Samples 32,
     # 32000 samples; Samples 33, 32768 spread over the length
     "DirBlur2 Linear under the limit|net.sf.openfx.DirBlur2|filter|float|tol=1e-4+mean=0.2125313,0.2125313,0.2125313,1||-i Source=file:vstep.pfm type=Linear length=1000 samples=32 angle=0 --frames 0 --window 358,500,362,501"
     "DirBlur2 Linear cap|net.sf.openfx.DirBlur2|filter|float|tol=1e-7+mean=0.2125244,0.2125244,0.2125244,1||-i Source=file:vstep.pfm type=Linear length=1000 samples=33 angle=0 --frames 0 --window 358,500,362,501"
-    # Zoom, 675 pixels right of the centre (canonical -400 at the PAR 1.0667), on the columns x < 200: Samples 48,
+    # Zoom, 675 pixels right of the centre (canonical -399.47 at the PAR 1.0667, the centre of pixel -375), on the
+    # columns x < 200: Samples 48,
     # 32400 samples; Samples 49, 32768 spread over the 675 pixels
-    "DirBlur2 Zoom under the limit|net.sf.openfx.DirBlur2|filter|float|tol=1e-4+mean=0.2962963,0.2962963,0.2962963,1||-i Source=file:hstep.pfm length=1000 samples=48 center=-400,288 --frames 0 --window 300,288,301,289"
-    "DirBlur2 Zoom cap|net.sf.openfx.DirBlur2|filter|float|tol=1e-7+mean=0.2962952,0.2962952,0.2962952,1||-i Source=file:hstep.pfm length=1000 samples=49 center=-400,288 --frames 0 --window 300,288,301,289"
+    "DirBlur2 Zoom under the limit|net.sf.openfx.DirBlur2|filter|float|tol=1e-4+mean=0.2962963,0.2962963,0.2962963,1||-i Source=file:hstep.pfm length=1000 samples=48 center=-399.46666666666667,288.5 --frames 0 --window 300,288,301,289"
+    "DirBlur2 Zoom cap|net.sf.openfx.DirBlur2|filter|float|tol=1e-7+mean=0.2962952,0.2962952,0.2962952,1||-i Source=file:hstep.pfm length=1000 samples=49 center=-399.46666666666667,288.5 --frames 0 --window 300,288,301,289"
     # The samples are summed in double precision: Linear, Length 100, Samples 128 (a step of 1/128, 12800 samples),
     # 16 bits, on 0.3 (19661 / 65535; a single-precision sum is not exact)
     "DirBlur2 short sums|net.sf.openfx.DirBlur2|filter|short|tol=1e-6+mean=0.3000076,0.3000076,0.3000076,0.3000076||-i Source=solid:0.3,0.3,0.3,0.3 type=Linear length=100 samples=128 --frames 0 --window 358,500,362,501"
@@ -2895,12 +2896,14 @@ tests=(
     # 1.0667)
     "DirBlur2 default positions|net.sf.openfx.DirBlur2|filter|float|value:center=320,240+value:target=480,240||-i Source=checker:32 --frames 0"
     # Pixel Offset 1: a pixel closer to the centre than one step is its own first sample, as any pixel, black (half
-    # a pixel from the centre), except at the centre, which has no direction, where it is kept (x 16 is pixel 15 at
-    # the PAR 768/720)
-    "DirBlur2 pixel offset near the centre|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=0,0,0,1||-i Source=solid:1,1,1,1 center=16,10.5 length=6 pixelOffset=1 --frames 0 --window 15,10,16,11"
-    "DirBlur2 pixel offset at the centre|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=1,1,1,1||-i Source=solid:1,1,1,1 center=16,10 length=6 pixelOffset=1 --frames 0 --window 15,10,16,11"
+    # a pixel from the centre), except at the centre, which has no direction, where it is kept (a pixel is sampled at
+    # its centre: x 8 is 7.5 pixels at the PAR 768/720, the centre of pixel 7, and y 10.5 that of row 10); at render
+    # scale 0.5, (16, 21) is the centre of pixel (7, 10), of the full-size pixels 14 and 15, 20 and 21
+    "DirBlur2 pixel offset near the centre|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=0,0,0,1||-i Source=solid:1,1,1,1 center=8,11 length=6 pixelOffset=1 --frames 0 --window 7,10,8,11"
+    "DirBlur2 pixel offset at the centre|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=1,1,1,1||-i Source=solid:1,1,1,1 center=8,10.5 length=6 pixelOffset=1 --frames 0 --window 7,10,8,11"
+    "DirBlur2 pixel offset at the centre scale 0.5|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=1,1,1,1||-i Source=solid:1,1,1,1 center=16,21 length=6 pixelOffset=1 --scale 0.5 --frames 0 --window 7,10,8,11"
     # Pixel Offset -2: the pixel near the centre gets its 2 added samples, as any pixel (3 samples divided by 1)
-    "DirBlur2 negative pixel offset near the centre|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=3,3,3,1||-i Source=solid:1,1,1,1 center=16,10.5 length=6 pixelOffset=-2 --frames 0 --window 15,10,16,11"
+    "DirBlur2 negative pixel offset near the centre|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=3,3,3,1||-i Source=solid:1,1,1,1 center=8,11 length=6 pixelOffset=-2 --frames 0 --window 7,10,8,11"
     # Pixel Offset at render scale 0.5: the same share of the samples is left out as at scale 1 (4 of 5)
     "DirBlur2 pixel offset scale 0.5|net.sf.openfx.DirBlur2|filter|float|mean=0.8,0.8,0.8,1||-i Source=solid:1,1,1,1 length=10 pixelOffset=2 --scale 0.5 --frames 0 --window 0,0,20,20"
     # Linear keeps the channels that are not blurred (alpha, by default): the ramp of dirblur2a.alpha.pfm, a mean
@@ -2915,7 +2918,7 @@ tests=(
     # to the centre at x = 20: every pixel up to one pixel past the centre is held, so the walk stops with no sample,
     # 0 (the held pixels end at x = 25, and the green beyond is not reached)
     "DirBlur2 negative pixel offset vertical|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=1.4,1.4,1.4,1||-i Source=solid:1,1,1,1 center=384,100 length=5 pixelOffset=-2 --frames 0 --window 360,300,361,301"
-    "DirBlur2 holdout horizontal stop|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=0,0,0,1||-i Source=file:dirblur2hw.pfm holdout=R center=21.3333333,24 length=5 --frames 0 --window 10,24,11,25"
+    "DirBlur2 holdout horizontal stop|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=0,0,0,1||-i Source=file:dirblur2hw.pfm holdout=R center=21.8666667,24.5 length=5 --frames 0 --window 10,24,11,25"
     # Quality 2, Length 0: the Source made 2 times smaller (each pixel the mean of 2 by 2 pixels: 0.5 for the
     # checker) and enlarged bilinearly, centred on both axes (the ramps come back unchanged, not moved by half a
     # pixel: 10.5 / 64 and 20.5 / 48 at pixel 10,20); Quality 3 by tiles, at render scale 1 and 0.5
@@ -2928,15 +2931,15 @@ tests=(
     "DirBlur2 Quality 2 Zoom infinite Source|net.sf.openfx.DirBlur2|filter|float|tol=0+mean=0,0,0,0||-i Source=rod:-2147483648,-2147483648,2147483647,2147483647 length=10 quality=2 --frames 0 --window 0,0,8,8"
     "DirBlur2 Quality 3 Linear infinite Source|net.sf.openfx.DirBlur2|filter|float|tol=0+mean=0,0,0,0||-i Source=rod:-2147483648,-2147483648,2147483647,2147483647 type=Linear length=10 quality=3 --frames 0 --window 0,0,8,8"
     # Radial on the vertical line through the centre: a pixel there is its own first sample, as everywhere (Length
-    # 0.5, one sample: dirblur2q.pfm at (15, 21), green 15.5 / 64; turned as if pi / 2 pixels right of the line, it
-    # read (17, 21), green 17.5 / 64). x 16 is pixel 15 at the PAR 768/720
-    "DirBlur2 Radial centre column|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=0,0.2421875,0.4479167,1||-i Source=file:dirblur2q.pfm type=Radial length=0.5 center=16,15 --frames 0 --window 15,21,16,22"
-    # Zoom, Length 5, Samples 10, on the grey 0.5 of dirblur2a.pfm (64x48 from 0, 0), centre far to the right on
+    # 0.5, one sample: dirblur2q.pfm at (7, 21), green 7.5 / 64; turned as if pi / 2 pixels right of the line, it
+    # read (9, 21), green 9.5 / 64). x 8 is the centre of pixel 7 at the PAR 768/720
+    "DirBlur2 Radial centre column|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=0,0.1171875,0.4479167,1||-i Source=file:dirblur2q.pfm type=Radial length=0.5 center=8,15.5 --frames 0 --window 7,21,8,22"
+    # Zoom, Length 5, Samples 7, on the grey 0.5 of dirblur2a.pfm (64x48 from 0, 0), centre far to the right on
     # row 24 and far above on column 10: the pixels 5 left of and 5 below the Source, (-5, 24) and (10, -5), read it
-    # with their last 5 of 50 samples (0.05, alpha 0: not blurred, outside of the Source); the region of definition
-    # holds them (it stopped 4 pixels from the Source on those sides)
-    "DirBlur2 Zoom region left|net.sf.openfx.DirBlur2|filter|float|bounds=-5,24,-4,25+tol=1e-6+mean=0.05,0.05,0.05,0||-i Source=file:dirblur2a.pfm -i Mask=none length=5 samples=10 center=213.3333333,24 --frames 0 --window -5,24,-4,25"
-    "DirBlur2 Zoom region bottom|net.sf.openfx.DirBlur2|filter|float|bounds=10,-5,11,-4+tol=1e-6+mean=0.05,0.05,0.05,0||-i Source=file:dirblur2a.pfm -i Mask=none length=5 samples=10 center=10.6666667,200 --frames 0 --window 10,-5,11,-4"
+    # with their last 3 of 35 samples (0.0428571, alpha 0: not blurred, outside of the Source); the region of
+    # definition holds them (it stopped 4 pixels from the Source on those sides)
+    "DirBlur2 Zoom region left|net.sf.openfx.DirBlur2|filter|float|bounds=-5,24,-4,25+tol=1e-6+mean=0.0428571,0.0428571,0.0428571,0||-i Source=file:dirblur2a.pfm -i Mask=none length=5 samples=7 center=213.8666667,24.5 --frames 0 --window -5,24,-4,25"
+    "DirBlur2 Zoom region bottom|net.sf.openfx.DirBlur2|filter|float|bounds=10,-5,11,-4+tol=1e-6+mean=0.0428571,0.0428571,0.0428571,0||-i Source=file:dirblur2a.pfm -i Mask=none length=5 samples=7 center=11.2,200.5 --frames 0 --window 10,-5,11,-4"
     # Linear, Length 5, Angle 270 (to the left), on dirblur2a.pfm (64x48 from 0, 0): the region grows by 6 pixels
     # (the length rounded down, plus one) along x and by 1 along y, as at any angle (it grew by 5 and 0, from Angle
     # - 270 degrees); the render window, the region clipped to the project, starts at 0, 0

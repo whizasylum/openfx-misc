@@ -160,8 +160,7 @@ enum HoldoutEnum
 #define kParamQualityHint "The blur is rendered on the Source made Quality times smaller (the whole part of this " \
     "value, at least 1: each pixel the mean of a square of Quality by Quality pixels, the pixels beyond the " \
     "Source being its edge pixels), then scaled back up (bilinearly): faster, but less sharp. Length and Center " \
-    "are divided by it, so the blur keeps its size and, within (Quality - 1) / 2 pixels up and to the right, its " \
-    "place. 1 is the best quality."
+    "are divided by it, so the blur keeps its size and its place. 1 is the best quality."
 #define kParamQualityBareHint "The whole part of this value (at least 1) divides Length for Linear and Zoom, and " \
     "the coordinates of Center for Zoom and Radial (the centre moves towards the origin), at full resolution: " \
     "the inner step of the Quality of DirBlur2OFX, the node to use."
@@ -337,7 +336,8 @@ enlargeReads(int x1,
 struct DirBlur2Settings
 {
     TypeEnum type = eTypeZoom;
-    double zcx = 0., zcy = 0.; // Zoom, Radial: the centre (divided by Quality), in pixels of the image being rendered
+    double zcx = 0., zcy = 0.; // Zoom, Radial: the centre (divided by Quality), in pixels of the image being rendered,
+                               // where pixel (x, y) is sampled at (x, y): its centre
     double dx = 0., dy = 1.; // Linear: the step for one sample per pixel (y up; x divided by Pixel Aspect)
     double pixelAspect = 1.; // negative: mirrored horizontally
     double pixelAspectSize = 1.; // its absolute value
@@ -1269,7 +1269,8 @@ DirBlur2Plugin::setupAndProcess(DirBlur2ProcessorBase &processor,
     const double q = shrinkFactor(time);
     const double pa = pixelAspect(time);
     const OfxPointD center = _center->getValueAtTime(time);
-    const double cx = center.x * args.renderScale.x / par; // pixel (x, y) is sampled at (x, y)
+    // the centre, from the bottom left corner of pixel (0, 0) (pixel x covers x to x + 1, its centre at x + 0.5)
+    const double cx = center.x * args.renderScale.x / par;
     const double cy = center.y * args.renderScale.y;
     s.type = (TypeEnum)_type->getValueAtTime(time);
     s.samples = samples(time);
@@ -1294,8 +1295,10 @@ DirBlur2Plugin::setupAndProcess(DirBlur2ProcessorBase &processor,
         s.dx = dx / pa;
         s.dy = dy;
     } else {
-        s.zcx = cx / q;
-        s.zcy = cy / q;
+        // divided by Quality (the image q times smaller: pixel i covers q i to q i + q), at the indices of the
+        // pixels whose centre it is
+        s.zcx = cx / q - 0.5;
+        s.zcy = cy / q - 0.5;
     }
     if (s.type == eTypeZoom) {
         s.outward = negative;
@@ -1510,8 +1513,8 @@ DirBlur2Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
 }
 
 // The region of the Source src (pixels of the image the blur is done on, at the render scale renderScale, Length lq
-// and the centre c in those pixels), grown: Linear by the length of the blur along each axis, rounded down, plus one
-// pixel; Zoom, with
+// and the centre c in those pixels, from the bottom left corner of pixel (0, 0)), grown: Linear by the length of the
+// blur along each axis, rounded down, plus one pixel; Zoom, with
 // the pixels around the centre, by the reach of the samples (see below), the same on every side; Radial to the box
 // of the circle around the centre through the farthest corner of the Source, plus one pixel. Length 0: the region
 // of the Source. A negative Length grows Linear and Radial as the positive one.
@@ -1558,12 +1561,13 @@ DirBlur2Plugin::blurRod(double time,
         r.x2 = (std::max)( src.x2, std::floor(c.x) + 2. ) + padX;
         r.y2 = (std::max)( src.y2, std::floor(c.y) + 2. ) + padY;
         if (_length->getValueAtTime(time) < 0.) {
-            // with a negative Length, at least the region of the reference: from the Source and the centre, by
-            // the length plus its whole part f, rounded outwards, one pixel less towards the bottom left and
-            // one more towards the top right
+            // with a negative Length, at least the region of the reference: from the Source and the centre
+            // (towards the bottom left, from c - 0.5, the index of the pixel whose centre it is), by the length
+            // plus its whole part f, rounded outwards, one pixel less towards the bottom left and one more
+            // towards the top right
             const double f = std::floor(lq);
-            r.x1 = (std::min)( r.x1, std::ceil( (std::min)(src.x1, c.x) - lq ) + 1. - f );
-            r.y1 = (std::min)( r.y1, std::ceil( (std::min)(src.y1, c.y) - lq ) + 1. - f );
+            r.x1 = (std::min)( r.x1, std::ceil( (std::min)(src.x1, c.x - 0.5) - lq ) + 1. - f );
+            r.y1 = (std::min)( r.y1, std::ceil( (std::min)(src.y1, c.y - 0.5) - lq ) + 1. - f );
             r.x2 = (std::max)( r.x2, std::floor( (std::max)(src.x2, c.x) + lq ) + f + 1. );
             r.y2 = (std::max)( r.y2, std::floor( (std::max)(src.y2, c.y) + lq ) + f + 1. );
         }

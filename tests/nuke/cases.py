@@ -5833,13 +5833,23 @@ _DB_VALUES = {"zoom": "Zoom", "radial": "Radial", "linear": "Linear",
               "rgba.alpha": "A", True: 1, False: 0}
 
 
-def _db_params(knobs):
-    """DirBlur2's params from the reference's knobs (positions in pixels)."""
+# Positions: the reference samples pixel (x, y) at (x, y), DirBlur2 at its
+# centre, (x + 0.5, y + 0.5) (OFX): the reference's BlurCenter and target
+# are DirBlur2's minus half a pixel. At a Quality q above 1, the reference
+# divides that position by q in the image q times smaller, which puts its
+# centre (q - 1) / 2 pixels up and to the right of DirBlur2's (documented
+# below); the cases of the options at Quality 3 shift by q / 2 = 1.5 pixels
+# instead, so that both blur the same image.
+def _db_params(knobs, shift=.5):
+    """DirBlur2's params from the reference's knobs (positions in pixels).
+
+    shift: what DirBlur2's positions add to the reference's, in pixels.
+    """
     params = {}
     for knob, value in knobs.items():
         if knob in ("BlurCenter", "target"):
             params["center" if knob == "BlurCenter" else "target"] = [
-                cx(value[0]), value[1]]
+                cx(value[0] + shift), value[1] + shift]
         elif knob == "BlurLayer":
             params.update(_DB_LAYERS[value])
         else:
@@ -5884,15 +5894,24 @@ _DB_EQUAL = ("defaults", "length 0,", "BlurLayer", "not blurred",
 # (full names: "radial, PixelAspect 0" and "linear, PixelAspect 0" are not
 # in it)
 _DB_EQUAL_NAMES = ("zoom, PixelAspect 0",)
+# The cases of the options at Quality 3, whose positions shift by 1.5 pixels
+# (see _db_params())
+_DB_Q3_OPTIONS = ("zoom, holdout alpha, Quality 3",
+                  "zoom, pixeloffset 2, Quality 3", "zoom, mix 0.5, Quality 3",
+                  "zoom, mask, Quality 3", "zoom, alpha not blurred, Quality 3",
+                  "zoom, alpha not blurred, Quality 3, RGB",
+                  "zoom, Source smaller than the format, Quality 3")
 
 
-def _db(name, knobs, node="DirBlur", **kwargs):
+def _db(name, knobs, node="DirBlur", shift=.5, **kwargs):
     """A DirBlur2Bare case: the reference's knobs, RGBA of "hash" compared.
 
     With few samples, the quality criterion instead (see _DB_QUALITY).
     The reference is its node `node`, whose name starts the case name:
     DirBlurWrapper compares DirBlur2 (_dbw).
     """
+    if name in _DB_Q3_OPTIONS:
+        shift = 1.5
     few = knobs.get("Samples", 1) <= _DB_FEW
     equal = (kwargs.get("compare") == "rod" or name.endswith("length 0")
              or any(e in name for e in _DB_EQUAL)
@@ -5901,23 +5920,24 @@ def _db(name, knobs, node="DirBlur", **kwargs):
         kwargs = dict(kwargs, quality=_DB_QUALITY)
     return case(node + " " + name, (node, knobs),
                 (DIRBLUR2_BARE if node == "DirBlur" else DIRBLUR2,
-                 _db_params(knobs)),
+                 _db_params(knobs, shift)),
                 **dict(dict(input="hash", channels="rgba"), **kwargs))
 
 
 def _db_rod(name, knobs, **kwargs):
     """A DirBlur2Bare case that compares the regions of definition (bbox).
 
-    Zoom's and Linear's may be larger than the reference's, never smaller
+    The region may be larger than the reference's, never smaller
     ("encloses"): DirBlur2 grows the Source by the reach of the samples, the
     same on every side, plus one pixel, where the reference's Zoom is one
     pixel smaller than that at the bottom left, even though its samples
     read the Source there, and its Linear is rounded to its own residues
-    (the maintainer's decisions of 2026-12-10 and 2026-12-11).
+    (the maintainer's decisions of 2026-12-10 and 2026-12-11); its Radial
+    box is that of the circle around its centre, half a pixel lower left
+    than DirBlur2's (see _db_params()).
     """
-    grows = not name.startswith("radial")
     return _db(name + ", RoD", knobs,
-               **dict(dict(compare="rod", tolerance=1e-6, encloses=grows),
+               **dict(dict(compare="rod", tolerance=1e-6, encloses=True),
                       **kwargs))
 
 
@@ -5939,9 +5959,10 @@ _DB_LIN = {"BlurType": "linear"}
 # DirBlur2's default Center and Target, (320, 240) and (480, 240), are
 # canonical: pixels (300, 240) and (450, 240) at the PAR of the tests, where
 # the reference's defaults are pixels (320, 240) and (480, 240). The reference
-# is set to ours, which stay at their defaults.
-_DB_DEFPOS = {"nuke_post": "n['BlurCenter'].setValue([300, 240])\n"
-                           "n['target'].setValue([450, 240])"}
+# is set to ours, which stay at their defaults, minus half a pixel (see
+# _db_params()).
+_DB_DEFPOS = {"nuke_post": "n['BlurCenter'].setValue([299.5, 239.5])\n"
+                           "n['target'].setValue([449.5, 239.5])"}
 _DB_RAD = {"BlurType": "radial"}
 _DB_C = {"BlurCenter": [10, 20]}
 # A Source larger than the format: the reference's input grown by AdjBBox 6
@@ -6019,7 +6040,8 @@ CASES += [
     _dbw("linear, length 9, angle 100, Quality 3",
          dict(_DB_LIN, BlurLength=9, BlurAngle=100, Quality=3)),
     # Quality 3 with each option: Holdout, Pixel Offset, mix and mask, a
-    # channel that is not blurred, a Source smaller than the format
+    # channel that is not blurred, a Source smaller than the format (the
+    # centre shifted by 1.5 pixels, see _db_params())
     # (RGB only: the alpha, not blurred, is the other documented difference)
     _dbw("zoom, holdout alpha, Quality 3",
          dict(_DB_C, BlurLength=6, holdout="rgba.alpha", Quality=3),
@@ -8448,6 +8470,43 @@ KNOWN = {
         ("DirBlur zoom, holdout alpha, centre between pixels", None),
         ("DirBlur zoom, holdout alpha, pixeloffset -2, centre between "
          "pixels", None),
+        # - Zoom and Radial at a Quality above 1: the reference places its
+        #   centre in pixel indices (pixel (x, y) sampled at (x, y)) and
+        #   divides that position by q, the whole part of Quality. Its
+        #   wrapper (DirBlurWrapper) then blurs the image q times smaller
+        #   around index C / q, whose pixel covers q (C / q) to q (C / q) + q
+        #   at full size: the blur is centred at C + q / 2 in OFX coordinates
+        #   (pixel x covers x to x + 1), (q - 1) / 2 pixels up and to the
+        #   right of the centre C + 0.5 it is given; its inner DirBlur alone
+        #   (DirBlur2Bare's reference) centres at C / q + 0.5, (q - 1) / (2 q)
+        #   pixels up and to the right of DirBlur2Bare's (C + 0.5) / q.
+        #   DirBlur2 centres the shrunk blur at the same place as the full
+        #   one: the centre c (OFX) divided by q, at the index c / q - 0.5 of
+        #   the image q times smaller (DirBlur2 had the reference's rule,
+        #   the index centre divided by q, from 8261bb3b for DirBlur2Bare and
+        #   3c4c43cb for DirBlur2, whose Quality hint said "within
+        #   (Quality - 1) / 2 pixels up and to the right", until this
+        #   change). It is a defect: a
+        #   lower Quality moves the blur. Few samples: judged against the
+        #   reference at Samples 100, at its own centre, with Length 13 and
+        #   centre (10, 20) DirBlur2 is at max 0.265, mean 0.01927 from it at
+        #   Quality 3 (the reference at the same Samples: 0.265, 0.01924);
+        #   with Length -6 at Quality 3.5, 0.211, 0.0274 (0.183, 0.0259);
+        #   DirBlur2Bare with Length 13 at Quality 2.7, 0.532, 0.0397 (0.297,
+        #   0.0369), with Radial, Length 20 and centre (16, 16) at Quality 2,
+        #   0.141, 0.0140 (0.0688, 0.00891). The cases of the options at
+        #   Quality 3 move their reference centre by the 1 pixel instead
+        #   (_DB_Q3_OPTIONS). The Radial region at Quality 3.5 follows the
+        #   centre: the reference's starts at (-14, -14) in DirBlurWrapper,
+        #   DirBlur2's at (-11, -11), 3 pixels inside (both end at (44, 44));
+        #   DirBlur2Bare's is (-32, -32, 43, 43), the reference's
+        #   (-33, -33, 44, 44), one pixel inside on every side.
+        ("DirBlurWrapper zoom, length 13, Quality 3", None),
+        ("DirBlurWrapper zoom, length -6, Quality 3.5", None),
+        ("DirBlur zoom, length 13, Quality 2.7", None),
+        ("DirBlur radial, length 20, Quality 2", None),
+        ("DirBlurWrapper radial, Quality 3.5, RoD", None),
+        ("DirBlur radial, Quality 3.5, RoD", None),
         # HistEQCImg, Mode Fraction: a brightness of 0 or less is shifted (the
         # same amount added to R, G and B, as our hint says), where the
         # reference outputs a grey that loses the colour; and a mask between
