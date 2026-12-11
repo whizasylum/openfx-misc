@@ -420,6 +420,32 @@ IMAGES = {
                      _HASH[2] + _HASH[2][3:]), _VB_ALPHA),
         "py": _uvblock_premult,
     },
+    # Black, defined in 8,8-24,24 only, inside a larger format: in OFX the
+    # hostDemo PAL project (a "rod:" input), in the reference WIDTH x HEIGHT.
+    # For the regions of definition of VectorBlur.
+    "vb_box": {
+        "nuke": ("0", "0", "0", "1"),
+        "ofx": "rod:%r,8,%r,24" % (8 * PAR, 24 * PAR),
+        "box": (8, 8, 24, 24),
+    },
+    # "vb_box" with its left side on the left edge of the format, and beyond
+    # it (the reference repeats the edge there: black)
+    "vb_box_left": {
+        "nuke": ("0", "0", "0", "1"),
+        "ofx": "rod:0,8,%r,24" % (24 * PAR),
+        "box": (0, 8, 24, 24),
+    },
+    "vb_box_beyond": {
+        "nuke": ("0", "0", "0", "1"),
+        "ofx": "rod:%r,8,%r,24" % (-4 * PAR, 24 * PAR),
+        "box": (-4, 8, 24, 24),
+    },
+    # "vb_box" entirely beyond the left edge of the format
+    "vb_box_outside": {
+        "nuke": ("0", "0", "0", "1"),
+        "ofx": "rod:%r,8,%r,24" % (-12 * PAR, -4 * PAR),
+        "box": (-12, 8, -4, 24),
+    },
     # All hues around the centre, the saturation growing with the radius,
     # going outside [0, 1] in the corners; r + g + b = 1.5; opaque.
     "hues": {
@@ -4867,6 +4893,65 @@ CASES += [
          **dict(_VB_ROD, input=None, nuke_inputs=["uvblock"],
                 clips={"Source": "uvblock", "UV": "uvblock"},
                 nuke_post=_vb_forward("uvblock"))),
+]
+# VectorBlur2 with one vector for every pixel (uv none, UV Offset with no
+# UV input), at Motion Amount 1: the region of definition (grown by half
+# the vector on each side, moved by Shutter Offset, and by grow_bbox; a side
+# on the edge of the format does not grow beyond it; the output stays within
+# the format unless the mix lets the Source through).
+_VB_CONST = ({"uv": "none", "uv_offset": [3, 1], "scale": 1},
+             {"uvOffset": [3, 1], "motionAmount": [1, 1]})
+
+
+def _vb_const(label, nuke=None, ofx=None, **kwargs):
+    """A VectorBlur2 case with the vector (3, 1) for every pixel."""
+    return case("VectorBlur2 uv_offset 3 1" + label,
+                ("VectorBlur2", dict(_VB_CONST[0], **(nuke or {}))),
+                (VECTORBLUR, dict(_VB_CONST[1], **(ofx or {}))), **kwargs)
+
+
+CASES += [
+    _vb_const(", RoD", **dict(_VB_ROD, input="vb_box")),
+    _vb_const(", offset 0, grow_bbox 2.4 1, RoD",
+              {"offset": 0, "grow_bbox": [2.4, 1]},
+              {"shutterOffset": 0, "growBbox": [2.4, 1]},
+              **dict(_VB_ROD, input="vb_box")),
+    _vb_const(", grow_bbox 2.4, RoD", {"grow_bbox": 2.4},
+              {"growBbox": [2.4, 2.4]}, **dict(_VB_ROD, input="vb_box")),
+    _vb_const(", Source on the left edge, RoD",
+              **dict(_VB_ROD, input="vb_box_left")),
+    _vb_const(", grow_bbox 2.4, Source beyond the left edge, RoD",
+              {"grow_bbox": 2.4}, {"growBbox": [2.4, 2.4]},
+              **dict(_VB_ROD, input="vb_box_beyond")),
+    _vb_const(", grow_bbox 2.4, mix 0.5, Source beyond the left edge, RoD",
+              {"grow_bbox": 2.4, "mix": .5}, {"growBbox": [2.4, 2.4], "mix": .5},
+              **dict(_VB_ROD, input="vb_box_beyond")),
+    _vb_const(", grow_bbox 2.4, Source outside the format, RoD",
+              {"grow_bbox": 2.4}, {"growBbox": [2.4, 2.4]},
+              **dict(_VB_ROD, input="vb_box_outside")),
+    _vb_const(", grow_bbox 2.4, mix 0.5, Source outside the format, RoD",
+              {"grow_bbox": 2.4, "mix": .5}, {"growBbox": [2.4, 2.4], "mix": .5},
+              **dict(_VB_ROD, input="vb_box_outside")),
+    # a Source that is the format does not grow
+    _vb_const(", grow_bbox 3, on the format, RoD", {"grow_bbox": 3},
+              {"growBbox": [3, 3]}, **dict(_VB_ROD, input="hash")),
+]
+# The same vector from a forward layer (the reference renders black with uv
+# none): the mask and the mix, and the channels (alpha not processed).
+IMAGES["vb_const_3_1"] = {"nuke": ("3", "1", "0", "1"),
+                          "py": lambda x, y: (3., 1., 0., 1.)}
+CASES += [
+    case("VectorBlur2 constant 3 1, masked, mix 0.5",
+         ("VectorBlur2", dict(MASKED, scale=1, mix=.5)),
+         (VECTORBLUR, {"motionAmount": [1, 1], "mix": .5}),
+         nuke_inputs=["hash", "mask"],
+         nuke_post=_vb_forward_expr("hash", "3", "1"),
+         clips={"Source": "hash", "UV": "vb_const_3_1", "Mask": "mask"}),
+    case("VectorBlur2 constant 3 1, channels rgb",
+         ("VectorBlur2", {"scale": 1, "channels": "rgb"}),
+         (VECTORBLUR, {"motionAmount": [1, 1], "NatronOfxParamProcessA": 0}),
+         nuke_inputs=["Aa"], nuke_post=_vb_forward_expr("Aa", "3", "1"),
+         clips={"Source": "Aa", "UV": "vb_const_3_1"}, channels="rgba"),
 ]
 # VectorBlur2, one vector for the whole frame (as a camera move gives), on
 # vb_rand: diagonal vectors at the edges. A segment is cut 1.5 pixels beyond
