@@ -187,7 +187,8 @@ enum BlurTypeEnum
 #define kParamMotionFalloff "motionFalloff"
 #define kParamMotionFalloffLabel "Motion Falloff"
 #define kParamMotionFalloffHint "Gaussian: the deviation of the gaussian, in half lengths of the segment (from 0.08, " \
-    "a sharp fall-off, to 1, a shallow one)."
+    "a sharp fall-off, to 1, a shallow one). Below 0.08, the gaussian is so narrow that nearly all the weight " \
+    "falls on the centre tap."
 
 #define kParamShutterOffset "shutterOffset"
 #define kParamShutterOffsetLabel "Shutter Offset"
