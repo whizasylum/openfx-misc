@@ -7452,19 +7452,27 @@ KNOWN = {
         ("Grade fringe on an inverted mask -0.5 to 1.5", twin(259, 3.0)),
         ("Exposure stops 1, fringe on an inverted mask", twin(259, 1.1)),
         ("Copy rgba, fringe on an inverted mask", twin(259, 3.9)),
-        # Reference defects that ZDefocusCImg does not copy: the
-        # reference's -depth gives the blur 2 - d (here 1.5 instead of
-        # 0.5) for a positive C, and its far=1, far=-0 and far=-1 put the
-        # pixels farther than the focus plane in front of it (contrary to
-        # their tooltips); ZDefocusCImg follows the tooltips
+        # Reference defects that ZDefocusCImg does not copy (it never
+        # did): the reference's -depth gives the blur 2 - d instead of d
+        # (in units of Size, d = |1 - C/w| the defocus of w = -v; here 1.5
+        # instead of 0.5) for a positive C, and its -depth, far=1, far=-0
+        # and far=-1 put the pixels farther than the focus plane in front
+        # of it (contrary to their tooltips; the sign of the defocus is
+        # swapped, in its setup views and in its renders, ZDefocus.md 1.3);
+        # ZDefocusCImg follows the tooltips
         ("ZDefocus2 -depth, C 0.5, Z -1 (ZDefocusCImg -Depth)", None),
         ("ZDefocus2 far=1, C 0.5, split depth (ZDefocusCImg Far = 1)", None),
         # The reference's Layer Setup does not show the layers that its
         # renders use: it rounds the blur to N - 1 even steps of the
         # square root of the radius (49 by default), where its renders
         # blur with the N levels that ZDefocusCImg decodes (2.1 of
-        # ZDefocus.md). ZDefocusCImg shows the levels it renders, as the
-        # option's tooltip says.
+        # ZDefocus.md). The radius it shows is about
+        # r0 + M*((j + e)/(N - 1))^2, with j an integer, r0 = 10/23,
+        # M = Maximum Size - r0 and e between 0.04 and 0.10 (fitted on
+        # these cases, no exact rule found): at Maximum Size 40 it shows
+        # 9.18, 9.96 and 10.77 where its renders use the levels 9.33,
+        # 10.09 and 10.88. ZDefocusCImg never copied it: it shows the
+        # levels it renders, as the option's tooltip says.
         ("ZDefocus2 layer setup (ZDefocusCImg Layer Setup)", None),
         ("ZDefocus2 layer setup, 10 layers, curve 0.5 "
          "(ZDefocusCImg Layer Setup, Layer Curve)", None),
@@ -7512,14 +7520,19 @@ KNOWN = {
          None),
         ("ZDefocus2 image, use input channels (ZDefocusCImg Use Input "
          "Channels)", None),
-        # With Blur Inside, the reference softens the pixels whose blur is
-        # exactly 0 (within the depth of field) with a kernel of about 0.5
-        # pixel (see the in-focus case below), and leaves the pixels whose blur is up to about 0.43 pixel
-        # unblurred (the level-0 rule of #575). ZDefocusCImg applies the
-        # Blur Inside kernel to every pixel that the defocus does not blur.
-        # A defect: sharpness is not monotonic in depth, which makes a sharp
-        # band between the softened focus and the blurred background.
-        # Evidence: this case passed with the copy.
+        # With Blur Inside, the reference softens only the pixels whose blur
+        # is exactly 0 (within the depth of field, or at the focus) with a
+        # kernel of about 0.5 pixel (see the in-focus case below), and
+        # leaves the other pixels of level 0, which the defocus does not
+        # blur, sharp: those with a blur above 0 and below the first step
+        # boundary of the kernel levels (about r0 = 10/23 = 0.435 pixel
+        # with the automatic spacing). Commit 4ada054b implemented that
+        # rule (the Blur Inside kernel on the in-focus pixels only), with
+        # which this case passed; commit 17e692ac removed it. ZDefocusCImg
+        # applies the Blur Inside kernel to every pixel that the defocus
+        # does not blur. A defect: sharpness is not monotonic in depth,
+        # which makes a sharp band between the softened focus and the
+        # blurred background.
         ("ZDefocus2 blur inside, level 0 (ZDefocusCImg Blur Inside)", None),
         # ZDefocusCImg's Blur Inside kernel is the separable binomial
         # [1/8, 3/4, 1/8] (a variance of 1/4, a standard deviation of 0.5
