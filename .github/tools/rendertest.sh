@@ -383,6 +383,8 @@ pfm("dirblur2a.alpha.pfm", 64, 48, lambda x, y, c: (x + 0.5) / 64., 1)
 # dirblur2hw.pfm: 48x48 PF, red 1 for 5 <= x < 25 (held by a Holdout on R), green 0.5 for x >= 25, blue 0 (for
 # DirBlur2's Holdout walk along a horizontal ray)
 pfm("dirblur2hw.pfm", 48, 48, lambda x, y, c: (1. if 5 <= x < 25 else 0., 0.5 if x >= 25 else 0., 0.)[c])
+# dirblur2q.pfm: 64x48 PF, red a one-pixel checker, green (x + 0.5) / 64, blue (y + 0.5) / 48 (for DirBlur2's Quality)
+pfm("dirblur2q.pfm", 64, 48, lambda x, y, c: (float((x + y) % 2), (x + 0.5) / 64., (y + 0.5) / 48.)[c])
 EOF2
 
 # check REPORT DEPTH EXPECT [CLIP=CRC32...]: check the --report JSON file of a
@@ -2907,6 +2909,17 @@ tests=(
     # 0 (the held pixels end at x = 25, and the green beyond is not reached)
     "DirBlur2 negative pixel offset vertical|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=1.4,1.4,1.4,1||-i Source=solid:1,1,1,1 center=384,100 length=5 pixelOffset=-2 --frames 0 --window 360,300,361,301"
     "DirBlur2 holdout horizontal stop|net.sf.openfx.DirBlur2|filter|float|tol=1e-6+mean=0,0,0,1||-i Source=file:dirblur2hw.pfm holdout=R center=21.3333333,24 length=5 --frames 0 --window 10,24,11,25"
+    # Quality 2, Length 0: the Source made 2 times smaller (each pixel the mean of 2 by 2 pixels: 0.5 for the
+    # checker) and enlarged bilinearly, centred on both axes (the ramps come back unchanged, not moved by half a
+    # pixel: 10.5 / 64 and 20.5 / 48 at pixel 10,20); Quality 3 by tiles, at render scale 1 and 0.5
+    "DirBlur2 Quality 2 centred|net.sf.openfx.DirBlur2|filter|float|notidentity+tol=1e-6+mean=0.5,0.1640625,0.4270833,1||-i Source=file:dirblur2q.pfm length=0 quality=2 --frames 0 --window 10,20,11,21"
+    "DirBlur2 Quality 3 tile|net.sf.openfx.DirBlur2|filter|float|nonconst+tile||-i Source=checker:4 length=20 quality=3 center=100,80 --frames 0 --window 90,60,150,110"
+    "DirBlur2 Quality 3 tile off the grid|net.sf.openfx.DirBlur2|filter|float|nonconst+tile||-i Source=checker:4 length=20 quality=3 center=100,80 --frames 0 --window 91,61,150,110"
+    "DirBlur2 Quality 3 Linear tile scale 0.5|net.sf.openfx.DirBlur2|filter|float|nonconst+tile||-i Source=checker:4 type=Linear length=30 angle=30 quality=3 --scale 0.5 --frames 0 --window 0,0,60,50"
+    # An infinite Source at Quality 2 and 3 (Zoom and Linear: with Radial or a Holdout, Zoom reads the whole
+    # Source, which hostDemo cannot make, also at Quality 1): the shrunk region stays finite, black here
+    "DirBlur2 Quality 2 Zoom infinite Source|net.sf.openfx.DirBlur2|filter|float|tol=0+mean=0,0,0,0||-i Source=rod:-2147483648,-2147483648,2147483647,2147483647 length=10 quality=2 --frames 0 --window 0,0,8,8"
+    "DirBlur2 Quality 3 Linear infinite Source|net.sf.openfx.DirBlur2|filter|float|tol=0+mean=0,0,0,0||-i Source=rod:-2147483648,-2147483648,2147483647,2147483647 type=Linear length=10 quality=3 --frames 0 --window 0,0,8,8"
     # SupportExt#185: with Mix < 1 and no mask, the RoD of TransformMasked and CornerPinMasked was the
     # transformed one, without the source, which the output blends with, and the RoI did not fetch
     # the source under the output. Translated by 200 (187.5 pixels at the PAR 768/720), the output is
