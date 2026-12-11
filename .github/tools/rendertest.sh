@@ -2506,28 +2506,27 @@ tests=(
     "VectorBlur gaussian Blur UV Soft Lines tile|net.sf.openfx.VectorBlur|general|float|nonconst+tile||-i Source=checker:8 -i UV=ramp -i Mask=none motionAmount=40,20 alpha=3 blurUV=Linear softLines=1 --frames 0 --window 100,100,300,250"
     "VectorBlur Blur UV UVs tile|net.sf.openfx.VectorBlur|general|float|nonconst+tile||-i Source=checker:8 -i UV=checker:8 -i Mask=none uvOffset=6,0 motionAmount=2,2 blurUV=Uniform output=1 --frames 0 --window 105,101,305,251"
     # VectorBlur, a Source of 360x288 pixels (the view's size) in the 720x576 format, vectors (12, 0): the pixels
-    # of the format right of the Source are still black pixels of weight 1, so the segments that reach them fade
-    # (0.2683, 0.2174, 0.1589, 0.0909, 0.0110, then 0); and the segments are cut at the format's edges, not at the
-    # Source's, so a checker just inside the Source's right edge keeps the taps beyond it
-    "VectorBlur still pixels outside the Source|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.062205,0.062205,0.062205,0.062205||--views=main:384x288 -i Source=solid:1,1,1,1 -i UV=solid:12,0,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform growBbox=16,0 --frames 0 --window 360,100,372,101"
-    "VectorBlur cut at the format's edges|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.270164,0.270164,0.270164,0.270164||--views=main:384x288 -i Source=checker:8 -i UV=solid:12,0,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform growBbox=16,0 --frames 0 --window 350,100,360,101"
+    # of the format right of the Source are still black pixels of weight 1, so the segments that reach them fade; and
+    # the segments are cut at the format's edges, not at the Source's, so a checker just inside the Source's right edge
+    # keeps the taps beyond it (the means of a 1-D model of the rows)
+    "VectorBlur still pixels outside the Source|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.088286,0.088286,0.088286,0.088286||--views=main:384x288 -i Source=solid:1,1,1,1 -i UV=solid:12,0,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform growBbox=16,0 --frames 0 --window 360,100,372,101"
+    "VectorBlur cut at the format's edges|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.262945,0.262945,0.262945,0.262945||--views=main:384x288 -i Source=checker:8 -i UV=solid:12,0,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform growBbox=16,0 --frames 0 --window 350,100,360,101"
     # VectorBlur, the cut at the four edges of the format: vectors of 12 (square) pixels, Normalize off (each
     # pixel is the sum of the weights it receives, so the cut's factor shows), 8 pixels at each edge. The four edges
     # are cut alike, so the left and right edges give the same mean, and so do the bottom and top edges. The PAL pixel
-    # aspect (768/720) makes the vectors along x 11.25 pixels long, hence the two means (1-D model: 1.5028, 0.5917,
-    # ..., 1.0236, mean 0.926275 along x; 1.5104, 0.5937, ..., 1.0381, mean 0.920076 along y)
-    "VectorBlur cut at the left edge|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.926275,0.926275,0.926275,0.926275||-i Source=solid:1,1,1,1 -i UV=solid:-12,0,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform normalize=0 --frames 0 --window 0,100,8,101"
-    "VectorBlur cut at the right edge|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.926275,0.926275,0.926275,0.926275||-i Source=solid:1,1,1,1 -i UV=solid:12,0,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform normalize=0 --frames 0 --window 712,100,720,101"
-    "VectorBlur cut at the bottom edge|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.920076,0.920076,0.920076,0.920076||-i Source=solid:1,1,1,1 -i UV=solid:0,-12,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform normalize=0 --frames 0 --window 100,0,101,8"
-    "VectorBlur cut at the top edge|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.920076,0.920076,0.920076,0.920076||-i Source=solid:1,1,1,1 -i UV=solid:0,12,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform normalize=0 --frames 0 --window 100,568,101,576"
+    # aspect (768/720) makes the vectors along x 11.25 pixels long, hence the two means (1-D model: 0.6340, 0.7229,
+    # ..., 1.0236, mean 0.901684 along x; mean 0.896638 along y)
+    "VectorBlur cut at the left edge|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.901684,0.901684,0.901684,0.901684||-i Source=solid:1,1,1,1 -i UV=solid:-12,0,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform normalize=0 --frames 0 --window 0,100,8,101"
+    "VectorBlur cut at the right edge|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.901684,0.901684,0.901684,0.901684||-i Source=solid:1,1,1,1 -i UV=solid:12,0,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform normalize=0 --frames 0 --window 712,100,720,101"
+    "VectorBlur cut at the bottom edge|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.896638,0.896638,0.896638,0.896638||-i Source=solid:1,1,1,1 -i UV=solid:0,-12,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform normalize=0 --frames 0 --window 100,0,101,8"
+    "VectorBlur cut at the top edge|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=0.896638,0.896638,0.896638,0.896638||-i Source=solid:1,1,1,1 -i UV=solid:0,12,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform normalize=0 --frames 0 --window 100,568,101,576"
     # The same along the other axis: diagonal vectors (12, 8) with Shutter Offset 0 (the segments start at their
     # pixel), whose other axis goes beyond the bottom, top, left or right edge, are cut there too, alike. A model of
-    # the cut gives a mean of 1.262378 for the bottom and top rows and 1.243908 for the left and right columns
-    # (without the cut along the other axis: 1.116235 and 1.115885)
-    "VectorBlur cut at the bottom edge, other axis|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=1.262378,1.262378,1.262378,1.262378||-i Source=solid:1,1,1,1 -i UV=solid:12,-8,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform shutterOffset=0 normalize=0 --frames 0 --window 100,0,101,8"
-    "VectorBlur cut at the top edge, other axis|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=1.262378,1.262378,1.262378,1.262378||-i Source=solid:1,1,1,1 -i UV=solid:12,8,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform shutterOffset=0 normalize=0 --frames 0 --window 100,568,101,576"
-    "VectorBlur cut at the left edge, other axis|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=1.243908,1.243908,1.243908,1.243908||-i Source=solid:1,1,1,1 -i UV=solid:-8,12,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform shutterOffset=0 normalize=0 --frames 0 --window 0,100,8,101"
-    "VectorBlur cut at the right edge, other axis|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=1.243908,1.243908,1.243908,1.243908||-i Source=solid:1,1,1,1 -i UV=solid:8,12,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform shutterOffset=0 normalize=0 --frames 0 --window 712,100,720,101"
+    # the cut gives a mean of 1.172440 for the bottom and top rows and 1.153088 for the left and right columns
+    "VectorBlur cut at the bottom edge, other axis|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=1.172440,1.172440,1.172440,1.172440||-i Source=solid:1,1,1,1 -i UV=solid:12,-8,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform shutterOffset=0 normalize=0 --frames 0 --window 100,0,101,8"
+    "VectorBlur cut at the top edge, other axis|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=1.172440,1.172440,1.172440,1.172440||-i Source=solid:1,1,1,1 -i UV=solid:12,8,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform shutterOffset=0 normalize=0 --frames 0 --window 100,568,101,576"
+    "VectorBlur cut at the left edge, other axis|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=1.153088,1.153088,1.153088,1.153088||-i Source=solid:1,1,1,1 -i UV=solid:-8,12,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform shutterOffset=0 normalize=0 --frames 0 --window 0,100,8,101"
+    "VectorBlur cut at the right edge, other axis|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=1.153088,1.153088,1.153088,1.153088||-i Source=solid:1,1,1,1 -i UV=solid:8,12,0,1 -i Mask=none motionAmount=1,1 blurType=Uniform shutterOffset=0 normalize=0 --frames 0 --window 712,100,720,101"
     # Soft Lines at Motion Amount 0 (the default): every pixel is spread over 3 by 3, so it is no identity
     "VectorBlur Soft Lines at Motion Amount 0|net.sf.openfx.VectorBlur|general|float|notidentity+tol=1e-6+mean=0.111111,0.111111,0.111111,1||-i Source=file:kimpulse.pfm -i UV=none -i Mask=none softLines=1 --frames 0 --window 32,32,33,33"
     # a short gaussian segment far from its pixel (0.70 to 0.71 pixel above it, a deviation of 1.6e-3 pixel):

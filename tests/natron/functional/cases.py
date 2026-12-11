@@ -536,9 +536,10 @@ def vector_blur_source_inside_format(app):
     A Constant 1 cropped to x = 20..76, y = 100..140 (Crop 2, Reformat off, Black Outside on: the
     Crop's output is black at x = 19 and y = 99, and 1 from x = 20), moved by 12 pixels along x
     (UV Offset): the pixels of the format left of the Source are still black pixels of weight 1,
-    and the segments are cut at the format's edges, not at the Source's, so x = 14 to 19 fade
-    from 1/25 to 11/35, the reference host's values. With the still pixels left out, x = 14 to 18
-    would be 1; with the cut at the Source's edges, x = 14 to 16 would receive nothing.
+    the black column x = 19 of the Source moves like the others, and the segments are cut at the
+    format's edges, not at the Source's, so x = 14 to 20 fade from 1/27 to 13/15. With the still
+    pixels left out, x = 14 to 18 would be 1; with the cut at the Source's edges, x = 14 to 16
+    would receive nothing.
 
     The same below the Source, moved by 12 pixels along y: y = 94 to 99 of column 48 get the
     same values, since the plug-in treats both axes alike (not measured on the reference host).
@@ -560,7 +561,7 @@ def vector_blur_source_inside_format(app):
     set_option(node, "blurType", "uniform")
     stats = create(app, STATISTICS, 1)
     connect(stats, node)
-    expected = (1. / 25, 3. / 27, 5. / 29, 7. / 31, 9. / 33, 11. / 35, 1.)
+    expected = (1. / 27, 3. / 29, 5. / 31, 7. / 33, 9. / 35, 11. / 13, 13. / 15)
     for offset, pixels in (((12., 0.), [(x, 120) for x in range(14, 21)]),
                            ((0., 12.), [(48, y) for y in range(94, 101)])):
         param(node, "uvOffset").set(*offset)

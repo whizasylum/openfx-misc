@@ -58,10 +58,10 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
     "segment in it, on the line of the vector, shared between the two nearest pixels of the other axis. Gaussian " \
     "multiplies the weights by a gaussian of the distance to the middle of the segment, of deviation Motion " \
     "Falloff times half the length of the segment.\n" \
-    "Within the format, the pixels on the left and right edges of the Source do not move horizontally, and those " \
-    "on the bottom and top edges do not move vertically. A pixel of the format outside the Source counts as a " \
-    "still black pixel. A segment that goes beyond an edge of the format is cut 1.5 pixels beyond it, " \
-    "horizontally and vertically, and its weights sum to 1 over what is left, alike at the four edges."
+    "With Normalize, a pixel that receives nothing (a hole, where the vectors point away from it) keeps the " \
+    "Source. A pixel of the format outside the Source counts as a still black pixel. A segment that goes beyond " \
+    "an edge of the format is cut 1.5 pixels beyond it, horizontally and vertically, and its weights sum to 1 " \
+    "over what is left, alike at the four edges."
 
 #define kPluginIdentifier "net.sf.openfx.VectorBlur"
 // history:
@@ -540,7 +540,7 @@ protected:
     VectorChannel _u, _v, _alpha;
     VectorBlurSettings _s;
     bool _process[4];
-    OfxRectI _scatterArea; // the Source within the format, in pixels; the pixels on its edges do not move across them
+    OfxRectI _scatterArea; // the Source within the format, in pixels: the pixels that move
     OfxRectI _format; // the format, in pixels, where the segments are cut at the edges
     int _reachDown, _reachUp; // the segments of the Source go from y + _reachDown to y + _reachUp at most
     // Blur UV: the blurred vectors (before Motion Amount) of the pixels of _fieldBounds, row by row
@@ -694,9 +694,8 @@ protected:
         rawVector(x, y, u, v, a);
     }
 
-    // Blur UV: each pixel of b spreads its vector along itself (centred on the pixel, with the edges of the
-    // Source kept in place as in the blur), uniform weights that sum to 1 or linear ones (see linearTaps); each
-    // pixel gets the mean of what it receives. This runs in preProcess, on one thread, over the whole Source
+    // Blur UV: each pixel of b spreads its vector along itself (centred on the pixel), uniform weights that sum
+    // to 1 or linear ones (see linearTaps); each pixel gets the mean of what it receives. This runs in preProcess, on one thread, over the whole Source
     // within the format, for each render call: it keeps five doubles per pixel and costs the length of the
     // vectors per pixel.
     void blurVectors(const OfxRectI& b)
@@ -723,14 +722,8 @@ protected:
             }
             for (int x = b.x1; x < b.x2; ++x) {
                 const std::size_t i = indexIn(b, x, y);
-                double su = u[i] * _s.geomX;
-                double sv = v[i] * _s.geomY;
-                if ( (x == _scatterArea.x1) || (x == _scatterArea.x2 - 1) ) {
-                    su = 0.;
-                }
-                if ( (y == _scatterArea.y1) || (y == _scatterArea.y2 - 1) ) {
-                    sv = 0.;
-                }
+                const double su = u[i] * _s.geomX;
+                const double sv = v[i] * _s.geomY;
                 if (_s.blurUV == eBlurUVLinear) {
                     _s.linearTaps(su, sv, taps);
                 } else {
@@ -777,8 +770,7 @@ protected:
 
     // the vector the pixel (x, y) of the Source moves along (plus UV Offset, divided by its alpha *a, then
     // times Motion Amount). A pixel of alpha 0 or below does not move, and brings its weight but no colour (*a is
-    // 0). On the left and right edges of the Source within the format, the pixels do not move along x; on the
-    // bottom and top edges, along y.
+    // 0).
     void splatVector(int x,
                      int y,
                      double* u,
@@ -790,12 +782,6 @@ protected:
         *v *= _s.scaleY;
         if ( !std::isfinite(*u) || !std::isfinite(*v) ) {
             *u = *v = 0.;
-        }
-        if ( (x == _scatterArea.x1) || (x == _scatterArea.x2 - 1) ) {
-            *u = 0.;
-        }
-        if ( (y == _scatterArea.y1) || (y == _scatterArea.y2 - 1) ) {
-            *v = 0.;
         }
     }
 
@@ -1031,9 +1017,14 @@ private:
                 const bool still = rowInFormat && (_format.x1 <= x) && (x < _format.x2) &&
                                    ( rowOutside || (x < _scatterArea.x1) || (x >= _scatterArea.x2) );
                 const double w = a[nComponents] + (still ? 1. : 0.);
+                const PIX* srcPix = NULL;
+                if ( _s.normalize && !(w > 0.) && rowInFormat && (_format.x1 <= x) && (x < _format.x2) ) {
+                    // a hole of the format (no pixel reaches it) keeps the Source
+                    srcPix = (const PIX *)_srcImg->getPixelAddress(x, y);
+                }
                 const double div = (_s.normalize && w > 0.) ? 1. / w : 1.;
                 for (int c = 0; c < nComponents; ++c) {
-                    tmpPix[c] = (float)(a[c] * div);
+                    tmpPix[c] = srcPix ? (float)srcPix[c] : (float)(a[c] * div);
                 }
                 ofxsMaskMix<PIX, nComponents, maxValue, true>(tmpPix, x, y, _srcImg, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix);
                 keepUnprocessed(x, y, dstPix);

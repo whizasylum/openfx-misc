@@ -4615,7 +4615,7 @@ CASES += [
          nuke_post=_vb_forward("vb_rand"),
          **dict(_VB_BLOCK, nuke_inputs=["vb_rand"],
                 clips={"Source": "vb_rand", "UV": "vb_rand"},
-                region=(0, 3, WIDTH, HEIGHT))),
+                region=(6, 6, WIDTH - 6, HEIGHT - 6))),
 ] + [
     # the alpha (uv alpha): every pixel of alpha above 0 moves along its
     # vector (plus uv_offset) divided by its alpha, above 1 too, and its
@@ -4784,10 +4784,9 @@ CASES += [
          **dict(_VB_BLOCK, nuke_inputs=["vb_edges"],
                 clips={"Source": "vb_edges", "UV": "vb_edges"},
                 region=(9, 6, WIDTH, HEIGHT))),
-    # Impulses on and near the left and right edges, vectors (12, 0): the
-    # edge columns do not move along x, and a segment that goes beyond an
-    # edge is cut 1.5 pixels beyond it, its weights summing to 1 over what
-    # is left
+    # Impulses on and near the left and right edges, vectors (12, 0): a
+    # segment that goes beyond an edge is cut 1.5 pixels beyond it, its
+    # weights summing to 1 over what is left
     # (from x = 12: at the left edge the reference differs, and the plug-in
     # does not copy it: the maintainer's decision, 2026-12-10)
     case("VectorBlur2 uniform, impulses at the edges",
@@ -4937,7 +4936,9 @@ CASES += [
               {"growBbox": [3, 3]}, **dict(_VB_ROD, input="hash")),
 ]
 # The same vector from a forward layer (the reference renders black with uv
-# none): the mask and the mix, and the channels (alpha not processed).
+# none): the mask and the mix, and the channels (alpha not processed),
+# compared 4 pixels away from the edges, where the reference keeps the edge
+# pixels in place.
 IMAGES["vb_const_3_1"] = {"nuke": ("3", "1", "0", "1"),
                           "py": lambda x, y: (3., 1., 0., 1.)}
 CASES += [
@@ -4946,12 +4947,14 @@ CASES += [
          (VECTORBLUR, {"motionAmount": [1, 1], "mix": .5}),
          nuke_inputs=["hash", "mask"],
          nuke_post=_vb_forward_expr("hash", "3", "1"),
-         clips={"Source": "hash", "UV": "vb_const_3_1", "Mask": "mask"}),
+         clips={"Source": "hash", "UV": "vb_const_3_1", "Mask": "mask"},
+         region=(4, 4, WIDTH - 4, HEIGHT - 4)),
     case("VectorBlur2 constant 3 1, channels rgb",
          ("VectorBlur2", {"scale": 1, "channels": "rgb"}),
          (VECTORBLUR, {"motionAmount": [1, 1], "NatronOfxParamProcessA": 0}),
          nuke_inputs=["Aa"], nuke_post=_vb_forward_expr("Aa", "3", "1"),
-         clips={"Source": "Aa", "UV": "vb_const_3_1"}, channels="rgba"),
+         clips={"Source": "Aa", "UV": "vb_const_3_1"}, channels="rgba",
+         region=(4, 4, WIDTH - 4, HEIGHT - 4)),
 ]
 # VectorBlur2, one vector for the whole frame (as a camera move gives), on
 # vb_rand: diagonal vectors at the edges. A segment is cut 1.5 pixels beyond
@@ -6538,6 +6541,31 @@ KNOWN = {
         ("VectorBlur2 mv_presets V-Ray Velocity, uv_offset 0.3 -0.2, vb_rand",
          None),
         ("VectorBlur2 mv_presets Arnold, uv_offset 0.3 -0.2, vb_rand", None),
+        # VectorBlur2 at the edges of the Source (the maintainer's decision on
+        # #542, 2026-12-11): the reference keeps the outermost columns of the
+        # Source in place along x and the outermost rows along y, which fills
+        # the band that inward vectors leave empty but draws a sharp line
+        # along the edges while the inside blurs. The plug-in moves every
+        # pixel alike, and a pixel that receives nothing keeps the Source
+        # (with Normalize). These cases put vectors on or across the edges.
+        ("VectorBlur2 uniform, vb_edges", None),
+        ("VectorBlur2 uniform, scale 2, vb_edges", None),
+        ("VectorBlur2 uniform, scale 1.3, vb_edges", None),
+        ("VectorBlur2 uniform, impulses at the edges", None),
+        ("VectorBlur2 vb_edges", None),
+        ("VectorBlur2 scale 2, vb_edges", None),
+        ("VectorBlur2 scale 1.3, vb_edges", None),
+        ("VectorBlur2 soft_lines, vb_edges", None),
+        ("VectorBlur2 soft_lines, scale 1.3, vb_edges", None),
+        ("VectorBlur2 uniform, offset 0, constant 5 3, vb_rand", None),
+        ("VectorBlur2 uniform, offset -1, constant -5 -3, vb_rand", None),
+        ("VectorBlur2 gaussian, constant 5 3, vb_rand", None),
+        ("VectorBlur2 uniform, offset 0, constant 12 6, vb_rand", None),
+        ("VectorBlur2 gaussian, scale 2, constant 12 6, vb_rand", None),
+        ("VectorBlur2 gaussian, scale 2, offset 0, constant 0 3, vb_rand",
+         None),
+        ("VectorBlur2 gaussian, scale 2, offset 0, before x = 29, constant 5 0, vb_rand",
+         None),
         # Premult supports only RGBA: the host converts an RGB input to RGBA
         # (ofxClipPreferences.rst), with an alpha of 1 in hostDemo and Natron,
         # so Premult passes it through (issue #474); the reference gives black
