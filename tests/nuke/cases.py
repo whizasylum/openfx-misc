@@ -182,8 +182,8 @@ def _uvblock(x, y):
     return (3. if inside else 0., -2. if inside else 0., _hash(x, y)[2], 1.)
 
 
-# The alphas of "uvblock_premult", by (x + y) % 6: no move at 0.01 and
-# below, divided by the alpha between 0.01 and 1, unchanged from 1.
+# The alphas of "uvblock_premult", by (x + y) % 6: 0 (no move), small
+# ones, 1 and above 1.
 _VB_ALPHAS = (0., .01, .02, .5, 1., 1.5)
 _VB_ALPHA = "".join("fmod(x + y, 6) == %d ? %r : " % (_i, _a)
                     for _i, _a in enumerate(_VB_ALPHAS[:-1])) + repr(
@@ -192,20 +192,6 @@ _VB_ALPHA = "".join("fmod(x + y, 6) == %d ? %r : " % (_i, _a)
 
 def _uvblock_premult(x, y):
     a = _VB_ALPHAS[(x + y) % 6]
-    u, v, b, _ = _uvblock(x, y)
-    return (u * a, v * a, b, a)
-
-
-# The alphas of "uvblock_premult_near", by (x + y) % 6: on both sides of
-# 0.01 and of 1, and between 0 and 0.01.
-_VB_ALPHAS_NEAR = (.005, .0099, .0101, .3, .999, 1.001)
-_VB_ALPHA_NEAR = "".join(
-    "fmod(x + y, 6) == %d ? %r : " % (_i, _a)
-    for _i, _a in enumerate(_VB_ALPHAS_NEAR[:-1])) + repr(_VB_ALPHAS_NEAR[-1])
-
-
-def _uvblock_premult_near(x, y):
-    a = _VB_ALPHAS_NEAR[(x + y) % 6]
     u, v, b, _ = _uvblock(x, y)
     return (u * a, v * a, b, a)
 
@@ -433,40 +419,6 @@ IMAGES = {
                  "fmod(%d * x * x + %d * y + %d * x * y, %d) / %d" % (
                      _HASH[2] + _HASH[2][3:]), _VB_ALPHA),
         "py": _uvblock_premult,
-    },
-    # The same with the alphas of _VB_ALPHAS_NEAR.
-    "uvblock_premult_near": {
-        "nuke": ("(" + _UVBLOCK + " ? 3 : 0) * (" + _VB_ALPHA_NEAR + ")",
-                 "(" + _UVBLOCK + " ? -2 : 0) * (" + _VB_ALPHA_NEAR + ")",
-                 "fmod(%d * x * x + %d * y + %d * x * y, %d) / %d" % (
-                     _HASH[2] + _HASH[2][3:]), _VB_ALPHA_NEAR),
-        "py": _uvblock_premult_near,
-    },
-    # Black, defined in 8,8-24,24 only, inside a larger format: in OFX the
-    # hostDemo PAL project (a "rod:" input), in the reference WIDTH x HEIGHT.
-    # For the regions of definition of VectorBlur.
-    "vb_box": {
-        "nuke": ("0", "0", "0", "1"),
-        "ofx": "rod:%r,8,%r,24" % (8 * PAR, 24 * PAR),
-        "box": (8, 8, 24, 24),
-    },
-    # "vb_box" with its left side on the left edge of the format, and beyond
-    # it (the reference repeats the edge there: black)
-    "vb_box_left": {
-        "nuke": ("0", "0", "0", "1"),
-        "ofx": "rod:0,8,%r,24" % (24 * PAR),
-        "box": (0, 8, 24, 24),
-    },
-    "vb_box_beyond": {
-        "nuke": ("0", "0", "0", "1"),
-        "ofx": "rod:%r,8,%r,24" % (-4 * PAR, 24 * PAR),
-        "box": (-4, 8, 24, 24),
-    },
-    # "vb_box" entirely beyond the left edge of the format
-    "vb_box_outside": {
-        "nuke": ("0", "0", "0", "1"),
-        "ofx": "rod:%r,8,%r,24" % (-12 * PAR, -4 * PAR),
-        "box": (-12, 8, -4, 24),
     },
     # All hues around the centre, the saturation growing with the radius,
     # going outside [0, 1] in the corners; r + g + b = 1.5; opaque.
@@ -4543,14 +4495,8 @@ CASES += [
 ]
 
 # VectorBlur (#542) is the reference's VectorBlur2 (labelled VectorBlur in
-# its menu): Scatter, its only method. Gather and Scatter with the legacy
-# alpha rule are the legacy VectorBlur node (method backward and forward):
-# those cases set the params to the legacy node's defaults (Gather, uniform,
-# Motion Amount 1). The vector is the same for all pixels (the legacy
-# node's constant with uv none, UV Offset with no UV input), or it is R and
-# G of an image, copied to the forward layer in the reference. Black
-# Outside, Lock Border off and the mix are not in the reference: rendertest
-# checks them.
+# its menu). The vectors are R and G of an image, copied to the forward
+# layer in the reference.
 VECTORBLUR = ofx_id("VectorBlur")
 _VB_BLOCK = {"nuke_inputs": ["uvblock"],
              "clips": {"Source": "uvblock", "UV": "uvblock"},
@@ -4565,9 +4511,8 @@ _VB_PREMULT = {"nuke_inputs": ["uvblock_premult"],
 _VB_RAND_INSIDE = dict(_VB_PREMULT, nuke_inputs=["vb_rand"],
                        clips={"Source": "vb_rand", "UV": "vb_rand"},
                        region=(6, 6, WIDTH - 6, HEIGHT - 6))
-# the regions of definition of a Source inside the format
-_VB_ROD = {"input": "vb_box", "compare": "rod", "channels": "rgba",
-           "tolerance": 1e-6}
+# the regions of definition
+_VB_ROD = {"compare": "rod", "channels": "rgba", "tolerance": 1e-6}
 
 
 def _vb_forward(image):
@@ -4588,17 +4533,6 @@ def _vb_forward_expr(image, u, v):
             "m['channel1'].fromScript('forward.v')\n"
             "n.setInput(0, m)\n"
             "n['uv'].setValue('forward')" % (image, u, v))
-
-
-def _vb_legacy(cases):
-    """The cases of the legacy node, with its defaults in the params."""
-    for c in cases:
-        if c["nuke"][0] == "VectorBlur":
-            params = dict(method="Gather", blurType="Uniform",
-                          motionAmount=[1, 1])
-            params.update(c["ofx"][1])
-            c["ofx"] = (c["ofx"][0], params)
-    return cases
 
 
 CASES += [
@@ -5031,163 +4965,6 @@ CASES += [
     for _option, _blur_uv, _v, _soft, _normalize in _VB_PRESETS
     if _option in ("V-Ray Velocity", "Arnold")
 ]
-
-CASES += _vb_legacy([
-    # the defaults, with no vectors: the Source
-    case("VectorBlur defaults", ("VectorBlur", {}), (VECTORBLUR, {}),
-         input="hash"),
-    case("VectorBlur constant 3 1",
-         ("VectorBlur", {"uv": "none", "constant": [3, 1]}),
-         (VECTORBLUR, {"uvOffset": [3, 1]}), input="hash"),
-    # (Gather reads up to 4 rows below each pixel; the reference mirrors
-    # below the bottom edge differently, so the bottom rows are compared
-    # apart, below)
-    case("VectorBlur constant -2.5 4, offset 0",
-         ("VectorBlur", {"uv": "none", "constant": [-2.5, 4], "offset": 0}),
-         (VECTORBLUR, {"uvOffset": [-2.5, 4], "shutterOffset": 0}),
-         input="hash", region=(0, 4, WIDTH, HEIGHT)),
-    # the bottom rows of the same: beyond the bottom edge the plug-in
-    # mirrors about the outer edge (DOCUMENTED)
-    case("VectorBlur constant -2.5 4, offset 0, the bottom rows",
-         ("VectorBlur", {"uv": "none", "constant": [-2.5, 4], "offset": 0}),
-         (VECTORBLUR, {"uvOffset": [-2.5, 4], "shutterOffset": 0}),
-         input="hash", region=(0, 0, WIDTH, 4)),
-    case("VectorBlur constant 2 3, scale 2 0.5, offset -1",
-         ("VectorBlur", {"uv": "none", "constant": [2, 3], "scale": [2, .5],
-                         "offset": -1}),
-         (VECTORBLUR, {"uvOffset": [2, 3], "motionAmount": [2, .5],
-                       "shutterOffset": -1}), input="hash"),
-    # short segments: on two pixels of the main axis, or on three with more
-    # of the segment in the first than in the last, the first pixel weighs
-    # as a whole one; shorter than a pixel, the segment is one pixel long
-    case("VectorBlur constant 1.5 0.5, offset -0.8",
-         ("VectorBlur", {"uv": "none", "constant": [1.5, .5],
-                         "offset": -.8}),
-         (VECTORBLUR, {"uvOffset": [1.5, .5], "shutterOffset": -.8}),
-         input="hash"),
-    # (from row 2: row 1 reads below the bottom edge, where the reference
-    # mirrors differently, by up to 0.057; the documented difference of
-    # "the bottom rows" above, not an expected failure of its own)
-    case("VectorBlur constant -1 2.2, offset -0.25",
-         ("VectorBlur", {"uv": "none", "constant": [-1, 2.2],
-                         "offset": -.25}),
-         (VECTORBLUR, {"uvOffset": [-1, 2.2], "shutterOffset": -.25}),
-         input="hash", region=(0, 2, WIDTH, HEIGHT)),
-    case("VectorBlur constant 0.3 -0.6",
-         ("VectorBlur", {"uv": "none", "constant": [.3, -.6]}),
-         (VECTORBLUR, {"uvOffset": [.3, -.6]}), input="hash"),
-    # the vectors in the forward layer, as from a render
-    case("VectorBlur uv = forward, defaults", ("VectorBlur", {}),
-         (VECTORBLUR, {}), nuke_post=_vb_forward("uvblock"), **_VB_BLOCK),
-    case("VectorBlur uv = forward, method forward",
-         ("VectorBlur", {"method": "forward"}),
-         (VECTORBLUR, {"method": "Scatter"}),
-         nuke_post=_vb_forward("uvblock"), **_VB_BLOCK),
-    # premultiplied vectors (alpha: A of the UV input)
-    case("VectorBlur uv = forward, alpha",
-         ("VectorBlur", {"alpha": "rgba.alpha"}), (VECTORBLUR, {"alpha": 3}),
-         nuke_post=_vb_forward("uvblock_premult"), **_VB_PREMULT),
-] + [
-    # method forward without an alpha, on the whole frame
-    case("VectorBlur uv = forward, method forward, vb_rand",
-         ("VectorBlur", {"method": "forward"}),
-         (VECTORBLUR, {"method": "Scatter"}),
-         nuke_post=_vb_forward("vb_rand"),
-         **dict(_VB_BLOCK, nuke_inputs=["vb_rand"],
-                clips={"Source": "vb_rand", "UV": "vb_rand"})),
-    # the edges of the Source stay in place without an alpha too
-    case("VectorBlur constant 3 1, method forward",
-         ("VectorBlur", {"uv": "none", "constant": [3, 1],
-                         "method": "forward"}),
-         (VECTORBLUR, {"uvOffset": [3, 1], "method": "Scatter"}),
-         input="hash"),
-] + [
-    # alphas on both sides of 0.01 and of 1 (the vectors divided by an alpha
-    # near 0.01 differ by up to 5e-4 in single and double precision)
-    case("VectorBlur uv = forward, alpha, near the thresholds",
-         ("VectorBlur", {"alpha": "rgba.alpha"}), (VECTORBLUR, {"alpha": 3}),
-         nuke_post=_vb_forward("uvblock_premult_near"),
-         **dict(_VB_PREMULT, nuke_inputs=["uvblock_premult_near"],
-                tolerance=1e-3,
-                clips={"Source": "uvblock_premult_near",
-                       "UV": "uvblock_premult_near"})),
-    # the mask and the mix; the channels (alpha not processed)
-    case("VectorBlur constant 3 1, masked, mix 0.5",
-         ("VectorBlur", dict(MASKED, uv="none", constant=[3, 1], mix=.5)),
-         (VECTORBLUR, {"uvOffset": [3, 1], "mix": .5}),
-         nuke_inputs=["hash", "mask"], clips={"Source": "hash",
-                                              "Mask": "mask"}),
-    case("VectorBlur constant 3 1, channels rgb",
-         ("VectorBlur", {"uv": "none", "constant": [3, 1], "channels": "rgb"}),
-         (VECTORBLUR, {"uvOffset": [3, 1], "NatronOfxParamProcessA": 0}),
-         input="Aa", channels="rgba"),
-    # the region of definition: grown by the constant (half its length on
-    # each side, moved by the offset) and by grow_bbox
-    case("VectorBlur constant 3 1, RoD",
-         ("VectorBlur", {"uv": "none", "constant": [3, 1]}),
-         (VECTORBLUR, {"uvOffset": [3, 1]}), **_VB_ROD),
-    case("VectorBlur constant 3 1, offset 0, grow_bbox 2.4 1, RoD",
-         ("VectorBlur", {"uv": "none", "constant": [3, 1], "offset": 0,
-                         "grow_bbox": [2.4, 1]}),
-         (VECTORBLUR, {"uvOffset": [3, 1], "shutterOffset": 0,
-                       "growBbox": [2.4, 1]}), **_VB_ROD),
-    case("VectorBlur uv = forward, grow_bbox 3, RoD",
-         ("VectorBlur", {"uv": "forward", "grow_bbox": 3}),
-         (VECTORBLUR, {"growBbox": [3, 3]}),
-         **dict(_VB_ROD, input=None, nuke_inputs=["vb_box"],
-                clips={"Source": "vb_box", "UV": "vb_box"})),
-    # a side on the edge of the format does not grow beyond it; a side beyond
-    # it grows (Gather), but Scatter stays within the format unless the mix
-    # lets the Source through
-    case("VectorBlur constant 3 1, Source on the left edge, RoD",
-         ("VectorBlur", {"uv": "none", "constant": [3, 1]}),
-         (VECTORBLUR, {"uvOffset": [3, 1]}),
-         **dict(_VB_ROD, input="vb_box_left")),
-    case("VectorBlur constant 3 1, Source beyond the left edge, RoD",
-         ("VectorBlur", {"uv": "none", "constant": [3, 1]}),
-         (VECTORBLUR, {"uvOffset": [3, 1]}),
-         **dict(_VB_ROD, input="vb_box_beyond")),
-    case("VectorBlur constant 3 1, grow_bbox 2.4, method forward, RoD",
-         ("VectorBlur", {"uv": "none", "constant": [3, 1], "grow_bbox": 2.4,
-                         "method": "forward"}),
-         (VECTORBLUR, {"uvOffset": [3, 1], "growBbox": [2.4, 2.4],
-                       "method": "Scatter"}), **_VB_ROD),
-    case("VectorBlur constant 3 1, grow_bbox 2.4, method forward, "
-         "Source beyond the left edge, RoD",
-         ("VectorBlur", {"uv": "none", "constant": [3, 1], "grow_bbox": 2.4,
-                         "method": "forward"}),
-         (VECTORBLUR, {"uvOffset": [3, 1], "growBbox": [2.4, 2.4],
-                       "method": "Scatter"}),
-         **dict(_VB_ROD, input="vb_box_beyond")),
-    case("VectorBlur constant 3 1, grow_bbox 2.4, method forward, mix 0.5, "
-         "Source beyond the left edge, RoD",
-         ("VectorBlur", {"uv": "none", "constant": [3, 1], "grow_bbox": 2.4,
-                         "method": "forward", "mix": .5}),
-         (VECTORBLUR, {"uvOffset": [3, 1], "growBbox": [2.4, 2.4],
-                       "method": "Scatter", "mix": .5}),
-         **dict(_VB_ROD, input="vb_box_beyond")),
-    # a Source entirely outside the format: the column of the format next
-    # to it, or the Source where it shows through
-    case("VectorBlur constant 3 1, grow_bbox 2.4, method forward, "
-         "Source outside the format, RoD",
-         ("VectorBlur", {"uv": "none", "constant": [3, 1], "grow_bbox": 2.4,
-                         "method": "forward"}),
-         (VECTORBLUR, {"uvOffset": [3, 1], "growBbox": [2.4, 2.4],
-                       "method": "Scatter"}),
-         **dict(_VB_ROD, input="vb_box_outside")),
-    case("VectorBlur constant 3 1, grow_bbox 2.4, method forward, mix 0.5, "
-         "Source outside the format, RoD",
-         ("VectorBlur", {"uv": "none", "constant": [3, 1], "grow_bbox": 2.4,
-                         "method": "forward", "mix": .5}),
-         (VECTORBLUR, {"uvOffset": [3, 1], "growBbox": [2.4, 2.4],
-                       "method": "Scatter", "mix": .5}),
-         **dict(_VB_ROD, input="vb_box_outside")),
-    # a Source that is the format does not grow
-    case("VectorBlur constant 3 1, grow_bbox 3, on the format, RoD",
-         ("VectorBlur", {"uv": "none", "constant": [3, 1], "grow_bbox": 3}),
-         (VECTORBLUR, {"uvOffset": [3, 1], "growBbox": [3, 3]}),
-         **dict(_VB_ROD, input="hash")),
-])
 
 # ------------------------------------------------------------------ Time
 # "frame" has red = the frame number; hostDemo's clips have frames 0-25.
@@ -6630,17 +6407,6 @@ KNOWN = {
         # weights were not decoded
         ("VectorBlur2 gaussian, scale 2, offset 0, constant 5 0, vb_rand",
          None),
-        # VectorBlur, Gather with Black Outside off: below the bottom edge,
-        # the reference host's legacy VectorBlur mirrors the picture about
-        # the middle of the first row (the edge row is not repeated), and
-        # above the top edge about the outer edge of the last row (it is
-        # repeated). The plug-in mirrors about the outer edge on all four
-        # sides, so a mirrored input gives a mirrored output (the
-        # maintainer's decision on #542, 2026-12-11). Here Gather reads up
-        # to 4 rows below each pixel: rows 1 to 3 differ, by up to 0.24.
-        # Evidence: with the earlier mirror (about the middle of the first
-        # row), the whole-frame case matched within 1e-5.
-        ("VectorBlur constant -2.5 4, offset 0, the bottom rows", None),
         # Premult supports only RGBA: the host converts an RGB input to RGBA
         # (ofxClipPreferences.rst), with an alpha of 1 in hostDemo and Natron,
         # so Premult passes it through (issue #474); the reference gives black

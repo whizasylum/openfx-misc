@@ -531,7 +531,7 @@ def pixel_rgba(stats, x, y):
 
 
 def vector_blur_source_inside_format(app):
-    """VectorBlur (Scatter, uniform) next to a Source offset inside the format.
+    """VectorBlur (uniform) next to a Source offset inside the format.
 
     A Constant 1 cropped to x = 20..76, y = 100..140 (Crop 2, Reformat off, Black Outside on: the
     Crop's output is black at x = 19 and y = 99, and 1 from x = 20), moved by 12 pixels along x

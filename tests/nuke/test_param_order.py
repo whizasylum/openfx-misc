@@ -163,7 +163,7 @@ NAMES = {
     "net.sf.openfx.STMap": {"channelU": "uv", "channelV": "uv",
                             "unpremultUV": "premultiplied"},
     "net.sf.openfx.GodRays": {"skewX": "skew", "skewY": "skew"},
-    # VectorBlur2's knobs (its first case)
+    # VectorBlur2's knobs (the reference's menu node)
     "net.sf.openfx.VectorBlur": {
         "channelU": "uv", "channelV": "uv", "motionAmount": "scale",
         "shutterOffset": "offset"},
