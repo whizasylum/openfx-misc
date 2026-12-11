@@ -5014,9 +5014,10 @@ CASES += [
 ]
 # VectorBlur2's mv_presets, as the reference's panel applies them (a new
 # node shows the first preset but keeps the defaults): each sets blur_uv,
-# uv_offset (both values while they are equal, as on a new node, else the
-# second), soft_lines and normalize, and turns blur_inside on. The
-# plug-in's MV Presets sets the same params when it is changed.
+# uv_offset (the reference: both values while they are equal, as on a new
+# node, else the second; the plug-in: both), soft_lines and normalize, and
+# turns blur_inside on. The plug-in's MV Presets sets the same params when
+# it is changed.
 _VB_PRESETS = [
     # (option, blur_uv, v offset, soft_lines, normalize)
     ("Scanline Renderer", "none", 0., True, False),
@@ -5038,7 +5039,8 @@ CASES += [
          **dict(_VB_RAND_INSIDE, tolerance=2e-4))
     for _option, _blur_uv, _v, _soft, _normalize in _VB_PRESETS
 ] + [
-    # from unequal offsets: the first one is kept
+    # from unequal offsets: the reference keeps the first one, the plug-in
+    # sets both (DOCUMENTED)
     case("VectorBlur2 mv_presets %s, uv_offset 0.3 -0.2, vb_rand" % _option,
          ("VectorBlur2", {"scale": 1, "blur_uv": _blur_uv,
                           "uv_offset": [.3, _v], "soft_lines": _soft,
@@ -6528,6 +6530,14 @@ KNOWN = {
         ("VectorBlur2 blur_uv uniform, output uvs, alpha, vb_aa_block", None),
         ("VectorBlur2 blur_uv uniform, output uvs, vb_aa_block", None),
         ("VectorBlur2 blur_uv linear, output uvs, vb_aa_block", None),
+        # VectorBlur2, MV Presets from unequal UV Offset values (the
+        # maintainer's decision on #542, 2026-12-11): a renderer's convention
+        # applies to U and V alike, so the plug-in's presets set both values.
+        # The reference sets both only while they are equal, and only the
+        # second otherwise, so from (0.3, -0.2) its U stays 0.3.
+        ("VectorBlur2 mv_presets V-Ray Velocity, uv_offset 0.3 -0.2, vb_rand",
+         None),
+        ("VectorBlur2 mv_presets Arnold, uv_offset 0.3 -0.2, vb_rand", None),
         # Premult supports only RGBA: the host converts an RGB input to RGBA
         # (ofxClipPreferences.rst), with an alpha of 1 in hostDemo and Natron,
         # so Premult passes it through (issue #474); the reference gives black

@@ -93,10 +93,9 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 #define kParamPresets "mvPresets"
 #define kParamPresetsLabel "MV Presets"
 #define kParamPresetsHint "Set Blur UV, the UV Offset, Soft Lines, Normalize and Blur Inside to the conventions of " \
-    "the vectors of a renderer, when a preset is picked; they can be changed afterwards. The UV Offset is set as a " \
-    "whole while its two values are equal (as on a new node), and only its second value otherwise. A new node " \
-    "shows the first preset but keeps the defaults of the params: to apply the preset shown, pick another one " \
-    "first (some hosts only report a change)."
+    "the vectors of a renderer, when a preset is picked (both values of the UV Offset); they can be changed " \
+    "afterwards. A new node shows the first preset but keeps the defaults of the params: to apply the preset " \
+    "shown, pick another one first (some hosts only report a change)."
 #define kParamPresetsOptionScanline "Scanline Renderer", "Blur UV None, UV Offset 0, Soft Lines on, Normalize off.", "scanline"
 #define kParamPresetsOptionPRMan "PRMan", "Blur UV Uniform, UV Offset 0, Soft Lines on, Normalize on.", "prman"
 #define kParamPresetsOptionVRayClamped "V-Ray Velocity Clamped", "Blur UV Uniform, UV Offset -0.5, Soft Lines on, " \
@@ -257,12 +256,12 @@ constexpr double kEdgeCut = 1.5;
 // a gaussian tap that weighs less than this (once the weights sum to 1) is left out
 constexpr double kMinGaussianWeight = 1e-7;
 
-// what each preset (PresetsEnum) sets: Blur UV, the UV Offset (both while they are equal, else the second), Soft
-// Lines and Normalize (and Blur Inside on)
+// what each preset (PresetsEnum) sets: Blur UV, the UV Offset (both values), Soft Lines and Normalize (and Blur
+// Inside on)
 struct PresetValues
 {
     BlurUVEnum blurUV;
-    double offsetV;
+    double offset;
     bool softLines;
     bool normalize;
 };
@@ -1639,11 +1638,9 @@ VectorBlurPlugin::changedParam(const InstanceChangedArgs &args,
         const int i = _presets->getValueAtTime(args.time);
         if ( (0 <= i) && (i < kNPresets) ) {
             const PresetValues& p = kPresetValues[i];
-            const OfxPointD offset = _constant->getValueAtTime(args.time);
             EditBlock eb(*this, kParamPresets, EditBlock::eBeginNow, EditBlock::eHostErrorsIgnore);
             _blurUV->setValue( (int)p.blurUV );
-            // both offsets while they are equal (as on a new node), else only the second
-            _constant->setValue( (offset.x == offset.y) ? p.offsetV : offset.x, p.offsetV );
+            _constant->setValue(p.offset, p.offset);
             _softLines->setValue(p.softLines);
             _normalize->setValue(p.normalize);
             _blurInside->setValue(true);
