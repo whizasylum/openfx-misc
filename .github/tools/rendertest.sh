@@ -2486,6 +2486,11 @@ tests=(
     "VectorBlur mask 0.5|net.sf.openfx.VectorBlur|general|float|tol=1e-6+mean=0.625,0.625,0.625,1||-i Source=file:kimpulse.pfm -i UV=none -i Mask=solid:0.5,0.5,0.5,0.5 uvOffset=0,4 motionAmount=1,1 blurType=Uniform --frames 0 --window 32,32,33,33"
     "VectorBlur mix 0.5|net.sf.openfx.VectorBlur|general|float|tol=1e-6+mean=0.625,0.625,0.625,1||-i Source=file:kimpulse.pfm -i UV=none -i Mask=none uvOffset=0,4 mix=0.5 motionAmount=1,1 blurType=Uniform --frames 0 --window 32,32,33,33"
     "VectorBlur Grow RoD|net.sf.openfx.VectorBlur|general|float|bounds=93,95,375,305||-i Source=rod:100,100,400,300 -i UV=none -i Mask=none uvOffset=0,4 growBbox=0,3 motionAmount=1,1 blurType=Uniform --frames 0"
+    # a half-pixel growth: Shutter Offset -0.25 moves the segments of (0, 2) by half a pixel up, and the sides are
+    # rounded outwards (y 100 - 1 + 0.5 = 99.5 down to 99, 300 + 1 + 0.5 = 301.5 up to 302)
+    "VectorBlur RoD rounded outwards|net.sf.openfx.VectorBlur|general|float|bounds=93,99,375,302||-i Source=rod:100,100,400,300 -i UV=none -i Mask=none uvOffset=0,2 shutterOffset=-0.25 motionAmount=1,1 blurType=Uniform --frames 0"
+    # Soft Lines spreads every pixel over 3 by 3 pixels: the region of definition grows by one pixel
+    "VectorBlur Soft Lines RoD|net.sf.openfx.VectorBlur|general|float|bounds=92,99,376,301||-i Source=rod:100,100,400,300 -i UV=none -i Mask=none softLines=1 --frames 0"
     # a Source beyond the format on every side: the output stays within the format, unless the mix lets the Source
     # through (UV Offset 3,1 and Grow RoD 2.4 do not grow it beyond the Source)
     "VectorBlur beyond the format|net.sf.openfx.VectorBlur|general|float|bounds=0,0,720,576||-i Source=rod:-21.333333333333332,-10,789.3333333333334,590 -i UV=none -i Mask=none uvOffset=3,1 growBbox=2.4,2.4 motionAmount=1,1 blurType=Uniform --frames 0 --window -30,-20,760,610"

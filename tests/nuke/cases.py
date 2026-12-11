@@ -6585,6 +6585,18 @@ KNOWN = {
         # one. vb_rand's small alphas make many short vectors: up to 0.43 in
         # the UVs output.
         ("VectorBlur2 blur_uv linear, output uvs, vb_rand", None),
+        # VectorBlur2, the region of definition is rounded outwards (the
+        # maintainer's decision on #542, 2026-12-11): the plug-in floors each
+        # low side and ceils each high side of the exact growth (Source side +
+        # (offset + 0.5) * UV Offset * Motion Amount -/+ (half its length +
+        # grow_bbox)), so that it never cuts the blur; the reference (and the
+        # plug-in from "VectorBlur: the parameters, defaults and region of
+        # definition of the reference" to 8a03f123) rounds the move to the
+        # nearest integer (halves to even) and ceils the growth separately: at
+        # offset 0, a move of 0.5 rounds to 0, and y1 = 8 - ceil(0.5 + 1) = 6,
+        # where the plug-in gives floor(8 + 0.5 - 1.5) = 7 (one pixel less, the
+        # blur still within).
+        ("VectorBlur2 uv_offset 3 1, offset 0, grow_bbox 2.4 1, RoD", None),
         # VectorBlur2, a Source entirely outside the format (the maintainer's
         # decision on #542, 2026-12-11): nothing is drawn, since only the
         # pixels within the format move. OFX defines the region of definition

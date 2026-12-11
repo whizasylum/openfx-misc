@@ -1439,35 +1439,36 @@ VectorBlurPlugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
 // the largest growth of the region of definition, in pixels
 constexpr double kMaxGrowPixels = 1e5;
 
-static int
+static double
 growPixels(double v)
 {
-    return (int)( (std::max)( -kMaxGrowPixels, (std::min)(v, kMaxGrowPixels) ) ); // NaN: 0 (both comparisons false)
+    return (v > 0. || v < 0.) ? (std::max)( -kMaxGrowPixels, (std::min)(v, kMaxGrowPixels) ) : 0.; // NaN: 0
 }
 
 // One axis of the region of definition: the side a of the Source (pixels) moves by shift, and outwards by
 // grow, but never inwards; a side at or inside the format side f stays within the format. A negative grow
-// moves the side inwards by -grow (and shift does not apply).
+// moves the side inwards by -grow (and shift does not apply). The side is rounded outwards (the low sides
+// down, the high sides up), so that it never cuts the blur.
 // side is -1 for x1 or y1, +1 for x2 or y2.
 static int
 growSide(int a,
          int f,
          int side,
-         int shift,
-         int grow)
+         double shift,
+         double grow)
 {
     if ( (a <= kOfxFlagInfiniteMin) || (kOfxFlagInfiniteMax <= a) ) {
         return a;
     }
-    if (grow < 0) {
-        return a + side * grow;
+    if (grow < 0.) {
+        return (side < 0) ? a + (int)std::floor(-grow) : a - (int)std::floor(-grow);
     }
     if (side < 0) {
-        const int b = (std::min)(a, a + shift - grow);
+        const int b = a + (int)std::floor( (std::min)(0., shift - grow) );
 
         return (f <= a) ? (std::max)(f, b) : b;
     }
-    const int b = (std::max)(a, a + shift + grow);
+    const int b = a + (int)std::ceil( (std::max)(0., shift + grow) );
 
     return (a <= f) ? (std::min)(f, b) : b;
 }
@@ -1491,11 +1492,10 @@ clampSide(int* a,
 }
 
 // The output is where the Source is, grown by UV Offset (by half its length times Motion Amount on each side,
-// moved along it by Shutter Offset, unless the Source covers the format) and by Grow RoD: by ceil(half length
-// + grow) pixels on each side, moved by the rounded move (halves to even). A side of the Source at or inside
-// the format stays within it. The output stays within the format, unless the mix or a mask lets the Source
+// moved along it by Shutter Offset, unless the Source covers the format), by Grow RoD, and by one pixel for Soft
+// Lines, each side rounded outwards. A side of the Source at or inside the format stays within it. The output stays within the format, unless the mix or a mask lets the Source
 // through. A Source entirely outside the format draws nothing: the output is empty, or the Source where it shows
-// through. Without a UV input and with UV Offset at zero, it is the Source's.
+// through. Without a UV input, with UV Offset at zero and without Soft Lines, it is the Source's.
 bool
 VectorBlurPlugin::getRoD(double time,
                          OfxRectD* rod) const
@@ -1509,7 +1509,12 @@ VectorBlurPlugin::getRoD(double time,
         return true;
     }
     const OfxPointD constant = _constant->getValueAtTime(time);
-    if ( Coords::rectIsEmpty(srcRod) || ( ( !_uvClip || !_uvClip->isConnected() ) && (constant.x == 0.) && (constant.y == 0.) ) ) {
+    const OfxPointD scale = _scale->getValueAtTime(time);
+    // Soft Lines spreads one pixel further (the still pixels only with Blur Inside)
+    const double soft = ( _softLines->getValueAtTime(time) &&
+                          ( _blurInside->getValueAtTime(time) || (scale.x != 0.) || (scale.y != 0.) ) ) ? 1. : 0.;
+    if ( Coords::rectIsEmpty(srcRod) ||
+         ( ( !_uvClip || !_uvClip->isConnected() ) && (constant.x == 0.) && (constant.y == 0.) && (soft == 0.) ) ) {
         return true;
     }
     const double par = Coords::parOrOne( _srcClip->getPixelAspectRatio() );
@@ -1518,7 +1523,6 @@ VectorBlurPlugin::getRoD(double time,
     Coords::toPixelEnclosing(srcRod, rs1, par, &src);
     Coords::toPixelNearest(Coords::clipFormatCanonical(_srcClip, *this), rs1, par, &format);
     const bool covers = (src.x1 <= format.x1) && (src.y1 <= format.y1) && (format.x2 <= src.x2) && (format.y2 <= src.y2);
-    const OfxPointD scale = _scale->getValueAtTime(time);
     const double offset = _offset->getValueAtTime(time);
     const OfxPointD grow = _growRoD->getValueAtTime(time);
     // the vector of UV Offset times Motion Amount (inverted by Invert UV with Blur UV), and the growth, in pixels
@@ -1526,10 +1530,10 @@ VectorBlurPlugin::getRoD(double time,
                           _invertUV->getValueAtTime(time) ) ? -1. : 1.;
     const double cx = covers ? 0. : sign * constant.x * scale.x / par;
     const double cy = covers ? 0. : sign * constant.y * scale.y;
-    const int shiftX = growPixels( std::nearbyint( (offset + 0.5) * cx ) );
-    const int shiftY = growPixels( std::nearbyint( (offset + 0.5) * cy ) );
-    const int growX = growPixels( std::ceil(0.5 * std::abs(cx) + grow.x / par) );
-    const int growY = growPixels( std::ceil(0.5 * std::abs(cy) + grow.y) );
+    const double shiftX = growPixels( (offset + 0.5) * cx );
+    const double shiftY = growPixels( (offset + 0.5) * cy );
+    const double growX = growPixels(0.5 * std::abs(cx) + grow.x / par + soft);
+    const double growY = growPixels(0.5 * std::abs(cy) + grow.y + soft);
     OfxRectI dst;
     dst.x1 = growSide(src.x1, format.x1, -1, shiftX, growX);
     dst.x2 = growSide(src.x2, format.x2, +1, shiftX, growX);
