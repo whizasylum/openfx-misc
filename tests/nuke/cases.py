@@ -6514,6 +6514,20 @@ KNOWN = {
          None),
         ("VectorBlur2 uv_offset 3 1, grow_bbox 2.4, mix 0.5, Source outside the format, RoD",
          None),
+        # VectorBlur2, Blur UV with the UVs output (the maintainer's decision
+        # on #542, 2026-12-11): the vectors are in square pixels (U is
+        # divided by the pixel aspect ratio to move pixels), and the plug-in
+        # spreads each one along the pixels it moves across, for the result
+        # and the UVs output alike. The reference spreads them in square
+        # pixels for the result but in pixels for its UVs output, so at the
+        # tests' aspect ratio of 1.0667 its UVs output is not the field its
+        # blur uses: up to 0.33 here. The result with Blur UV still matches
+        # ("blur_uv uniform, uniform, vb_rand").
+        ("VectorBlur2 blur_uv uniform, output uvs, vb_rand", None),
+        ("VectorBlur2 blur_uv linear, output uvs, vb_rand_opaque", None),
+        ("VectorBlur2 blur_uv uniform, output uvs, alpha, vb_aa_block", None),
+        ("VectorBlur2 blur_uv uniform, output uvs, vb_aa_block", None),
+        ("VectorBlur2 blur_uv linear, output uvs, vb_aa_block", None),
         # Premult supports only RGBA: the host converts an RGB input to RGBA
         # (ofxClipPreferences.rst), with an alpha of 1 in hostDemo and Natron,
         # so Premult passes it through (issue #474); the reference gives black

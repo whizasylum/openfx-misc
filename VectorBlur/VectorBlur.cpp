@@ -137,7 +137,7 @@ enum OutputEnum
 #define kParamBlurUVHint "Blur the vectors before they are used, to soften the blur between regions that move " \
     "differently: each pixel spreads its vector (plus UV Offset, divided by the UV Alpha) along itself, centred " \
     "on the pixel, whatever Motion Amount and Shutter Offset are, and each pixel gets the mean of what it " \
-    "receives. The UVs output shows the blurred vectors (blurred in pixels, not square pixels)."
+    "receives. The UVs output shows the blurred vectors."
 #define kParamBlurUVOptionNone "None", "The vectors are used as they are.", "none"
 #define kParamBlurUVOptionUniform "Uniform", "The same weight all along the vector.", "uniform"
 #define kParamBlurUVOptionLinear "Linear", "A weight that falls from 1 at the pixel to 0 at half the length of the " \
@@ -310,7 +310,7 @@ struct VectorBlurSettings
     double falloff;
     bool normalize;
     bool outputUVs; // the output is the vectors, not the blur
-    double geomX, geomY; // Blur UV: a vector in pixels of the image being rendered (the render scale; the PAR for the result)
+    double geomX, geomY; // Blur UV: a vector in pixels of the image being rendered (the render scale and the PAR)
     BlurUVEnum blurUV; // how the vectors are blurred before they are used
     bool softLines; // each segment is drawn three pixels wide
     int reach; // no tap is further than this along an axis
@@ -1302,8 +1302,8 @@ VectorBlurPlugin::setupAndProcess(VectorBlurProcessorBase &processor,
     s.normalize = _normalize->getValueAtTime(time);
     // Invert UV changes nothing: it inverts the vectors and the shutter together
     s.outputUVs = (OutputEnum)_output->getValueAtTime(time) == eOutputUVs;
-    // Blur UV spreads the vectors in square pixels for the result, but in pixels for the UVs output
-    s.geomX = s.outputUVs ? args.renderScale.x : args.renderScale.x / par;
+    // Blur UV spreads the vectors in square pixels, for the result and the UVs output alike
+    s.geomX = args.renderScale.x / par;
     s.geomY = args.renderScale.y;
     s.blurUV = (BlurUVEnum)_blurUV->getValueAtTime(time);
     s.softLines = _softLines->getValueAtTime(time);
