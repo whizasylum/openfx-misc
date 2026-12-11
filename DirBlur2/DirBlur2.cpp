@@ -221,8 +221,9 @@ static const double kDegToRad = OFXS_PI / 180.;
 static const double kMinPixelAspect = 1e-6;
 static const double kMaxPixelAspect = 1e6;
 
-// a coordinate rounded to the nearest pixel (halves go to the even pixel, as rint() does), kept in the range of
-// an int (a far-off sample is outside of the Source anyway); a coordinate that is not finite is pixel 0
+// a coordinate rounded to the nearest pixel (halves go up, so that an image moved by whole pixels rounds the same),
+// kept in the range of an int (a far-off sample is outside of the Source anyway); a coordinate that is not finite is
+// pixel 0
 static inline int
 nearestPixel(double v)
 {
@@ -230,7 +231,7 @@ nearestPixel(double v)
         return 0;
     }
 
-    return (int)(std::max)( -1e9, (std::min)(std::nearbyint(v), 1e9) );
+    return (int)(std::max)( -1e9, (std::min)(std::floor(v + 0.5), 1e9) );
 }
 
 // Linear, Zoom: the number of samples of a smear of 'length' pixels (of the image being rendered), with
@@ -596,7 +597,7 @@ private:
                               (std::ptrdiff_t)(sx - _srcBounds.x1) * _srcPixelBytes );
     }
 
-    // the Source pixel nearest to (px, py) (halves go to the even pixel, as rint() does)
+    // the Source pixel nearest to (px, py) (halves go up: nearestPixel())
     const PIX* sourcePixel(double px,
                            double py) const
     {

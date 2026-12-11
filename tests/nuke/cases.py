@@ -5966,7 +5966,17 @@ CASES += [
     _db("zoom, length 3.5", {"BlurLength": 3.5, "BlurCenter": [16.5, 16.5]}),
     _db("zoom, length 0", dict(_DB_C, BlurLength=0)),
     _db("zoom, length 100", dict(_DB_C, BlurLength=100)),
-    _db("zoom, samples 64", dict(_DB_C, BlurLength=4, Samples=64)),
+    # (centre (-6.3, -9.6), outside of the image, not (10, 20): from a centre
+    # on a whole pixel, some samples fall exactly half-way between two
+    # pixels, whose rounding is not compared, the maintainer's decision of
+    # 2026-12-10; and a centre in the image between pixels shows the row of
+    # the centre, documented below)
+    # (tolerance: rounding, the maintainer's decision of 2026-12-10, no
+    # bit-exact match: 1 of the 256 samples of a pixel falls on the other
+    # side of a pixel edge)
+    _db("zoom, samples 64",
+        {"BlurLength": 4, "Samples": 64, "BlurCenter": [-6.3, -9.6]},
+        tolerance=2.5e-3),
     # A centre outside of the image: Zoom reads black below and left of it
     # too
     _db("zoom, centre bottom left",
@@ -6035,8 +6045,11 @@ CASES += [
          channels="rgb", region=(1, 1, 20, 29)),
     # pixeloffset: the first samples count as black
     _db("zoom, pixeloffset 1", dict(_DB_C, BlurLength=6, pixeloffset=1)),
+    # (centre (-6.3, -9.6), not (10, 20): ties and the row of the centre, as
+    # for "zoom, samples 64")
     _db("zoom, pixeloffset 2.5, samples 2",
-        dict(_DB_C, BlurLength=6, pixeloffset=2.5, Samples=2)),
+        {"BlurLength": 6, "pixeloffset": 2.5, "Samples": 2,
+         "BlurCenter": [-6.3, -9.6]}),
     # a pixel closer to the centre than one step is its only sample: black
     # with Pixel Offset 1 (the centre between pixels), but kept at the centre
     _db("zoom, pixeloffset 1, centre between pixels",
