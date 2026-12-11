@@ -2511,6 +2511,11 @@ tests=(
     # blurred across the window's left edge, one pixel past a change)
     "VectorBlur gaussian Blur UV Soft Lines tile|net.sf.openfx.VectorBlur|general|float|nonconst+tile||-i Source=checker:8 -i UV=ramp -i Mask=none motionAmount=40,20 alpha=3 blurUV=Linear softLines=1 --frames 0 --window 100,100,300,250"
     "VectorBlur Blur UV UVs tile|net.sf.openfx.VectorBlur|general|float|nonconst+tile||-i Source=checker:8 -i UV=checker:8 -i Mask=none uvOffset=6,0 motionAmount=2,2 blurUV=Uniform output=1 --frames 0 --window 105,101,305,251"
+    # VectorBlur, Blur UV Uniform with Invert UV at Shutter Offset 0 (UVs output): U is 5 at x = 88 to 95 and 4 at
+    # x = 96 to 103 (checker:8 plus UV Offset 4, V the constant 0), 4.6875 and 3.75 pixels at the PAR of 16/15. Each
+    # pixel spreads its vector backwards over [-u, 0] from its centre, so x = 93 receives (from x = 93 to 97) a mean
+    # of 60/13 = 4.615385; without Invert UV it would receive only the 5s of x = 88 to 93 (5)
+    "VectorBlur Invert UV, Shutter Offset 0|net.sf.openfx.VectorBlur|general|float|tol=1e-4+mean=4.615385,0,0,0||-i Source=checker:8 -i UV=checker:8 -i Mask=none channelV=4 uvOffset=4,0 motionAmount=1,1 blurUV=Uniform invertUV=1 shutterOffset=0 output=1 --frames 0 --window 93,100,94,101"
     # VectorBlur, a Source of 360x288 pixels (the view's size) in the 720x576 format, vectors (12, 0): the pixels
     # of the format right of the Source are still black pixels of weight 1, so the segments that reach them fade; and
     # the segments are cut at the format's edges, not at the Source's, so a checker just inside the Source's right edge

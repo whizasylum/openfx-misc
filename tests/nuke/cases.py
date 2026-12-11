@@ -4853,7 +4853,7 @@ CASES += [
                        "softLines": 1, "blurInside": 0}),
          nuke_post=_vb_forward("vb_rand"), **_VB_RAND_INSIDE),
     # invert_uv with blur_uv: at the default offset, the segments are centred
-    # on their pixels, so inverting the vectors changes nothing
+    # on their pixels, so spreading them the other way changes nothing
     case("VectorBlur2 invert_uv, blur_uv uniform, vb_rand",
          ("VectorBlur2", {"scale": 1, "invert_uv": True,
                           "blur_uv": "uniform"}),
@@ -4871,10 +4871,10 @@ CASES += [
                        "shutterOffset": 0}),
          nuke_post=_vb_forward("vb_rand"), **_VB_RAND_INSIDE),
     # (the reference with invert_uv blurs along the vectors, as the plug-in
-    # does without it: see the DOCUMENTED note on Blur UV's direction; each
-    # vector is spread over the shutter's part of it. The strict case is
-    # DOCUMENTED, its twin bounds the deviation: up to 0.063 next to the
-    # region's right edge, 9.1e-4 inside, not decoded)
+    # does with and without it: see the DOCUMENTED note on Blur UV's
+    # direction; each vector is spread over the shutter's part of it. The
+    # strict case is DOCUMENTED, its twin bounds the deviation: up to 0.063
+    # next to the region's right edge, 9.1e-4 inside, not decoded)
     case("VectorBlur2 blur_uv uniform, offset 0, vb_rand, against invert_uv",
          ("VectorBlur2", {"scale": 1, "invert_uv": True,
                           "blur_uv": "uniform", "offset": 0}),
@@ -6812,15 +6812,23 @@ KNOWN = {
         # v * [offset, offset + 1], then blurs the colours along the
         # opposite of the blurred vectors, so the blur goes the other way
         # (at -0.5 the segments are centred and the direction does not
-        # show); with invert_uv, it blurs along them. The plug-in blurs
-        # along the vectors without Invert UV, and Invert UV inverts them
-        # before Blur UV, as the docs describe (8a03f123): 6.82 and 7.38
-        # (Uniform). The plug-in's Uniform result matches the reference's
-        # invert_uv result within 0.0627, next to the right edge of the
-        # compared region, and 9.1e-4 inside, not decoded (the twin "...,
-        # bound" passes at 0.07). Linear at offset 0 spreads the vectors in
-        # a way that was not decoded (the plug-in centres it on the pixel,
-        # as at -0.5): 5.65, 5.39 and 7.27.
+        # show); with invert_uv, it blurs along them. The plug-in always
+        # blurs along the blurred vectors, and Invert UV only makes Blur UV
+        # spread each vector the other way, over -v * [offset, offset + 1],
+        # the vector keeping its value. That reading leaves the blur's
+        # direction the same whatever Blur UV is; inverting the vectors
+        # themselves before Blur UV (8a03f123) differed more (7.38 and 6.92
+        # for the two invert_uv cases, against 5.93 and 5.42 now). Uniform:
+        # 6.82 without invert_uv, 5.93 with both; the plug-in's Uniform
+        # result matches the reference's invert_uv result within 0.0627,
+        # next to the right edge of the compared region, and 9.1e-4
+        # inside, not decoded (the twin "..., bound" passes at 0.07).
+        # Linear spreads over the same part of the vector as Uniform, with
+        # a weight falling from the pixel to the far end; the reference's
+        # Linear at offset 0 was not decoded, and differs more than its
+        # Uniform does: 6.04, 6.19 against invert_uv, 5.42 with both
+        # (centred on the pixel, as at -0.5, before 80925cc9: 5.65, 5.39
+        # and 7.27).
         ("VectorBlur2 blur_uv uniform, offset 0, vb_rand", None),
         ("VectorBlur2 blur_uv linear, offset 0, vb_rand", None),
         ("VectorBlur2 blur_uv uniform, offset 0, vb_rand, against invert_uv",
