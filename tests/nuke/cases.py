@@ -4760,6 +4760,27 @@ CASES += [
                        "blurUV": "Uniform"}),
          nuke_post=_vb_forward("vb_rand"),
          **dict(_VB_RAND_INSIDE, channels="rgba")),
+    # the same with vectors along y only (U Channel 0; in the reference, a
+    # forward.u of 0): the pixel aspect ratio changes only U, so both sides
+    # spread the vectors alike and the UVs output is compared (the cases
+    # above are DOCUMENTED at the tests' aspect ratio)
+    case("VectorBlur2 blur_uv uniform, output uvs, vectors along y, vb_rand",
+         ("VectorBlur2", {"scale": 2, "output": "uvs", "blur_uv": "uniform"}),
+         (VECTORBLUR, {"motionAmount": [2, 2], "output": "UVs",
+                       "blurUV": "Uniform", "channelU": 4}),
+         nuke_post=_vb_forward_expr("vb_rand", "0", "g"),
+         **dict(_VB_RAND_INSIDE, channels="rgba")),
+    # (Linear on vb_rand_opaque: vb_rand's small alphas make vectors shorter
+    # than a pixel, a DOCUMENTED difference of Linear)
+    case("VectorBlur2 blur_uv linear, output uvs, vectors along y, "
+         "vb_rand_opaque",
+         ("VectorBlur2", {"scale": 1, "output": "uvs", "blur_uv": "linear"}),
+         (VECTORBLUR, {"motionAmount": [1, 1], "output": "UVs",
+                       "blurUV": "Linear", "channelU": 4}),
+         nuke_post=_vb_forward_expr("vb_rand_opaque", "0", "g"),
+         **dict(_VB_RAND_INSIDE, nuke_inputs=["vb_rand_opaque"],
+                clips={"Source": "vb_rand_opaque", "UV": "vb_rand_opaque"},
+                channels="rgba", tolerance=6e-3)),
     # (linear, on whole vectors: the end pixels of the segments weigh up to 3%
     # differently in the reference, which is not decoded: up to 5.5e-3 on
     # vectors up to 4)
