@@ -110,11 +110,10 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
     "point to the selection or remove it, and drag any selected point to move " \
     "all the selected points together. Escape clears the selection, or cancels " \
     "a drag in progress.\n" \
-    "In Natron versions with the fixed selection rectangle " \
-    "(NatronGitHub/Natron#1196), the viewer selection rectangle also selects the " \
+    "In Natron 2.6 and later, the viewer selection rectangle also selects the " \
     "points of the CornerPin whose overlay is shown (shift+drag adds them to the " \
     "selection), and a click on empty space clears the selection (also when the " \
-    "overlay of another node is shown). In other Natron versions and in other " \
+    "overlay of another node is shown). In earlier Natron versions and in other " \
     "hosts, only click, shift-click and Escape select points.\n" \
     "\n" \
     "This plugin concatenates transforms, except with Extend Edges checked."
