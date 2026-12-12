@@ -5275,8 +5275,8 @@ def zdefocus_case(image, size, max_size=40., gaussian=False):
     near the image edges (edge repeat), the ellipse of the non-square pixels
     (Size is canonical) and the profile of the disc (the area coverage of
     the disc of radius r - 0.5, with r the kernel radius of its level; the
-    ramp and impulse cases are documented differences, see KNOWN, with
-    their bound twins, see BOUNDS).
+    ramp and impulse cases are documented differences, each with its
+    passing twin, see KNOWN).
 
     The white cases are guards: a constant image stays constant with any
     normalized kernel, and they fail if the edge mode darkens or brightens
@@ -7459,9 +7459,14 @@ KNOWN = {
         # and far=-1 put the pixels farther than the focus plane in front
         # of it (contrary to their tooltips; the sign of the defocus is
         # swapped, in its setup views and in its renders, ZDefocus.md 1.3);
-        # ZDefocusCImg follows the tooltips
-        ("ZDefocus2 -depth, C 0.5, Z -1 (ZDefocusCImg -Depth)", None),
-        ("ZDefocus2 far=1, C 0.5, split depth (ZDefocusCImg Far = 1)", None),
+        # ZDefocusCImg follows the tooltips. -depth: 281 of the 1024
+        # compared pixels differ, by up to 3.3e-3; far=1: 800, by up to
+        # 0.45 (the 7 leftmost columns, which the swapped sides leave
+        # alone, match).
+        ("ZDefocus2 -depth, C 0.5, Z -1 (ZDefocusCImg -Depth)",
+         twin(284, 0.0044)),
+        ("ZDefocus2 far=1, C 0.5, split depth (ZDefocusCImg Far = 1)",
+         twin(808, 0.45)),
         # The reference's Layer Setup does not show the layers that its
         # renders use: it rounds the blur to N - 1 even steps of the
         # square root of the radius (49 by default), where its renders
@@ -7472,19 +7477,24 @@ KNOWN = {
         # these cases, no exact rule found): at Maximum Size 40 it shows
         # 9.18, 9.96 and 10.77 where its renders use the levels 9.33,
         # 10.09 and 10.88. ZDefocusCImg never copied it: it shows the
-        # levels it renders, as the option's tooltip says.
-        ("ZDefocus2 layer setup (ZDefocusCImg Layer Setup)", None),
+        # levels it renders, as the option's tooltip says. With curve -0.5,
+        # all 1024 compared pixels differ, by up to 0.29 on a Layer Setup
+        # output of about 2 (15 % of the signal): not a tight bound, so no
+        # twin. The other two differ on 896 and 928 of the 1024 pixels, by
+        # up to 0.047 and 0.13.
+        ("ZDefocus2 layer setup (ZDefocusCImg Layer Setup)", twin(905, 0.049)),
         ("ZDefocus2 layer setup, 10 layers, curve 0.5 "
-         "(ZDefocusCImg Layer Setup, Layer Curve)", None),
+         "(ZDefocusCImg Layer Setup, Layer Curve)", twin(938, 0.14)),
         ("ZDefocus2 layer setup, 10 layers, curve -0.5 "
          "(ZDefocusCImg Layer Setup, Layer Curve)", None),
         # The reference's Fill Foreground has no effect: its renders with
         # it off are those with it on (probed on a near half over an
         # in-focus half, a nearer one, and over a far half);
         # ZDefocusCImg's Fill Foreground off leaves the background hidden
-        # by the blurred foreground unfilled, as its tooltip says.
+        # by the blurred foreground unfilled, as its tooltip says (992 of
+        # the 1024 pixels differ, by up to 0.95).
         ("ZDefocus2 fill foreground off (ZDefocusCImg Fill Foreground)",
-         None),
+         twin(1002, 0.96)),
         # The Image filter, with the reference's Legacy Resize Mode off:
         # its kernel has an even number of pixels and is half a pixel off
         # its center, to the bottom left of the blurred pixel (a defect);
@@ -7514,12 +7524,16 @@ KNOWN = {
         # reference within 1.8e-3 at the sharp edges of this Filter's alpha
         # (21 x 11 pixels at r = 10) and within 8e-5 on its red ramp, also
         # with Filter Channel red and Use Input Channels (tolerance 2e-3).
-        ("ZDefocus2 image, cubic (ZDefocusCImg Image Filter)", None),
-        ("ZDefocus2 image, impulse (ZDefocusCImg Image Filter)", None),
+        # The four differ on 96, 20, 184 and 231 of the 1024 pixels, by up
+        # to 8.1e-3, 0.015, 6.0e-3 and 6.0e-3.
+        ("ZDefocus2 image, cubic (ZDefocusCImg Image Filter)",
+         twin(98, 0.0092)),
+        ("ZDefocus2 image, impulse (ZDefocusCImg Image Filter)",
+         twin(22, 0.017)),
         ("ZDefocus2 image, filter channel red (ZDefocusCImg Filter Channel)",
-         None),
+         twin(186, 0.007)),
         ("ZDefocus2 image, use input channels (ZDefocusCImg Use Input "
-         "Channels)", None),
+         "Channels)", twin(234, 0.007)),
         # With Blur Inside, the reference softens only the pixels whose blur
         # is exactly 0 (within the depth of field, or at the focus) with a
         # kernel of about 0.5 pixel (see the in-focus case below), and
@@ -7532,8 +7546,10 @@ KNOWN = {
         # applies the Blur Inside kernel to every pixel that the defocus
         # does not blur. A defect: sharpness is not monotonic in depth,
         # which makes a sharp band between the softened focus and the
-        # blurred background.
-        ("ZDefocus2 blur inside, level 0 (ZDefocusCImg Blur Inside)", None),
+        # blurred background. Only the 9 pixels of the 3x3 block around the
+        # impulse differ (up to 0.44).
+        ("ZDefocus2 blur inside, level 0 (ZDefocusCImg Blur Inside)",
+         twin(11, 0.44)),
         # ZDefocusCImg's Blur Inside kernel is the separable binomial
         # [1/8, 3/4, 1/8] (a variance of 1/4, a standard deviation of 0.5
         # pixel; its center weight is 0.5625). The reference's in-focus
@@ -7541,8 +7557,9 @@ KNOWN = {
         # variance of 0.253306; the center 0.557553 and the neighbours
         # 0.094571 and 0.016041), which commit e36a0728 implemented (removed
         # on review); it matched within 1e-5. The binomial differs by
-        # 4.95e-3 at the center; its bound twin (BOUNDS) passes just above.
-        ("ZDefocus2 blur inside, in focus (ZDefocusCImg Blur Inside)", None),
+        # 4.95e-3 at the center (9 of the 1024 pixels differ).
+        ("ZDefocus2 blur inside, in focus (ZDefocusCImg Blur Inside)",
+         twin(11, 0.005)),
         # Bloom Gain: ZDefocusCImg multiplies a highlight by
         # 1 + (gain - 1)*R/Rmax, with R the blur radius of its slice (0 for
         # an unblurred level 0) and Rmax that of the last level, so that the
@@ -7562,20 +7579,22 @@ KNOWN = {
         # used R = 0.436 whatever the PAR). With the R/Rmax rule, the boost
         # at a blur of 10 is 2.60, 1.77 and 1.37 at Maximum Size 20, 40 and
         # 80 instead of 2.53, 1.76 and 1.36: the relative differences are
-        # 2.7e-2, 9.3e-3 and 2.7e-3, with bound twins (BOUNDS; at Maximum
-        # Size 20, also the difference of the disc edges, see above). The
-        # level-0 cases are a difference by design over the whole image (no
-        # boost against 1.0327 and 1.0348: up to 0.049 and 0.052), without
-        # a twin.
+        # 2.7e-2, 9.3e-3 and 2.7e-3 (at Maximum Size 20, also the
+        # difference of the disc edges, see above), on 702, 644 and 540 of
+        # the 864 compared pixels. The
+        # level-0 cases differ by design (no boost against 1.0327 and
+        # 1.0348: up to 0.049 and 0.052, on the 512 pixels above the
+        # threshold).
         ("ZDefocus2 bloom threshold 0.5, gain 4, maximum 20 "
-         "(ZDefocusCImg Bloom Threshold, Bloom Gain)", None),
+         "(ZDefocusCImg Bloom Threshold, Bloom Gain)", twin(710, 0.028)),
         ("ZDefocus2 bloom threshold 0.5, gain 4, maximum 40 "
-         "(ZDefocusCImg Bloom Threshold, Bloom Gain)", None),
+         "(ZDefocusCImg Bloom Threshold, Bloom Gain)", twin(651, 0.011)),
         ("ZDefocus2 bloom threshold 0.5, gain 4, maximum 80 "
-         "(ZDefocusCImg Bloom Threshold, Bloom Gain)", None),
-        ("ZDefocus2 bloom, level 0, gain 4 (ZDefocusCImg Bloom)", None),
+         "(ZDefocusCImg Bloom Threshold, Bloom Gain)", twin(546, 0.0037)),
+        ("ZDefocus2 bloom, level 0, gain 4 (ZDefocusCImg Bloom)",
+         twin(518, 0.051)),
         ("ZDefocus2 bloom, level 0, gain 4, PAR 1.0667 (ZDefocusCImg Bloom)",
-         None),
+         twin(518, 0.054)),
         # Bloom Threshold applies to the Rec. 709 luminance (0.2126 R +
         # 0.7152 G + 0.0722 B), as ZDefocusCImg's Luminance options of Depth
         # Channel and Filter Channel; the reference thresholds the Rec. 601
@@ -7583,10 +7602,10 @@ KNOWN = {
         # implemented in commit 06cc7362, removed on review), with which
         # this case matched within 1e-3 (with the disc of that time). The
         # weights select other pixels of the ramp, which get another boost:
-        # up to 0.16 here (with the Bloom Gain rule above). A difference by
-        # design, without a twin: the cases on the grey ramp (R = G = B)
-        # check the rest of the bloom.
-        ("ZDefocus2 bloom (ZDefocusCImg Bloom)", None),
+        # up to 0.16 here (with the Bloom Gain rule above; 934 of the 1024
+        # pixels differ). A difference by design; the
+        # cases on the grey ramp (R = G = B) check the rest of the bloom.
+        ("ZDefocus2 bloom (ZDefocusCImg Bloom)", twin(944, 0.17)),
         # ZDefocusCImg's Disc of kernel radius r is the ellipse of radius
         # r - 0.5 (on non-square pixels, of radii rx, ry times
         # 1 - 0.5/max(rx, ry)), each pixel weighing the fraction of its area
@@ -7601,37 +7620,43 @@ KNOWN = {
         # and ex, ey the radii of the edge, 0 where |d - ey| > 1.1,
         # normalized. That fit matched these cases at their tolerance
         # (1e-3, 2e-3 for aspect 2; the disc cases within 9e-4), with
-        # residuals on an impulse of 1.4e-4
-        # at a radius of 9.9, 8.9e-4 at 3.9 and 2.3e-3 at 2.9. The coverage
+        # residuals on an impulse of 1.4e-4 at a radius of 9.9, 8.9e-4 at
+        # 3.9 and 2.3e-3 at 2.9. The coverage
         # differs by up to 5.2e-3 (gamma correction), and on an impulse by
         # 5.9e-4 at a radius of 9.9 (Size 20, which passes), 1.1e-3 at
         # about 7, 2.2e-3 at 4.9, 2.7e-3 at 3.9 and 3.0e-3 at about 3.5.
-        # Each has a bound twin (BOUNDS).
+        # In gamma correction, all 1024 compared pixels differ, by at most
+        # 5.2e-3 on values up to 2.7 (0.2 % of the signal), a tight bound:
+        # its twin bounds the value only.
         ("ZDefocus2 depth 2, focus 1, size 20, ramp (ZDefocusCImg disc)",
-         None),
+         twin(453, 0.0041)),
         ("ZDefocus2 depth 2, focus 1, size 10, ramp (ZDefocusCImg disc)",
-         None),
+         twin(194, 0.0045)),
         ("ZDefocus2 depth 2, focus 1, size 10, impulse (ZDefocusCImg disc)",
-         None),
+         twin(20, 0.0032)),
         ("ZDefocus2 depth 2, focus 1, size 8, ramp (ZDefocusCImg disc)",
-         None),
+         twin(194, 0.0035)),
         ("ZDefocus2 depth 2, focus 1, size 8, impulse (ZDefocusCImg disc)",
-         None),
+         twin(22, 0.0038)),
         ("ZDefocus2 depth 2, focus 1, size 9, maximum 7.3, ramp "
-         "(ZDefocusCImg disc)", None),
+         "(ZDefocusCImg disc)", twin(130, 0.0029)),
         ("ZDefocus2 depth 2, focus 1, size 9, maximum 7.3, impulse "
-         "(ZDefocusCImg disc)", None),
+         "(ZDefocusCImg disc)", twin(20, 0.0041)),
         ("ZDefocus2 depth 2, focus 1, size 14, maximum 60, ramp "
-         "(ZDefocusCImg disc)", None),
+         "(ZDefocusCImg disc)", twin(259, 0.0028)),
         ("ZDefocus2 depth 2, focus 1, size 14, maximum 60, impulse "
-         "(ZDefocusCImg disc)", None),
-        ("ZDefocus2 10 layers, curve -1 (ZDefocusCImg Layer Curve)", None),
-        ("ZDefocus2 aspect 2 (ZDefocusCImg Aspect Ratio)", None),
-        ("ZDefocus2 aspect 0.5 (ZDefocusCImg Aspect Ratio)", None),
-        ("ZDefocus2 gamma correction (ZDefocusCImg Gamma Correction)", None),
-        ("ZDefocus2 depth of field 0.4 (ZDefocusCImg Depth of Field)", None),
-        ("ZDefocus2 mix 0.5 (ZDefocusCImg Mix)", None),
-        ("ZDefocus2 channels rgb (ZDefocusCImg Process A off)", None)],
+         "(ZDefocusCImg disc)", twin(4, 0.0021)),
+        ("ZDefocus2 10 layers, curve -1 (ZDefocusCImg Layer Curve)",
+         twin(18, 0.0024)),
+        ("ZDefocus2 aspect 2 (ZDefocusCImg Aspect Ratio)", twin(10, 0.0043)),
+        ("ZDefocus2 aspect 0.5 (ZDefocusCImg Aspect Ratio)", twin(10, 0.0029)),
+        ("ZDefocus2 gamma correction (ZDefocusCImg Gamma Correction)",
+         value_twin(0.0063)),
+        ("ZDefocus2 depth of field 0.4 (ZDefocusCImg Depth of Field)",
+         twin(6, 0.0027)),
+        ("ZDefocus2 mix 0.5 (ZDefocusCImg Mix)", twin(324, 0.0026)),
+        ("ZDefocus2 channels rgb (ZDefocusCImg Process A off)",
+         twin(245, 0.0043))],
 }
 _BY_NAME = {_c["name"]: _c for _c in CASES}
 for _known, _entries in KNOWN.items():
