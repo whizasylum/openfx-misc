@@ -184,6 +184,9 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              Source Alpha, Inside Mask and Outside Mask outputs, is 1 in 16-bit images too (it was 1/65535)
 // versions 1.1 and 2.0: the Composite output is over Bg (it was over opaque black unless Use Bg Luminance or
 //              Use Bg Chroma was checked: Bg was not read)
+// versions 1.1 and 2.0: where C has no sample (outside its region of definition), the screen colour is
+//              transparent black, so the matte is opaque there (the screen colour of the previous pixel read
+//              was kept, which depended on the tiling and the threads)
 // versions 1.1 and 2.0: Clean Plate output with C disconnected (and a screen type other than Pick) is not a
 //              pass-through of the disconnected C (which 1.0, in Natron 2.5, was): it is transparent black (issue #328)
 // version 2.0: Luminance Match (with Screen Range), Autolevels (with the Yellow, Cyan and Magenta overrides) and
@@ -1641,9 +1644,6 @@ private:
         const int pfgComponents = componentCount(_pfgImg);
         const int cComponents = componentCount(_cImg);
         const int bgComponents = componentCount(_bgImg);
-        // the screen colour: the Pick colour, or the last sample read from C (where C has no sample,
-        // the previous pixel's screen colour is kept)
-        float c[4] = {_color[0], _color[1], _color[2], 1.};
 
         for (int y = procWindow.y1; y < procWindow.y2; ++y) {
             if ( _effect.abort() ) {
@@ -1668,7 +1668,20 @@ private:
                 float pfg[4] = {0., 0., 0., 1.};
                 float bg[4] = {0., 0., 0., 1.};
                 float out[4] = {0., 0., 0., 1.};
+                // Where an input has no sample (outside its region of definition), it is transparent black.
+                // In the OFX Programming Reference, "The RoD is the maximum area that an image may have
+                // pixels in" (Images and Clips); hosts "pad images with an appropriate amount of
+                // black/transparent pixels" (Image Processing Architectures); and "If an effect is asked to
+                // render outside of its region of definition, it should fill those pixels in with black
+                // transparent pixels" (Rendering).
+                // the screen colour: the Pick colour, or the sample of C
+                float c[4] = {0., 0., 0., 0.};
 
+                if (_useColor) {
+                    for (int i = 0; i < 3; ++i) {
+                        c[i] = _color[i];
+                    }
+                }
                 if (fgPix) {
                     readPixel(fgPix, fgComponents, false, fg);
                 }

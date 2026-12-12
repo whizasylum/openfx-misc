@@ -273,8 +273,9 @@ pfm("dsnoise.alpha.pfm", 128, 96,
 pfm("dsmask.alpha.pfm", 128, 96, lambda x, y, c: x / 127., 1)
 # pikfg.pfm (and pikfg.alpha.pfm), pikc.pfm, pikbg.pfm: 64x48 PF for PIK, a bluescreen foreground with
 # a reddish subject (a disc of radius 14 at (32,24), soft over 4 pixels) and per-pixel variations,
-# its clean plate (the blue screen alone, with a vertical gradient) and a background (a diagonal
-# ramp); the alpha of pikfg is a horizontal ramp from 0 to 1 (Source Alpha, Add to Inside Mask)
+# its clean plate (the blue screen alone, with a vertical gradient; pikchalf.pfm is its left half) and
+# a background (a diagonal ramp); the alpha of pikfg is a horizontal ramp from 0 to 1 (Source Alpha,
+# Add to Inside Mask)
 def pikc(x, y, c):
     return (0.1, 0.2, 0.7)[c] + 0.1 * y / 47.
 def pikfg(x, y, c):
@@ -285,6 +286,8 @@ def pikfg(x, y, c):
 pfm("pikfg.pfm", 64, 48, pikfg)
 pfm("pikfg.alpha.pfm", 64, 48, lambda x, y, c: x / 63., 1)
 pfm("pikc.pfm", 64, 48, pikc)
+# pikchalf.pfm: the left half of pikc.pfm (a C smaller than Fg)
+pfm("pikchalf.pfm", 32, 48, pikc)
 pfm("pikbg.pfm", 64, 48, lambda x, y, c: (0.6, 0.4, 0.2)[c] * (x + y) / 110.)
 EOF2
 
@@ -3012,6 +3015,8 @@ no key|general|float||noKey=1 $_pik_masks
 Bg luminance and chroma|general|float||ubl=1 ubc=1
 Bg chroma Rec.2020|general|float||ubc=1 colorspace=1
 PFg|general|float||-i PFg=file:pikbg.pfm
+C smaller than Fg|general|float|mean=0.183,0.16,0.36,0.579+tol=0.002|-i C=file:pikchalf.pfm
+C smaller than Fg tile|general|float|tile|-i C=file:pikchalf.pfm --window 36,8,60,40
 version 1|general|float||-m 1 $_pik_masks $_pik_clip ubl=1
 RGB Fg|general|short float|mean=0.246,0.265,0.675,1+tol=0.002|--components rgba,rgb,alpha -i Fg=file:pikfg.pfm#rgb show=0
 filter context|filter|float||show=9
