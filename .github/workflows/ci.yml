@@ -56,11 +56,24 @@ on:
       - 'Natron-*-[aA][lL][pP][hH][aA]*'
       # the release of Natron's testing bundles (natron-testing.yml), not a version
       - '!natron_testing'
+    # Files that no job here reads (pull_request: the same list). A run is skipped only when every
+    # changed file is ignored. Not tests/natron, tests/released-versions.txt, .github/tools or
+    # release.yml (build_linux_rocky9 compares its container), which the jobs read.
     paths-ignore:
       - Documentation/**
       - '**/*.md'
       - LICENSE
       - README-hosts.txt
+      - gpl-header-c.txt
+      - .gitignore
+      # the tests against the reference host and in Resolve, run locally only
+      - 'tests/nuke/**'
+      - 'tests/resolve/**'
+      # the other workflows and their parameters
+      - .github/workflows/nightly.yml
+      - .github/workflows/natron-testing.yml
+      - .github/parameters/osmesa-install.sha256
+      - .github/parameters/release-python-requirements.txt
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
@@ -68,6 +81,16 @@ on:
       - '**/*.md'
       - LICENSE
       - README-hosts.txt
+      - gpl-header-c.txt
+      - .gitignore
+      # the tests against the reference host and in Resolve, run locally only
+      - 'tests/nuke/**'
+      - 'tests/resolve/**'
+      # the other workflows and their parameters
+      - .github/workflows/nightly.yml
+      - .github/workflows/natron-testing.yml
+      - .github/parameters/osmesa-install.sha256
+      - .github/parameters/release-python-requirements.txt
   workflow_dispatch:
 
 permissions:
