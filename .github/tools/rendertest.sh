@@ -258,6 +258,19 @@ pfm("bilat.pfm", 64, 48,
 # 1; 2), x 32 to 63 a ramp in x, (64 (x - 32) + 32.25) / 4095 (for EqualizeCImg's Clamp to Range)
 for name, v in (("eqhi", 1. + 2.**-23), ("eq1", 1.), ("eq2", 2.)):
     pfm(name + ".pfm", 64, 48, lambda x, y, c, v=v: v if x < 32 else (64 * (x - 32) + 32.25) / 4095.)
+# dsnoise.pfm (and its alpha, dsnoise.alpha.pfm): a 128x96 PF noisy picture for DenoiseSharpen, a
+# horizontal ramp from 0.2 to 0.6 with a brighter 48x36 square at (40,30) (an edge in each direction,
+# different in each channel), plus pseudo-random noise of amplitude 0.08 (values slightly outside
+# [0,1] in a few pixels); the alpha is a vertical ramp from 0.3 to 0.9 with its own noise. 128x96 is
+# large enough for the five wavelet levels of the B3 spline filter (64 pixels at the coarsest).
+# dsmask.alpha.pfm: a 128x96 Pf horizontal ramp from 0 to 1 (Mask, AnalysisMask)
+def dsnoise(x, y, c):
+    sq = 0.3 - 0.1 * c if 40 <= x < 88 and 30 <= y < 66 else 0.
+    return 0.2 + 0.4 * x / 127. + sq + 0.08 * (((x * 7919 + y * 104729 + c * 4099) % 1009) / 1009. - 0.5)
+pfm("dsnoise.pfm", 128, 96, dsnoise)
+pfm("dsnoise.alpha.pfm", 128, 96,
+    lambda x, y, c: 0.3 + 0.6 * y / 95. + 0.06 * (((x * 104729 + y * 7919) % 1013) / 1013. - 0.5), 1)
+pfm("dsmask.alpha.pfm", 128, 96, lambda x, y, c: x / 127., 1)
 EOF2
 
 # check REPORT DEPTH EXPECT [CLIP=CRC32...]: check the --report JSON file of a
@@ -2883,6 +2896,58 @@ done
 # Merge 1 with A disconnected takes B alone whatever the operator
 tests+=("Merge 1 operator 28 B alone|net.sf.openfx.MergePlugin|filter|float|nonconst||-m 1 -i A=none -i Source=$_merge_b -i Mask=$_merge_m mix=0.7 operation=28 --frames 0 BChannelsG=0")
 unset _merge_a _merge_b _merge_m _op _in _d3 _d2 _dv
+# DenoiseSharpen, one case per stage of the algorithm, for .github/tools/crc-compare.sh (a refactoring
+# must render the same): the color models, the B3 spline and linear wavelets, the global and adaptive
+# thresholds, the gains and amounts, sharpening, the Noise and Sharpen outputs, alpha, RGB and Alpha
+# inputs, mask and mix, render scale 0.5, a tile, an image too small for the five levels, and the noise
+# analysis (Analyze Noise Levels, which locks the analysis, then the render). On dsnoise.pfm (a noisy
+# ramp with a square); most checks are only nonconst and notidentity (and tile, comps), a few float
+# cases also check their mean, so that the ordinary runs catch a gross regression. Color Model and B3
+# Spline come before the noise levels ($_ds_lock): changing them resets the noise levels to 0 (the
+# analysis no longer applies), which would make the render an identity.
+# _stage_inputs "CLIP=SPEC..." ARGS: the -i of each CLIP=SPEC whose clip ARGS do not give (hostDemo
+# refuses a clip given twice), then ARGS
+_stage_inputs() {
+    local _i _out=
+    for _i in $1; do
+        case " $2 " in *" -i ${_i%%=*}="*) ;; *) _out="$_out -i $_i" ;; esac
+    done
+    echo "${_out# } $2"
+}
+_ds_in="Source=file:dsnoise.pfm+dsnoise.alpha.pfm Mask=none AnalysisSource=none AnalysisMask=none"
+_ds_lock="analysisLock=1 ylrNoiseLevelHigh=0.03 ylrNoiseLevelMedium=0.01 cbagNoiseLevelHigh=0.02 crbbNoiseLevelHigh=0.02 cbagNoiseLevelLow=0.005 crbbNoiseLevelVeryLow=0.002"
+_ds_rect="bottomLeft=0,0 size=128,96"
+while IFS='|' read -r _name _d _check _args; do
+    tests+=("DenoiseSharpen stages $_name|net.sf.openfx.DenoiseSharpen|filter|$_d|$_check||$(_stage_inputs "$_ds_in" "--frames 0 $_args")")
+done << EOF
+YCbCr adaptive|*|nonconst+notidentity|$_ds_lock
+YCbCr global threshold|float|nonconst+notidentity+mean=0.441,0.427,0.413,0.6+tol=0.002|$_ds_lock adaptiveRadius=0
+linear wavelet|float|nonconst+notidentity|useB3Spline=0 $_ds_lock
+linear wavelet global threshold|float|nonconst+notidentity|useB3Spline=0 adaptiveRadius=0 $_ds_lock
+Lab|*|nonconst+notidentity|colorModel=1 $_ds_lock
+gamma RGB R unchecked|*|nonconst+notidentity|colorModel=2 $_ds_lock NatronOfxParamProcessR=0
+linear RGB|float|nonconst+notidentity+mean=0.442,0.428,0.414,0.6+tol=0.002|colorModel=3 adaptiveRadius=2 $_ds_lock
+sharpen Y only|short float|nonconst+notidentity|$_ds_lock sharpenAmount=2 sharpenSize=5
+sharpen all channels|float|nonconst+notidentity|colorModel=2 $_ds_lock sharpenAmount=2 sharpenLuminance=0
+sharpen size 0|float|nonconst+notidentity|$_ds_lock sharpenAmount=1 sharpenSize=0
+output noise|byte short|nonconst+notidentity|$_ds_lock outputMode=1
+output noise|float|nonconst+notidentity+mean=-0.000745,-0.000637,-0.000657,0+tol=0.0001|$_ds_lock outputMode=1
+output sharpen|float|nonconst+notidentity|$_ds_lock outputMode=2 sharpenAmount=3
+alpha|float|nonconst+notidentity|$_ds_lock NatronOfxParamProcessA=1 alphaNoiseLevelHigh=0.03 alphaNoiseLevelMedium=0.01
+amounts and gains|float|nonconst+notidentity|$_ds_lock denoiseAmount=0.6 ylrAmount=0.5 cbagGain=2 noiseLevelGain=1.2 enableFreqMedium=0 gainFreqHigh=1.5
+mask mix premult|float|nonconst+notidentity|$_ds_lock -i Mask=file:dsnoise.pfm+dsmask.alpha.pfm mix=0.7 maskInvert=1 premult=1
+scale 0.5|float|nonconst+notidentity|$_ds_lock --scale 0.5
+tile|float|nonconst+notidentity+tile|$_ds_lock --window 20,10,90,70
+RGB|float|comps=RGB+nonconst+notidentity|--components rgba,rgb,alpha $_ds_lock -i Source=file:dsnoise.pfm#rgb
+Alpha|float|comps=Alpha+nonconst+notidentity|$_ds_lock -i Source=file:dsnoise.pfm+dsnoise.alpha.pfm#alpha NatronOfxParamProcessA=1 alphaNoiseLevelHigh=0.03
+small image|float|nonconst+notidentity|colorModel=3 $_ds_lock -i Source=file:mergea.pfm+mergea.alpha.pfm NatronOfxParamProcessA=1 alphaNoiseLevelHigh=0.1
+analysis|float|nonconst|$_ds_rect -s analyzeNoiseLevels
+analysis linear wavelet Lab|float|nonconst|$_ds_rect useB3Spline=0 colorModel=1 -s analyzeNoiseLevels
+analysis mask alpha|float|nonconst|$_ds_rect NatronOfxParamProcessA=1 -i AnalysisMask=file:dsnoise.pfm+dsmask.alpha.pfm -s analyzeNoiseLevels
+analysis source|float|nonconst|$_ds_rect -i AnalysisSource=file:dsnoise.pfm+dsmask.alpha.pfm -s analyzeNoiseLevels
+EOF
+unset -f _stage_inputs
+unset _ds_in _ds_lock _ds_rect _name _d _check _args
 # Every Shadertoy preset (the "Load from Preset" choice, lib.sh's shadertoy_presets) compiles and
 # renders, with OpenGL, without NaN (hostDemo fails a float output with NaN): MergeOut and Color
 # Grid did not compile, Glitch A and B rendered NaN. A quarter-scale float frame 0 each, with a ramp
