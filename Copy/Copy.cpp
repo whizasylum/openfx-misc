@@ -485,14 +485,23 @@ public:
                _unpremult && _premultInvert && _mix);
         if (gIsMultiPlanar) {
             // the channel menus of the multiplane suites: Copy and Layer Copy Layer list A's channels and layers, To
-            // B's (MultiPlaneEffect also requests these layers in getClipComponents())
+            // B's and the layers created on the effect, Mask From B and (Un)premult None and B's channels
+            // (MultiPlaneEffect also requests these layers in getClipComponents())
             for (int i = 0; i < kChannelPairs; ++i) {
                 FetchChoiceParamOptions from = FetchChoiceParamOptions::createFetchChoiceParamOptionsForInputChannel();
                 from.dependsClips.push_back(_srcClipA);
                 fetchDynamicMultiplaneChoiceParameter(_from[i]->getName(), from);
                 FetchChoiceParamOptions to = FetchChoiceParamOptions::createFetchChoiceParamOptionsForInputChannel();
+                to.addCreatedPlanes = true;
                 to.dependsClips.push_back(_srcClipB);
                 fetchDynamicMultiplaneChoiceParameter(_to[i]->getName(), to);
+            }
+            for (const ChoiceParam* param : {_maskChannelInput, _unpremult}) {
+                FetchChoiceParamOptions b = FetchChoiceParamOptions::createFetchChoiceParamOptionsForInputChannel();
+                b.addNoneOption = true;
+                b.addConstantOptions = false;
+                b.dependsClips.push_back(_srcClipB);
+                fetchDynamicMultiplaneChoiceParameter(param->getName(), b);
             }
             FetchChoiceParamOptions layer = FetchChoiceParamOptions::createFetchChoiceParamOptionsForOutputPlane();
             layer.isOutputPlaneChoice = false;
@@ -561,9 +570,6 @@ private:
     // Whether Inject writes the mask layer: Inject on, and a mask (the Mask input, or Mask From B).
     bool injects(const CopySettings& s) const;
 
-    // Rebuild a None + channels of B menu (Mask From B, (Un)premult) from B's layers (dynamic choices).
-    void updateBChannelMenu(ChoiceParam* param);
-
     // The input that the metadata (frame rate, premultiplication) come from, or nullptr if it is not connected.
     Clip* metadataClip() const;
 
@@ -616,10 +622,11 @@ injectPlaneString()
     return s;
 }
 
-// The layers that a channel option of the multiplane suites can name: the color layer, the hard-coded ones, and
-// those of the clips.
+// The layers that a channel option of the multiplane suites can name: the color layer, the hard-coded ones, those
+// of the clips, and those created on the effect (the To menus list them).
 std::vector<ImagePlaneDesc>
-candidatePlanes(const std::vector<const Clip*>& clips)
+candidatePlanes(const ImageEffect& effect,
+                const std::vector<const Clip*>& clips)
 {
     std::vector<ImagePlaneDesc> planes = {ImagePlaneDesc::getRGBAComponents()};
     for (const ImagePlaneDesc* plane : hardCodedPlanes()) {
@@ -643,6 +650,18 @@ candidatePlanes(const std::vector<const Clip*>& clips)
     }
 #else
     unused(clips);
+#endif
+#ifdef OFX_EXTENSIONS_NATRON
+    std::vector<std::string> created;
+    effect.getExtraneousPlanesCreated(&created);
+    for (const std::string& p : created) {
+        const ImagePlaneDesc plane = ImagePlaneDesc::mapOFXPlaneStringToPlane(p);
+        if ( plane && ( std::find(planes.begin(), planes.end(), plane) == planes.end() ) ) {
+            planes.push_back(plane);
+        }
+    }
+#else
+    unused(effect);
 #endif
 
     return planes;
@@ -724,7 +743,7 @@ CopyPlugin::getChannel(ChoiceParam* param,
     // MultiPlaneEffect::getPlaneNeeded(), which reads the value at no particular time, gives the constant 0 for a
     // channel of a disconnected clip (Copy reads B when A is not connected), and the constant 0 or 1 for a color
     // channel that the clip lacks (Copy then keeps B's, or fails with "Missing input channel").
-    for ( const ImagePlaneDesc& plane : candidatePlanes({_srcClipA, _srcClipB}) ) {
+    for ( const ImagePlaneDesc& plane : candidatePlanes(*this, {_srcClipA, _srcClipB}) ) {
         for (int k = 0; k < plane.getNumComponents(); ++k) {
             std::string id, label;
             plane.getChannelOption(k, &id, &label);
@@ -804,7 +823,7 @@ CopyPlugin::getSettings(double time) const
         const std::string option = selectedOption(_layerCopyLayer, time, &byLabel);
         if ( !option.empty() && (option != kMultiPlanePlaneParamOptionNone) &&
              !( byLabel && (option == kMultiPlanePlaneParamOptionNoneLabel) ) ) {
-            for ( const ImagePlaneDesc& plane : candidatePlanes({_srcClipA, _srcClipB}) ) {
+            for ( const ImagePlaneDesc& plane : candidatePlanes(*this, {_srcClipA, _srcClipB}) ) {
                 std::string id, label;
                 plane.getPlaneOption(&id, &label);
                 if ( (byLabel ? label : id) == option ) {
@@ -870,64 +889,6 @@ CopyPlugin::injects(const CopySettings& s) const
 {
     // without a mask, Inject writes nothing, and a To of mask.a copies into it (as in the reference)
     return s.inject && ( s.maskFromB.isChannel() || _maskClip->isConnected() );
-}
-
-// A choice option: its label, hint and name (enum).
-struct BChannelOption
-{
-    std::string label, hint, name;
-};
-
-// The options of a None + channels of B menu: None, the color channels, then those of the layers (with the multiplane
-// suites).
-std::vector<BChannelOption>
-bChannelOptions(const std::vector<ImagePlaneDesc>& planes)
-{
-    std::vector<BChannelOption> options = { {kMultiPlanePlaneParamOptionNoneLabel, "No channel.", kMultiPlanePlaneParamOptionNone} };
-    for (const ImagePlaneDesc& plane : planes) {
-        for (int k = 0; k < plane.getNumComponents(); ++k) {
-            BChannelOption o;
-            plane.getChannelOption(k, &o.name, &o.label);
-            o.hint = o.label + " of B.";
-            options.push_back(o);
-        }
-    }
-
-    return options;
-}
-
-void
-CopyPlugin::updateBChannelMenu(ChoiceParam* param)
-{
-    // the color channels, and the layers that B has
-    std::vector<ImagePlaneDesc> planes = {ImagePlaneDesc::getRGBAComponents()};
-#ifdef OFX_EXTENSIONS_NUKE
-    if ( _srcClipB->isConnected() ) {
-        std::vector<std::string> present;
-        _srcClipB->getPlanesPresent(&present);
-        for (const std::string& p : present) {
-            if ( !ImagePlaneDesc::isColorPlane(p) && (p != colorPlaneString()) ) {
-                const ImagePlaneDesc plane = ImagePlaneDesc::mapOFXPlaneStringToPlane(p);
-                if (plane) {
-                    planes.push_back(plane);
-                }
-            }
-        }
-    }
-#endif
-    const std::vector<BChannelOption> options = bChannelOptions(planes);
-    std::vector<std::string> labels, hints, names;
-    for (const BChannelOption& o : options) {
-        labels.push_back(o.label);
-        hints.push_back(o.hint);
-        names.push_back(o.name);
-    }
-    std::vector<std::string> oldLabels, oldNames;
-    param->getOptions(&oldLabels, nullptr, &oldNames);
-    if ( (labels != oldLabels) || ( !oldNames.empty() && (names != oldNames) ) ) {
-        // the host keeps the selected option by its name
-        param->resetOptions(labels, hints, names);
-    }
 }
 
 ChannelPlan
@@ -1247,10 +1208,6 @@ CopyPlugin::getClipPreferences(ClipPreferencesSetter &clipPreferences)
     if (gIsMultiPlanar) {
         // refresh the channel menus
         MultiPlaneEffect::getClipPreferences(clipPreferences);
-        if (gIsMultiPlanarV2) {
-            updateBChannelMenu(_maskChannelInput);
-            updateBChannelMenu(_unpremult);
-        }
     }
     // the inputs keep their components (the render reads the channels that each one has)
     if ( _srcClipB->isConnected() ) {
@@ -1586,7 +1543,7 @@ defineChannelChoice(ImageEffectDescriptor &desc,
 
 // A None + channels of B choice (Mask From B, (Un)premult), None by default: the color channels without the multiplane
 // suites; with them, also the channels of the hard-coded layers (hosts without dynamic choices), or those of B's
-// layers (CopyPlugin::updateBChannelMenu()).
+// layers (MultiPlaneEffect::getClipPreferences()).
 ChoiceParamDescriptor*
 defineBChannelChoice(ImageEffectDescriptor &desc,
                      PageParamDescriptor *page,
@@ -1597,24 +1554,9 @@ defineBChannelChoice(ImageEffectDescriptor &desc,
     if (!gIsMultiPlanar) {
         return defineChannelChoice(desc, page, name, label, hint, eChannelNone);
     }
-    ChoiceParamDescriptor* param = desc.defineChoiceParam(name);
-    param->setLabel(label);
-    param->setHint(hint);
-    std::vector<ImagePlaneDesc> planes = {ImagePlaneDesc::getRGBAComponents()};
-    if (!gIsMultiPlanarV2) {
-        for (const ImagePlaneDesc* plane : hardCodedPlanes()) {
-            planes.push_back(*plane);
-        }
-    }
-    for ( const BChannelOption& o : bChannelOptions(planes) ) {
-        param->appendOption(o.label, o.hint, o.name);
-    }
+    ChoiceParamDescriptor* param = MultiPlane::Factory::describeInContextAddPlaneChannelChoice(desc, page, std::vector<std::string>{kClipB}, name, label, hint,
+                                                                                               /*addConstants=*/ false, /*addNoneOption=*/ true);
     param->setDefault(0);
-    param->setAnimates(false); // the options change with B's layers
-    desc.addClipPreferencesSlaveParam(*param);
-    if (page) {
-        page->addChild(*param);
-    }
 
     return param;
 }
