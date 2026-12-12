@@ -340,7 +340,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 #define kParamErodeQualityHint "Above a blur width of about Quality pixels (twice the size), the blur is computed on the image reduced by an integer factor, then enlarged: lower values are faster and give a softer edge. The reduction factor grows by one for every Quality pixels of blur width."
 #define kParamErodeQualityDefault 15
 // Blur version 5: the same parameter, for the FIR Gaussian, Box, Triangle and Quadratic filters
-#define kParamBlurQualityHint "With the FIR Gaussian, Box, Triangle and Quadratic filters, above a size of about Quality pixels, the blur is computed on the image reduced by an integer factor, then enlarged by linear interpolation: lower values are faster, and give a softer result. The reduction factor grows by one for every Quality pixels of size. With an even factor, the last pixels before the end of the input are enlarged from the centres of the reduced pixels. At a reduced render scale, the factor comes from the scaled size. Above 0, Box, Triangle and Quadratic are also the continuous filter sampled at the pixels, at any size (Box: with partly covered end pixels; Quadratic: a quadratic B-spline). 0 never reduces the image, and keeps Box, Triangle and Quadratic made of box filters. The other filters and the derivatives ignore it."
+#define kParamBlurQualityHint "With the FIR Gaussian, Box, Triangle and Quadratic filters, above a size of about Quality pixels, the blur is computed on the image reduced by an integer factor, then enlarged by linear interpolation: lower values are faster, and give a softer result. The reduction factor grows by one for every Quality pixels of size. At a reduced render scale, the factor comes from the scaled size. Above 0, Box, Triangle and Quadratic are also the continuous filter sampled at the pixels, at any size (Box: with partly covered end pixels; Quadratic: a quadratic B-spline). 0 never reduces the image, and keeps Box, Triangle and Quadratic made of box filters. The other filters and the derivatives ignore it."
 #define kParamBlurQualityDefault 15
 
 #define kParamErodeBlur "blur"
@@ -1682,8 +1682,7 @@ erodeBlurAxis(cimg_library::CImg<cimgpix_t>& img,
               int rod1,
               ReducedBoundaryEnum boundary,
               Aborted aborted,
-              FilterEnum filter = eFilterGaussianFIR,
-              int outEnd = INT_MIN)
+              FilterEnum filter = eFilterGaussianFIR)
 {
     const bool neumann = (boundary != eReducedBoundaryBlack);
     const bool fir = (filter == eFilterGaussianFIR);
@@ -1717,21 +1716,10 @@ erodeBlurAxis(cimg_library::CImg<cimgpix_t>& img,
     // the reduced pixels of the source region
     const std::ptrdiff_t lowMin = floorDiv(origin + iMin, f);
     const std::ptrdiff_t lowMax = floorDiv(origin + iMax, f);
-    // the position, in reduced pixels, of the sample i
-    // Blur version 5, with an even factor: the end of the lines (outEnd is one past their last pixel in the
-    // source region, INT_MIN if it is not known) is enlarged otherwise. From the centre of the last reduced pixel that has one
-    // in the output (pixel kTail f + f/2), the positions are those of the block centres along both axes,
-    // (X + 0.5)/f - 0.5; if only the last pixel is there, it takes that reduced pixel.
-    const bool hasTail = (f % 2 == 0) && (outEnd != INT_MIN);
-    const std::ptrdiff_t lastPixel = hasTail ? static_cast<std::ptrdiff_t>(outEnd) - 1 : PTRDIFF_MIN;
-    const std::ptrdiff_t kTail = hasTail ? floorDiv(lastPixel - f / 2, f) : 0;
-    const std::ptrdiff_t tailStart = hasTail ? kTail * f + f / 2 : PTRDIFF_MAX;
+    // the position, in reduced pixels, of the sample i: that of its centre
     auto position = [&](std::ptrdiff_t i) -> double {
-        const std::ptrdiff_t Xi = origin + i;
-        const double X = static_cast<double>(Xi);
-        if (Xi >= tailStart && Xi <= lastPixel) {
-            return (lastPixel == tailStart) ? static_cast<double>(kTail) : (X + 0.5) / f - 0.5;
-        }
+        const double X = static_cast<double>(origin + i);
+
         return (X + 0.5) / f - 0.5;
     };
     auto clampLow = [&](std::ptrdiff_t k) -> std::ptrdiff_t {
@@ -3276,11 +3264,8 @@ public:
             Coords::toPixelEnclosing(_srcClip->getRegionOfDefinition(args.time), args.renderScale, _srcClip->getPixelAspectRatio(), &rod);
         }
         auto aborted = [this]() { return abort(); };
-        // the end of the lines of the source region, for the even factors (Blur only: ErodeBlur version 5 is
-        // unchanged)
-        const bool tail = (boundary != eReducedBoundaryNearestBlock) && (rod.x2 > rod.x1) && (rod.y2 > rod.y1);
-        const bool done = erodeBlurAxis(img, sx, fx, Axis::eX, x1, rod.x1, rod.x2, boundary, aborted, filter, tail ? rod.x2 : INT_MIN) &&
-                          erodeBlurAxis(img, sy, fy, Axis::eY, y1, rod.y1, rod.y2, boundary, aborted, filter, tail ? rod.y2 : INT_MIN);
+        const bool done = erodeBlurAxis(img, sx, fx, Axis::eX, x1, rod.x1, rod.x2, boundary, aborted, filter) &&
+                          erodeBlurAxis(img, sy, fy, Axis::eY, y1, rod.y1, rod.y2, boundary, aborted, filter);
 
         return done ? BlurResult::eBlurred : BlurResult::eAborted;
     }

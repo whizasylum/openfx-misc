@@ -4253,8 +4253,7 @@ CASES += [
     # with Quality 4: by 3 with the gaussian); under it, Box, Triangle and
     # Quadratic are the continuous filter sampled at the pixels (size 5).
     # The reference crops its output to the format, which is the picture
-    # here: Expand RoD is off, for the lines to end at the same pixel (with
-    # an even factor their last pixels are enlarged otherwise).
+    # here: Expand RoD is off, for the lines to end at the same pixel.
     case("Blur size 12, Quality 4, gaussian",
          ("Blur", {"size": 12, "quality": 4, "filter": "gaussian"}),
          (CIMG + "CImgBlur", {"size": [12, 12], "quality": 4,
@@ -4290,8 +4289,7 @@ CASES += [
          (CIMG + "CImgBlur", {"size": [5, 5], "quality": 4,
                               "expandRoD": 0, "filter": "Quadratic", "boundary": "Nearest"}),
          input="ramp", channels="rgba", tolerance=1e-5),
-    # even factors (2 and 4): the last pixels of the lines are enlarged from
-    # the centres of the blocks
+    # even factors (2 and 4)
     case("Blur size 7, Quality 4, gaussian",
          ("Blur", {"size": 7, "quality": 4, "filter": "gaussian"}),
          (CIMG + "CImgBlur", {"size": [7, 7], "quality": 4,
@@ -4333,8 +4331,7 @@ CASES += [
                               "filter": "Box"}),
          input="impulse", tolerance=1e-5),
     # Expand RoD (the default) is the reference's crop off: the output
-    # grows, and the last pixels of the lines (even factor 4) are those
-    # before the end of the input
+    # grows (even factor 4)
     case("Blur size 16, Quality 4, gaussian, Expand RoD (crop off)",
          ("Blur", {"size": 16, "quality": 4, "crop": False}),
          (CIMG + "CImgBlur", {"size": [16, 16], "quality": 4,
@@ -9137,7 +9134,46 @@ KNOWN = {
         ("ZDefocus2 mask, inverted, fringe (ZDefocusCImg Invert Mask, "
          "Fringe)", twin(485, 0.24)),
         ("ZDefocus2 channels rgb (ZDefocusCImg Process A off)",
-         twin(245, 0.0043))],
+         twin(245, 0.0043)),
+        # The reduced blur with an even factor f (#543). The reference
+        # enlarges the reduced image at other positions than the pixel
+        # centres, which ours uses along both axes ((X + 0.5)/f - 0.5, the
+        # centre of the block of f pixels). Reference rules (they were in
+        # the first version of this PR, for ErodeBlur and Blur): along x,
+        # pixel X takes the reduced value at (X - f/2)/f, half a pixel
+        # before the block centre, along y at (Y + 0.5)/f - 0.5; and (Blur)
+        # from pixel kT f + f/2 to the last pixel L, with
+        # kT = floor((L - f/2)/f), both axes use (X + 0.5)/f - 0.5, and if
+        # L = kT f + f/2 that pixel takes the reduced pixel kT as it is. L
+        # is the end of the output region of definition cut to the format
+        # (the smaller of the two, on each axis): with crop off, on a source
+        # in a box smaller than the format, the tail ends with the box plus
+        # the blur's margin, or at the format (measured on 10 cases: the
+        # ramp in 5 boxes, sizes 7 and 16, Quality 4).
+        # Measured at the fix: Blur size 5 triangle and quadratic, size 7
+        # gaussian (Quality 4), size 24 gaussian and size 30 quadratic
+        # (Quality 15): all 1024 pixels differ, by up to 0.0625, 0.0625,
+        # 0.0625, 0.056 and 0.045; size 16 gaussian (Quality 4, crop on and
+        # off): 960 of 1024 pixels, up to 0.0614; ErodeBlur size 12
+        # (Quality 15, also with the source at 3,5): 32 pixels (x = 29), up
+        # to 0.42; size -12, Blur 0.5: 288 pixels, up to 0.076; size 4,
+        # Quality 5: 64 pixels (x = 23, 24), up to 0.29. Twins: the five
+        # Blur cases where every pixel differs bound the value
+        # (value_twin); the others allow their pixels past the tolerance,
+        # each within a bound (twin).
+        ("Blur size 5, Quality 4, triangle", value_twin(0.063)),
+        ("Blur size 5, Quality 4, quadratic", value_twin(0.063)),
+        ("Blur size 7, Quality 4, gaussian", value_twin(0.063)),
+        ("Blur size 24, default Quality, gaussian", value_twin(0.056)),
+        ("Blur size 30, default Quality, quadratic", value_twin(0.045)),
+        ("Blur size 16, Quality 4, gaussian", twin(970, 0.062)),
+        ("Blur size 16, Quality 4, gaussian, Expand RoD (crop off)",
+         twin(970, 0.062)),
+        ("Erode (blur) size 12, Quality 15", twin(34, 0.43)),
+        ("Erode (blur) size 12, source at 3,5", twin(34, 0.43)),
+        ("Erode (blur) size -12, blur 0.5, Quality 15", twin(291, 0.076)),
+        ("Erode (blur) size 4, Quality 5", twin(66, 0.3)),
+    ],
 }
 _BY_NAME = {_c["name"]: _c for _c in CASES}
 for _known, _entries in KNOWN.items():
