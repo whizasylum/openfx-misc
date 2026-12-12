@@ -28,6 +28,7 @@
 
 #include "ofxsProcessing.H"
 #include "ofxsMaskMix.h"
+#include "ofxsMerging.h" // MergeImages2D::MergeLimit
 #include "ofxsMatrix2D.h"
 #include "ofxsRGBAProcessing.h"
 #include "ofxsCoords.h"
@@ -46,8 +47,11 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 // version 1.0: initial version
 // version 2.0: use kNatronOfxParamProcess* parameters
 // version 2.1: NaN/inf-safe premultiply (SupportExt #73, #79);
-//              Invert parameter, off by default: apply the inverse of the matrix (issue #291)
-// version 3.0: Clamp Black is off by default, so that the default node keeps negative values (issue #272).
+//              Invert parameter, off by default: apply the inverse of the matrix (issue #291);
+//              an infinite input gives no NaN where a matrix coefficient is 0 (the channel is ignored) or where
+//              opposite infinities meet (they cancel if their weights are equal, otherwise the larger one wins)
+// version 3.0: Clamp Black is off by default, so that the default node keeps negative values (issue #272);
+//              as 2.1 otherwise.
 //              Version 2.1 is kept, obsolete.
 // #271, in the current minor versions: a Fringe checkbox on the mask (off by default) applies the
 //      effect only at the edge of the mask
@@ -341,7 +345,16 @@ private:
                  double inB,
                  double inA)
     {
-        double comp = _matrix[c].r * inR + _matrix[c].g * inG + _matrix[c].b * inB + _matrix[c].a * inA;
+        const RGBAValues& m = _matrix[c];
+        double comp = m.r * inR + m.g * inG + m.b * inB + m.a * inA;
+        // An infinite input is kept. Only where the sum makes a NaN from values that are not NaN (a zero
+        // coefficient times an infinity, or opposite infinities) is it the limit of the sum, every infinite
+        // input being the same huge value (MergeLimit): a zero coefficient ignores its channel, opposite
+        // infinities of the same weight cancel, and otherwise the larger weight wins.
+        if ( MergeImages2D::mergeMadeNaN(comp, inR, inG, inB, inA, m.r, m.g, m.b, m.a) ) {
+            using MergeImages2D::MergeLimit;
+            comp = ( MergeLimit(m.r) * inR + MergeLimit(m.g) * inG + MergeLimit(m.b) * inB + MergeLimit(m.a) * inA ).value();
+        }
 
         if ( _clampBlack && (comp < 0.) ) {
             comp = 0.;

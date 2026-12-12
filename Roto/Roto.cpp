@@ -32,6 +32,8 @@
 #include "ofxsMacros.h"
 #include "ofxsThreadSuite.h"
 
+#include "RotoPremult.h"
+
 using namespace OFX;
 
 OFXS_NAMESPACE_ANONYMOUS_ENTER
@@ -348,13 +350,11 @@ private:
                     }
                 }
 
-                // Premultiply: the source RGB times the shape alpha (only RGBA has both). A zero
-                // alpha gives 0, also for an infinite source (inf * 0 would be NaN), and an
-                // infinite source is made finite first, as in the Merge operators.
+                // Premultiply: the source RGB times the shape alpha (only RGBA has both), with no
+                // NaN from inf * 0 (rotoPremultiplied())
                 if (_options.premult && nComponents == 4) {
                     for (int c = 0; c < 3; ++c) {
-                        srcVal[c] = (maskAlpha == 0) ? PIX() :
-                                    MergeImages2D::mergeDoubleToPIX<PIX>(MergeImages2D::mergeFiniteInput<PIX>(srcVal[c]) * (maskAlpha / (double)maxValue));
+                        srcVal[c] = rotoPremultiplied<PIX, maxValue>(srcVal[c], maskAlpha);
                     }
                 }
 

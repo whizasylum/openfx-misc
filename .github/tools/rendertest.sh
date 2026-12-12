@@ -2990,6 +2990,23 @@ tests=(
     # and premultiplies it back to (inf, 5e-4, 2.5e-4), so that the mean of red is infinite; green and blue
     # equalize as histeq.pfm (the infinity gave FLT_MAX, which squashed every other pixel into the first level)
     "CImgHistEQ Fraction, infinity|net.sf.cimg.CImgHistEQ|filter|float|tol=1e-3+mean=inf,0.75,0.75,1+max=inf,1,1,1||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 --frames 0"
+    # The colour plug-ins keep the infinity, and give no NaN where their formula meets it: a zero matrix
+    # coefficient (ColorMatrix, WhiteBalance with XYZ Scaling in XYZ), Multiply by 0, Saturation 2 ((1 - s) l + s v
+    # is -inf + inf in red: the limit is +inf, and -inf in green and blue), a suppression of the infinite channel
+    # (ColorSuppress Red 1: inf - inf, whose limit is the largest other channel, 0.5; Red 0.5 stays infinite), the
+    # Preserve Luminance shift (the limit of the difference of the luminances, +inf where the infinite red is
+    # suppressed, so that every channel is +inf), Saturation 1 (0 inf: the input) and Saturation 0 with the Maximum
+    # luminance (the luminance, +inf). The sign of an expected infinity is checked on the output image.
+    "ColorMatrix infinity|net.sf.openfx.ColorMatrixPlugin|filter|float|tol=1e-6+max=inf,0.0005,0.0005,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 outputBlue=0,0,2,0 --frames 0 --window 0,0,1,1"
+    "WhiteBalance infinity|net.sf.openfx.WhiteBalance|filter|float|tol=1e-6+max=inf,0.0005,0.00025,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 workingSpace=5 adaptation=3 sourceTemperature=3200 NatronOfxParamProcessB=0 --frames 0 --window 0,0,1,1"
+    "Multiply by 0 infinity|net.sf.openfx.MultiplyPlugin|filter|float|tol=1e-6+max=0,0.0005,0.00025,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 value=0,1,1,1 --frames 0 --window 0,0,1,1"
+    "Saturation 2 infinity|net.sf.openfx.SaturationPlugin|filter|float|max=inf,-inf,-inf,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 saturation=2 --frames 0 --window 0,0,1,1"
+    "Saturation 1 infinity|net.sf.openfx.SaturationPlugin|filter|float|tol=1e-6+max=inf,0.0005,0.00025,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 saturation=1 --frames 0 --window 0,0,1,1"
+    "Saturation 0 Maximum infinity|net.sf.openfx.SaturationPlugin|filter|float|max=inf,inf,inf,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 saturation=0 luminanceMath=6 --frames 0 --window 0,0,1,1"
+    "ColorSuppress red 1 infinity|net.sf.openfx.ColorSuppress|filter|float|tol=1e-6+max=0.0005,0.0005,0.00025,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 redSuppress=1 --frames 0 --window 0,0,1,1"
+    "ColorSuppress red 0.5 infinity|net.sf.openfx.ColorSuppress|filter|float|tol=1e-6+max=inf,0.0005,0.00025,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 redSuppress=0.5 --frames 0 --window 0,0,1,1"
+    "ColorSuppress red 1 preserve luminance infinity|net.sf.openfx.ColorSuppress|filter|float|max=inf,inf,inf,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 redSuppress=1 preserveLuma=1 --frames 0 --window 0,0,1,1"
+    "ColorSuppress red 0.5 preserve luminance infinity|net.sf.openfx.ColorSuppress|filter|float|max=inf,inf,inf,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 redSuppress=0.5 preserveLuma=1 --frames 0 --window 0,0,1,1"
     # A merge beyond the float range is +inf, not FLT_MAX (openfx-supportext#395): Merge Plus (versions 3 and 2),
     # Roto's over, FrameBlend's Sum
     "Merge plus overflow|net.sf.openfx.MergePlugin|filter|float|max=inf,0,0,1||-i A=solid:3e38,0,0,0.5 -i Source=solid:3e38,0,0,0.5 -i Mask=none operation=plus --frames 0 --window 0,0,1,1"

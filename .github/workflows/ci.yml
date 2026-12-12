@@ -280,6 +280,9 @@ jobs:
           cmake -S . -B build -G Ninja $CMAKE_OPTIONS $MACOS_OPTIONS
           cmake --build build -j4
           cmake --install build --prefix "$PWD/install"
+      - name: Functional tests (ctest)
+        # the per-pixel formulas that a render can't reach (tests/formulas, BUILD_TESTING), a few milliseconds
+        run: ctest --test-dir build -R '^functional_' --output-on-failure --no-tests=error
       - name: Load test
         run: .github/tools/loadtest.sh install
       - name: Unload test
@@ -366,6 +369,9 @@ jobs:
               -DOFX_HOSTSUPPORT_OPENGL=ON -DBUILD_TEMPLATES=ON
           cmake --build build -j4
           cmake --install build --prefix "$PWD/install"
+      - name: Functional tests (ctest)
+        # the per-pixel formulas that a render can't reach (tests/formulas, BUILD_TESTING), a few milliseconds
+        run: ctest --test-dir build -R '^functional_' --output-on-failure --no-tests=error
       - name: Load test
         run: .github/tools/loadtest.sh install
       - name: Unload test
@@ -538,6 +544,9 @@ jobs:
         run: |
           check=$(sed -n 's/^OFX_LINUX_CHECK_BUNDLE:[A-Z]*=//p' build/CMakeCache.txt)
           "$check" install/OFX/Plugins
+      - name: Functional tests (ctest)
+        # the per-pixel formulas that a render can't reach (tests/formulas, BUILD_TESTING), a few milliseconds
+        run: ctest --test-dir build -R '^functional_' --output-on-failure --no-tests=error
       - name: Load test
         run: .github/tools/loadtest.sh install
       - name: Unload test
@@ -664,6 +673,11 @@ jobs:
           cmake -S . -B build -G Ninja $CMAKE_OPTIONS $WINDOWS_OPTIONS $CCACHE_LAUNCHERS
           cmake --build build -j4
           cmake --install build --prefix "$PWD/install"
+      - name: Functional tests (ctest)
+        # the per-pixel formulas that a render can't reach (tests/formulas, BUILD_TESTING), a few milliseconds
+        run: |
+          set -eo pipefail
+          ctest --test-dir build -R '^functional_' --output-on-failure --no-tests=error
       - name: Load test
         run: |
           set -eo pipefail
@@ -779,4 +793,5 @@ jobs:
           arch: amd64_arm64
       - name: Build (ARM64, then Arm64X)
         # (in Git for Windows' bash, whose sh patches CImg.h)
+        # (msvc-build.sh configures BUILD_TESTING=OFF: no Test bundle and no functional ctests here)
         run: .github/tools/msvc-build.sh --no-standalone arm64x msvc

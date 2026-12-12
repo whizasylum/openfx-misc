@@ -89,6 +89,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              matches the tests/nuke reference (#288). With a connected Source, Expand RoD gives the union of the
 //              Source RoD and the ellipse, without the transparent 1-pixel border around the ellipse (#533).
 //              Version 2 is kept, obsolete, with its output.
+// versions 2.2 and 3.0: an infinite Source under an opaque shape gives the shape color, not NaN (inf * 0)
 #define kPluginVersionMajor 3 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
 #define kPluginVersionMinor 0 // Increment this when you have fixed a bug or made it faster.
 #define kPluginVersionMinorV2 2 // the last minor version of version 2, kept (obsolete)

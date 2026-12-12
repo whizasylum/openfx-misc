@@ -27,6 +27,7 @@
 
 #include "ofxsProcessing.H"
 #include "ofxsMaskMix.h"
+#include "ofxsMerging.h" // MergeImages2D::MergeLimit
 #include "ofxsRGBAProcessing.h" // ofxsMaskRoDExcludesRenderWindow
 #include "ofxsCoords.h"
 #include "ofxsLut.h"
@@ -54,6 +55,10 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              NaN/inf-safe premultiply (SupportExt #73, #79)
 // versions 1.1 and 2.0: in the filter and paint contexts, Source is RGBA and the Output components are those of
 //              Source, as the OpenFX spec mandates (issue #190; the Alpha modes remapped Source and Output to RGBA)
+// versions 1.1 and 2.0: an infinite input gives no NaN (inf - inf): where the formulas would make one, the result
+//              is their limit, every infinite input being the same huge value: a suppressed infinite channel is
+//              c (1 - s) + v s (infinite, or v with a suppression of 1), and the Preserve Luminance shift is the
+//              limit of the difference of the luminances (infinite where an infinite channel was suppressed)
 // versions 1.1 and 2.0: an XY Output (never declared, so never given by a host) is no longer rendered as 2
 //              components (it failed an assert in Debug builds), any component type other than RGBA, RGB and
 //              Alpha gives kOfxStatErrFormat (issue #218); RGBA, RGB and Alpha output is unchanged
@@ -116,6 +121,45 @@ enum OutputModeEnum
 
 #define kParamLuminanceMathHint "Formula used to compute luminance from RGB values."
 
+
+// The suppression computes on T: double, or MergeLimit (ofxsMerging.h), the limit of the formulas where every
+// infinite input is the same huge value M, which the processor takes only where the double computation made a
+// NaN from inputs that are not NaN (inf - inf). With T = double, each helper is the expression it replaces.
+inline double
+num(double v)
+{
+    return v;
+}
+
+inline double
+num(const MergeImages2D::MergeLimit& v)
+{
+    return v.value();
+}
+
+// x > y; for a MergeLimit, the limit of x - y is positive, so that infinities of different weights compare
+inline bool
+greater(double x,
+        double y)
+{
+    return x > y;
+}
+
+inline bool
+greater(const MergeImages2D::MergeLimit& x,
+        const MergeImages2D::MergeLimit& y)
+{
+    return (x - y).value() > 0.;
+}
+
+// (std::max)(x, y)
+template <typename T>
+T
+maxOf(const T& x,
+      const T& y)
+{
+    return greater(y, x) ? y : x;
+}
 
 class ColorSuppressProcessorBase
     : public ImageProcessor
@@ -226,10 +270,147 @@ protected:
         return OFX::luminance(r, g, b, _luminanceMath);
     }
 
-    double luminance(const OfxRGBAColourD &c)
+    double luminanceOf(double r,
+                       double g,
+                       double b)
     {
-        return luminance(c.r, c.g, c.b);
+        return luminance(r, g, b);
     }
+
+    // OFX::luminance() on a MergeLimit (whose Maximum would need an operator<)
+    MergeImages2D::MergeLimit luminanceOf(const MergeImages2D::MergeLimit& r,
+                                          const MergeImages2D::MergeLimit& g,
+                                          const MergeImages2D::MergeLimit& b)
+    {
+        switch (_luminanceMath) {
+        case eLuminanceMathRec709:
+        default:
+
+            return Color::rgb709_to_y(r, g, b);
+        case eLuminanceMathRec2020:
+
+            return Color::rgb2020_to_y(r, g, b);
+        case eLuminanceMathACESAP0:
+
+            return Color::rgbACESAP0_to_y(r, g, b);
+        case eLuminanceMathACESAP1:
+
+            return Color::rgbACESAP1_to_y(r, g, b);
+        case eLuminanceMathCcir601:
+
+            return 0.2989f * r + 0.5866f * g + 0.1145f * b;
+        case eLuminanceMathAverage:
+
+            return (r + g + b) / 3.;
+        case eLuminanceMathMaximum:
+
+            return maxOf(maxOf(r, g), b);
+        }
+    }
+
+    // Suppresses the colors of (r, g, b), and with Preserve Luminance shifts it back to the luminance of the input.
+    // Returns the amount of suppression (the sum of the changes). An infinite input is kept; on T = MergeLimit,
+    // each step is the limit of its formula: a suppressed infinite channel c is c (1 - s) + v s (infinite, or v
+    // with a suppression of 1), and the luminance shift is the limit of the difference of the two luminances
+    // (infinite where an infinite channel was suppressed, or finite where the infinities cancel).
+    template <typename T>
+    double suppress(T& r,
+                    T& g,
+                    T& b)
+    {
+        double pixelModified = 0.;
+        T luma1 = 0.;
+        if (_preserveLuma == true) {
+            luma1 = luminanceOf(r, g, b);
+        }
+
+        // Yellow
+        if (_yellowSuppress != 0.0) {
+            if ( greater(g, b) && greater(r, b) ) {
+                const T diff1 = (g - b) * _yellowSuppress;
+                const T diff2 = (r - b) * _yellowSuppress;
+                if ( greater(diff1, diff2) ) {
+                    g = g - diff2;
+                    r = r - diff2;
+                    pixelModified += std::abs( num(diff2) );
+                } else {
+                    g = g - diff1;
+                    r = r - diff1;
+                    pixelModified += std::abs( num(diff1) );
+                }
+            }
+        }
+
+        // Magenta
+        if (_magentaSuppress != 0.0) {
+            if ( greater(b, g) && greater(r, g) ) {
+                const T diff1 = (b - g) * _magentaSuppress;
+                const T diff2 = (r - g) * _magentaSuppress;
+                if ( greater(diff1, diff2) ) {
+                    b = b - diff2;
+                    r = r - diff2;
+                    pixelModified += std::abs( num(diff2) );
+                } else {
+                    b = b - diff1;
+                    r = r - diff1;
+                    pixelModified += std::abs( num(diff1) );
+                }
+            }
+        }
+
+        // Cyan
+        if (_cyanSuppress != 0.0) {
+            if ( greater(g, r) && greater(b, r) ) {
+                const T diff1 = (g - r) * _cyanSuppress;
+                const T diff2 = (b - r) * _cyanSuppress;
+                if ( greater(diff1, diff2) ) {
+                    g = g - diff2;
+                    b = b - diff2;
+                    pixelModified += std::abs( num(diff2) );
+                } else {
+                    g = g - diff1;
+                    b = b - diff1;
+                    pixelModified += std::abs( num(diff1) );
+                }
+            }
+        }
+
+        // Red
+        if (_redSuppress != 0.0) {
+            if ( greater(r, g) && greater(r, b) ) {
+                const T diff1 = ( r - maxOf(g, b) ) * _redSuppress;
+                r = r - diff1;
+                pixelModified += std::abs( num(diff1) );
+            }
+        }
+
+        // Green
+        if (_greenSuppress != 0.0) {
+            if ( greater(g, b) && greater(g, r) ) {
+                const T diff1 = ( g - maxOf(b, r) ) * _greenSuppress;
+                g = g - diff1;
+                pixelModified += std::abs( num(diff1) );
+            }
+        }
+
+        // Blue
+        if (_blueSuppress != 0.0) {
+            if ( greater(b, g) && greater(b, r) ) {
+                const T diff1 = ( b - maxOf(g, r) ) * _blueSuppress;
+                b = b - diff1;
+                pixelModified += std::abs( num(diff1) );
+            }
+        }
+
+        if (_preserveLuma == true) {
+            const T shift = luma1 - luminanceOf(r, g, b);
+            r = r + shift;
+            g = g + shift;
+            b = b + shift;
+        }
+
+        return pixelModified;
+    } // suppress
 };
 
 
@@ -265,94 +446,21 @@ private:
 
                 // Processing:
                 // process unpPix, put output in tmpPix
-                double pixelModified = 0;
                 OfxRGBAColourD input, output;
                 input.r = unpPix[0];
                 input.g = unpPix[1];
                 input.b = unpPix[2];
                 input.a = unpPix[3];
                 output = input;
-                double luma1 = .0;
-                if (_preserveLuma == true) {
-                    luma1 = luminance( input );
-                }
-
-                // Yellow
-                if (_yellowSuppress != 0.0) {
-                    if ( (output.b < output.g) && (output.b < output.r) ) {
-                        double diff1 = (output.g - output.b) * _yellowSuppress;
-                        double diff2 = (output.r - output.b) * _yellowSuppress;
-                        if (diff1 > diff2) {
-                            output.g -= diff2;
-                            output.r -= diff2;
-                            pixelModified += std::abs(diff2);
-                        } else {
-                            output.g -= diff1;
-                            output.r -= diff1;
-                            pixelModified += std::abs(diff1);
-                        }
-                    }
-                }
-
-                // Magenta
-                if (_magentaSuppress != 0.0) {
-                    if ( (output.g < output.b) && (output.g < output.r) ) {
-                        double diff1 = (output.b - output.g) * _magentaSuppress;
-                        double diff2 = (output.r - output.g) * _magentaSuppress;
-                        if (diff1 > diff2) {
-                            output.b -= diff2;
-                            output.r -= diff2;
-                            pixelModified += std::abs(diff2);
-                        } else {
-                            output.b -= diff1;
-                            output.r -= diff1;
-                            pixelModified += std::abs(diff1);
-                        }
-                    }
-                }
-
-                // Cyan
-                if (_cyanSuppress != 0.0) {
-                    if ( (output.r < output.g) && (output.r < output.b) ) {
-                        double diff1 = (output.g - output.r) * _cyanSuppress;
-                        double diff2 = (output.b - output.r) * _cyanSuppress;
-                        if (diff1 > diff2) {
-                            output.g -= diff2;
-                            output.b -= diff2;
-                            pixelModified += std::abs(diff2);
-                        } else {
-                            output.g -= diff1;
-                            output.b -= diff1;
-                            pixelModified += std::abs(diff1);
-                        }
-                    }
-                }
-
-                // Red
-                if (_redSuppress != 0.0) {
-                    if ( (output.r > output.g) && (output.r > output.b) ) {
-                        double diff1 = ( output.r - (std::max)( output.g, output.b ) ) * _redSuppress;
-                        output.r -= diff1;
-                        pixelModified += std::abs(diff1);
-                    }
-                }
-
-                // Green
-                if (_greenSuppress != 0.0) {
-                    if ( (output.g > output.b) && (output.g > output.r) ) {
-                        double diff1 = ( output.g - (std::max)( output.b, output.r ) ) * _greenSuppress;
-                        output.g -= diff1;
-                        pixelModified += std::abs(diff1);
-                    }
-                }
-
-                // Blue
-                if (_blueSuppress != 0.0) {
-                    if ( (output.b > output.g) && (output.b > output.r) ) {
-                        double diff1 = ( output.b - (std::max)( output.g, output.r ) ) * _blueSuppress;
-                        output.b -= diff1;
-                        pixelModified += std::abs(diff1);
-                    }
+                double pixelModified = suppress<double>(output.r, output.g, output.b);
+                if ( ( std::isnan(output.r) || std::isnan(output.g) || std::isnan(output.b) || std::isnan(pixelModified) ) &&
+                     !( std::isnan(input.r) || std::isnan(input.g) || std::isnan(input.b) ) ) {
+                    // a NaN made from inputs that are not NaN (inf - inf): the limit of the formulas
+                    MergeImages2D::MergeLimit r(input.r), g(input.g), b(input.b);
+                    pixelModified = suppress<MergeImages2D::MergeLimit>(r, g, b);
+                    output.r = r.value();
+                    output.g = g.value();
+                    output.b = b.value();
                 }
                 // fill output RGB
                 if (_outputMode == eOutputModeAlpha) {
@@ -360,13 +468,6 @@ private:
                     tmpPix[1] = unpPix[1];
                     tmpPix[2] = unpPix[2];
                 } else {
-                    if (_preserveLuma == true) {
-                        double luma2 = luminance(output);
-                        luma2 = luma1 - luma2;
-                        output.r += luma2;
-                        output.g += luma2;
-                        output.b += luma2;
-                    }
                     tmpPix[0] = output.r;
                     tmpPix[1] = output.g;
                     tmpPix[2] = output.b;
