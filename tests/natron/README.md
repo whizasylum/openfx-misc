@@ -34,7 +34,12 @@ The cases:
     the mask channel picked by Natron's channel selector of the Mask input.
   - HueShiftOFX: Inject into mask.a (from the Mask input, from Mask From
     Input, and without a mask), and Mask From Input by a channel of another
-    layer of the input.
+    layer of the input;
+  - VectorBlur next to a Source offset inside the format (a Crop, with
+    pixels of the format left of it and below it), which hostDemo cannot
+    give (its view-size inputs start at 0, 0, and its file inputs are their
+    own format): the still black pixels of the format left of the Source and
+    below it, and the cut of the segments at the format's edges.
 
 The pixel values are read with ImageStatistics (Analyze Frame), so no writer
 plug-in and no OpenColorIO configuration are needed.

@@ -163,6 +163,10 @@ NAMES = {
     "net.sf.openfx.STMap": {"channelU": "uv", "channelV": "uv",
                             "unpremultUV": "premultiplied"},
     "net.sf.openfx.GodRays": {"skewX": "skew", "skewY": "skew"},
+    # VectorBlur2's knobs (the reference's menu node)
+    "net.sf.openfx.VectorBlur": {
+        "channelU": "uv", "channelV": "uv", "motionAmount": "scale",
+        "shutterOffset": "offset"},
     "eu.cimg.EdgeDetect": {"filter": "edgedetector"},
     "net.sf.cimg.CImgHistEQ": {"nb_levels": "histeqbins"},
     "eu.cimg.CImgMatrix3x3": {

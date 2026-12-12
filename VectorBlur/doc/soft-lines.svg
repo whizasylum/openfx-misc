@@ -1,0 +1,203 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="798" height="278" viewBox="0 0 798 278" font-family="sans-serif" font-size="12">
+<rect width="100%" height="100%" fill="white"/>
+<text x="10" y="22" font-weight="bold">Soft Lines off</text>
+<rect x="10" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="44" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="78" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="112" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="146" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="180" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="214" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="248" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="282" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="316" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="350" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="10" y="64" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="44" y="64" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="78" y="64" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="112" y="64" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="146" y="64" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="180" y="64" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="214" y="64" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="248" y="64" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="282" y="64" width="34" height="34" fill="rgb(251,251,255)" stroke="#999"/>
+<rect x="316" y="64" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="350" y="64" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="10" y="98" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="44" y="98" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="78" y="98" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="112" y="98" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="146" y="98" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="180" y="98" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="214" y="98" width="34" height="34" fill="rgb(157,157,255)" stroke="#999"/>
+<text x="231" y="118" text-anchor="middle" font-size="9" fill="black">0.07</text>
+<rect x="248" y="98" width="34" height="34" fill="rgb(59,59,255)" stroke="#999"/>
+<text x="265" y="118" text-anchor="middle" font-size="9" fill="white">0.15</text>
+<rect x="282" y="98" width="34" height="34" fill="rgb(233,233,255)" stroke="#999"/>
+<text x="299" y="118" text-anchor="middle" font-size="9" fill="black">0.02</text>
+<rect x="316" y="98" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="350" y="98" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="10" y="132" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="44" y="132" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="78" y="132" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="112" y="132" width="34" height="34" fill="rgb(196,196,255)" stroke="#999"/>
+<text x="129" y="152" text-anchor="middle" font-size="9" fill="black">0.04</text>
+<rect x="146" y="132" width="34" height="34" fill="rgb(98,98,255)" stroke="#999"/>
+<text x="163" y="152" text-anchor="middle" font-size="9" fill="white">0.12</text>
+<rect x="180" y="132" width="34" height="34" fill="rgb(0,0,255)" stroke="#999"/>
+<text x="197" y="152" text-anchor="middle" font-size="9" fill="white">0.19</text>
+<rect x="214" y="132" width="34" height="34" fill="rgb(98,98,255)" stroke="#999"/>
+<text x="231" y="152" text-anchor="middle" font-size="9" fill="white">0.12</text>
+<rect x="248" y="132" width="34" height="34" fill="rgb(196,196,255)" stroke="#999"/>
+<text x="265" y="152" text-anchor="middle" font-size="9" fill="black">0.04</text>
+<rect x="282" y="132" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="316" y="132" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="350" y="132" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="10" y="166" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="44" y="166" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="78" y="166" width="34" height="34" fill="rgb(233,233,255)" stroke="#999"/>
+<text x="95" y="186" text-anchor="middle" font-size="9" fill="black">0.02</text>
+<rect x="112" y="166" width="34" height="34" fill="rgb(59,59,255)" stroke="#999"/>
+<text x="129" y="186" text-anchor="middle" font-size="9" fill="white">0.15</text>
+<rect x="146" y="166" width="34" height="34" fill="rgb(157,157,255)" stroke="#999"/>
+<text x="163" y="186" text-anchor="middle" font-size="9" fill="black">0.07</text>
+<rect x="180" y="166" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="214" y="166" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="248" y="166" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="282" y="166" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="316" y="166" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="350" y="166" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="10" y="200" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="44" y="200" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="78" y="200" width="34" height="34" fill="rgb(251,251,255)" stroke="#999"/>
+<rect x="112" y="200" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="146" y="200" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="180" y="200" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="214" y="200" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="248" y="200" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="282" y="200" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="316" y="200" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="350" y="200" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="10" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="44" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="78" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="112" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="146" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="180" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="214" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="248" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="282" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="316" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="350" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="180" y="132" width="34" height="34" fill="none" stroke="red" stroke-width="2"/>
+<line x1="108.6" y1="183.0" x2="285.4" y2="115.0" stroke="orange" stroke-width="2"/>
+<circle cx="285.4" cy="115.0" r="3" fill="orange"/>
+<text x="414" y="22" font-weight="bold">Soft Lines on</text>
+<rect x="414" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="448" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="482" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="516" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="550" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="584" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="618" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="652" y="30" width="34" height="34" fill="rgb(254,254,255)" stroke="#999"/>
+<rect x="686" y="30" width="34" height="34" fill="rgb(254,254,255)" stroke="#999"/>
+<rect x="720" y="30" width="34" height="34" fill="rgb(254,254,255)" stroke="#999"/>
+<rect x="754" y="30" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="414" y="64" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="448" y="64" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="482" y="64" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="516" y="64" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="550" y="64" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="584" y="64" width="34" height="34" fill="rgb(222,222,255)" stroke="#999"/>
+<text x="601" y="84" text-anchor="middle" font-size="9" fill="black">0.01</text>
+<rect x="618" y="64" width="34" height="34" fill="rgb(157,157,255)" stroke="#999"/>
+<text x="635" y="84" text-anchor="middle" font-size="9" fill="black">0.02</text>
+<rect x="652" y="64" width="34" height="34" fill="rgb(148,148,255)" stroke="#999"/>
+<text x="669" y="84" text-anchor="middle" font-size="9" fill="black">0.03</text>
+<rect x="686" y="64" width="34" height="34" fill="rgb(181,181,255)" stroke="#999"/>
+<text x="703" y="84" text-anchor="middle" font-size="9" fill="black">0.02</text>
+<rect x="720" y="64" width="34" height="34" fill="rgb(246,246,255)" stroke="#999"/>
+<rect x="754" y="64" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="414" y="98" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="448" y="98" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="482" y="98" width="34" height="34" fill="rgb(235,235,255)" stroke="#999"/>
+<rect x="516" y="98" width="34" height="34" fill="rgb(183,183,255)" stroke="#999"/>
+<text x="533" y="118" text-anchor="middle" font-size="9" fill="black">0.02</text>
+<rect x="550" y="98" width="34" height="34" fill="rgb(98,98,255)" stroke="#999"/>
+<text x="567" y="118" text-anchor="middle" font-size="9" fill="white">0.04</text>
+<rect x="584" y="98" width="34" height="34" fill="rgb(33,33,255)" stroke="#999"/>
+<text x="601" y="118" text-anchor="middle" font-size="9" fill="white">0.06</text>
+<rect x="618" y="98" width="34" height="34" fill="rgb(0,0,255)" stroke="#999"/>
+<text x="635" y="118" text-anchor="middle" font-size="9" fill="white">0.06</text>
+<rect x="652" y="98" width="34" height="34" fill="rgb(76,76,255)" stroke="#999"/>
+<text x="669" y="118" text-anchor="middle" font-size="9" fill="white">0.04</text>
+<rect x="686" y="98" width="34" height="34" fill="rgb(162,162,255)" stroke="#999"/>
+<text x="703" y="118" text-anchor="middle" font-size="9" fill="black">0.02</text>
+<rect x="720" y="98" width="34" height="34" fill="rgb(246,246,255)" stroke="#999"/>
+<rect x="754" y="98" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="414" y="132" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="448" y="132" width="34" height="34" fill="rgb(248,248,255)" stroke="#999"/>
+<rect x="482" y="132" width="34" height="34" fill="rgb(163,163,255)" stroke="#999"/>
+<text x="499" y="152" text-anchor="middle" font-size="9" fill="black">0.02</text>
+<rect x="516" y="132" width="34" height="34" fill="rgb(78,78,255)" stroke="#999"/>
+<text x="533" y="152" text-anchor="middle" font-size="9" fill="white">0.04</text>
+<rect x="550" y="132" width="34" height="34" fill="rgb(0,0,255)" stroke="#999"/>
+<text x="567" y="152" text-anchor="middle" font-size="9" fill="white">0.06</text>
+<rect x="584" y="132" width="34" height="34" fill="rgb(0,0,255)" stroke="#999"/>
+<text x="601" y="152" text-anchor="middle" font-size="9" fill="white">0.06</text>
+<rect x="618" y="132" width="34" height="34" fill="rgb(0,0,255)" stroke="#999"/>
+<text x="635" y="152" text-anchor="middle" font-size="9" fill="white">0.06</text>
+<rect x="652" y="132" width="34" height="34" fill="rgb(78,78,255)" stroke="#999"/>
+<text x="669" y="152" text-anchor="middle" font-size="9" fill="white">0.04</text>
+<rect x="686" y="132" width="34" height="34" fill="rgb(163,163,255)" stroke="#999"/>
+<text x="703" y="152" text-anchor="middle" font-size="9" fill="black">0.02</text>
+<rect x="720" y="132" width="34" height="34" fill="rgb(248,248,255)" stroke="#999"/>
+<rect x="754" y="132" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="414" y="166" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="448" y="166" width="34" height="34" fill="rgb(246,246,255)" stroke="#999"/>
+<rect x="482" y="166" width="34" height="34" fill="rgb(162,162,255)" stroke="#999"/>
+<text x="499" y="186" text-anchor="middle" font-size="9" fill="black">0.02</text>
+<rect x="516" y="166" width="34" height="34" fill="rgb(76,76,255)" stroke="#999"/>
+<text x="533" y="186" text-anchor="middle" font-size="9" fill="white">0.04</text>
+<rect x="550" y="166" width="34" height="34" fill="rgb(0,0,255)" stroke="#999"/>
+<text x="567" y="186" text-anchor="middle" font-size="9" fill="white">0.06</text>
+<rect x="584" y="166" width="34" height="34" fill="rgb(33,33,255)" stroke="#999"/>
+<text x="601" y="186" text-anchor="middle" font-size="9" fill="white">0.06</text>
+<rect x="618" y="166" width="34" height="34" fill="rgb(98,98,255)" stroke="#999"/>
+<text x="635" y="186" text-anchor="middle" font-size="9" fill="white">0.04</text>
+<rect x="652" y="166" width="34" height="34" fill="rgb(183,183,255)" stroke="#999"/>
+<text x="669" y="186" text-anchor="middle" font-size="9" fill="black">0.02</text>
+<rect x="686" y="166" width="34" height="34" fill="rgb(235,235,255)" stroke="#999"/>
+<rect x="720" y="166" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="754" y="166" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="414" y="200" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="448" y="200" width="34" height="34" fill="rgb(246,246,255)" stroke="#999"/>
+<rect x="482" y="200" width="34" height="34" fill="rgb(181,181,255)" stroke="#999"/>
+<text x="499" y="220" text-anchor="middle" font-size="9" fill="black">0.02</text>
+<rect x="516" y="200" width="34" height="34" fill="rgb(148,148,255)" stroke="#999"/>
+<text x="533" y="220" text-anchor="middle" font-size="9" fill="black">0.03</text>
+<rect x="550" y="200" width="34" height="34" fill="rgb(157,157,255)" stroke="#999"/>
+<text x="567" y="220" text-anchor="middle" font-size="9" fill="black">0.02</text>
+<rect x="584" y="200" width="34" height="34" fill="rgb(222,222,255)" stroke="#999"/>
+<text x="601" y="220" text-anchor="middle" font-size="9" fill="black">0.01</text>
+<rect x="618" y="200" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="652" y="200" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="686" y="200" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="720" y="200" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="754" y="200" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="414" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="448" y="234" width="34" height="34" fill="rgb(254,254,255)" stroke="#999"/>
+<rect x="482" y="234" width="34" height="34" fill="rgb(254,254,255)" stroke="#999"/>
+<rect x="516" y="234" width="34" height="34" fill="rgb(254,254,255)" stroke="#999"/>
+<rect x="550" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="584" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="618" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="652" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="686" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="720" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="754" y="234" width="34" height="34" fill="rgb(255,255,255)" stroke="#999"/>
+<rect x="584" y="132" width="34" height="34" fill="none" stroke="red" stroke-width="2"/>
+<line x1="512.6" y1="183.0" x2="689.4" y2="115.0" stroke="orange" stroke-width="2"/>
+<circle cx="689.4" cy="115.0" r="3" fill="orange"/>
+</svg>
