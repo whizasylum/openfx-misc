@@ -4248,6 +4248,33 @@ CASES += [
          ("Blur", {"size": 4}),
          (CIMG + "CImgBlur", {"size": [4, 4], "boundary": "Nearest"}),
          input="ramp", channels="rgba", tolerance=2e-3),
+    # the mask, Mix and the channels (Boundary Nearest, as above)
+    case("Blur size 4, mix 0.5 on a mask, BlurCImg boundary Nearest",
+         ("Blur", dict(MASKED, size=4, mix=.5)),
+         (CIMG + "CImgBlur", {"size": [4, 4], "boundary": "Nearest",
+                              "mix": .5}),
+         nuke_inputs=["ramp", "mask"], clips={"Source": "ramp",
+                                              "Mask": "mask"},
+         channels="rgba", tolerance=2e-3),
+    case("Blur size 4 on an inverted mask, BlurCImg boundary Nearest",
+         ("Blur", dict(MASKED, size=4, invert_mask=True)),
+         (CIMG + "CImgBlur", {"size": [4, 4], "boundary": "Nearest",
+                              "maskInvert": 1}),
+         nuke_inputs=["ramp", "mask"], clips={"Source": "ramp",
+                                              "Mask": "mask"},
+         channels="rgba", tolerance=2e-3),
+    case("Blur size 4, fringe on a mask, BlurCImg boundary Nearest",
+         ("Blur", dict(MASKED, size=4, fringe=True)),
+         (CIMG + "CImgBlur", {"size": [4, 4], "boundary": "Nearest",
+                              "maskFringe": 1}),
+         nuke_inputs=["ramp", "mask"], clips={"Source": "ramp",
+                                              "Mask": "mask"},
+         channels="rgba", tolerance=2e-3),
+    case("Blur size 4, alpha only, BlurCImg boundary Nearest",
+         ("Blur", {"size": 4, "channels": "alpha"}),
+         (CIMG + "CImgBlur", dict(EDGE_ALPHA_ONLY, size=[4, 4],
+                                  boundary="Nearest")),
+         input="ramp", channels="rgba", tolerance=2e-3),
     # Quality (#543): above a size of Quality pixels, the image is reduced by
     # ceil(size / Quality), blurred and enlarged (size 12 with Quality 4: by
     # 3; size 5: by 2); Box, Triangle and Quadratic are the continuous
@@ -4258,6 +4285,26 @@ CASES += [
          ("Blur", {"size": 12, "quality": 4, "filter": "gaussian"}),
          (CIMG + "CImgBlur", {"size": [12, 12], "quality": 4,
                               "expandRoD": 0, "filter": "FIR Gaussian", "boundary": "Nearest"}),
+         input="ramp", channels="rgba", tolerance=1e-5),
+    # Quality 0 (no reduction) and 2 (box size 7: by 4), and two sizes
+    # (12 and 4: by 3 along x, none along y; Uniform off)
+    case("Blur size 12, Quality 0, gaussian",
+         ("Blur", {"size": 12, "quality": 0, "filter": "gaussian"}),
+         (CIMG + "CImgBlur", {"size": [12, 12], "quality": 0,
+                              "expandRoD": 0, "filter": "FIR Gaussian",
+                              "boundary": "Nearest"}),
+         input="ramp", channels="rgba", tolerance=1e-5),
+    case("Blur size 7, Quality 2, box",
+         ("Blur", {"size": 7, "quality": 2, "filter": "box"}),
+         (CIMG + "CImgBlur", {"size": [7, 7], "quality": 2,
+                              "expandRoD": 0, "filter": "Box",
+                              "boundary": "Nearest"}),
+         input="ramp", channels="rgba", tolerance=1e-5),
+    case("Blur size 12,4, Quality 4, gaussian",
+         ("Blur", {"size": [12, 4], "quality": 4, "filter": "gaussian"}),
+         (CIMG + "CImgBlur", {"size": [12, 4], "uniform": 0, "quality": 4,
+                              "expandRoD": 0, "filter": "FIR Gaussian",
+                              "boundary": "Nearest"}),
          input="ramp", channels="rgba", tolerance=1e-5),
     case("Blur size 12, Quality 4, box",
          ("Blur", {"size": 12, "quality": 4, "filter": "box"}),
@@ -4306,6 +4353,11 @@ CASES += [
          ("Blur", {"size": 12, "filter": "triangle"}),
          (CIMG + "CImgBlur", {"size": [12, 12], "expandRoD": 0,
                               "filter": "Triangle", "boundary": "Nearest"}),
+         input="ramp", channels="rgba", tolerance=1e-5),
+    case("Blur size 12, default Quality, gaussian (not reduced)",
+         ("Blur", {"size": 12}),
+         (CIMG + "CImgBlur", {"size": [12, 12], "expandRoD": 0,
+                              "boundary": "Nearest"}),
          input="ramp", channels="rgba", tolerance=1e-5),
     case("Blur size 30, default Quality, box",
          ("Blur", {"size": 30, "filter": "box"}),
@@ -4501,6 +4553,31 @@ CASES += [
                                                      "blur": .5}),
          ("eu.cimg.ErodeBlur", {"size": [3, 3], "blur": .5}), input="mask",
          channels="rgba", tolerance=1e-4),
+    # the mask, Mix and the channels (by default, alpha only)
+    case("Erode (blur) size 2, blur 0.5, mix 0.5 on a mask, square",
+         ("Erode", dict(MASKED, size=2, blur=.5, mix=.5)),
+         ("eu.cimg.ErodeBlur", {"size": [2, 2], "blur": .5, "mix": .5}),
+         nuke_inputs=["rect", "mask"], clips={"Source": "rect",
+                                              "Mask": "mask"},
+         channels="rgba", tolerance=1e-4),
+    case("Erode (blur) size 2 on an inverted mask, square",
+         ("Erode", dict(MASKED, size=2, invert_mask=True)),
+         ("eu.cimg.ErodeBlur", {"size": [2, 2], "maskInvert": 1}),
+         nuke_inputs=["rect", "mask"], clips={"Source": "rect",
+                                              "Mask": "mask"},
+         channels="rgba", tolerance=1e-4),
+    case("Erode (blur) size 2, fringe on a mask, square",
+         ("Erode", dict(MASKED, size=2, fringe=True)),
+         ("eu.cimg.ErodeBlur", {"size": [2, 2], "maskFringe": 1}),
+         nuke_inputs=["rect", "mask"], clips={"Source": "rect",
+                                              "Mask": "mask"},
+         channels="rgba", tolerance=1e-4),
+    case("Erode (blur) size 2, all channels, square",
+         ("Erode", {"size": 2, "channels": "rgba"}),
+         ("eu.cimg.ErodeBlur", {"size": [2, 2], "NatronOfxParamProcessR": 1,
+                                "NatronOfxParamProcessG": 1,
+                                "NatronOfxParamProcessB": 1}),
+         input="rect", channels="rgba", tolerance=1e-4),
     case("Erode (blur) size 1.5, blur -0.3 (ErodeBlur 1.5)",
          ("Erode", {"size": 1.5, "blur": -.3}),
          ("eu.cimg.ErodeBlur", {"size": [1.5, 1.5], "blur": -.3}), input="mask",
@@ -9203,17 +9280,29 @@ KNOWN = {
         # factors up to 8, sizes by steps of 0.25. Where they differ here:
         # box size 5, Quality 4: 1 (reference) and 2 (ours); triangle and
         # quadratic size 12, Quality 4: 4 and 3; box size 30, Quality 15: 3
-        # and 2. Measured with the reference's factor and the PR's other
-        # rules: 0.067, 0.0625, 0.063 and 0.017; at the fix (with the
-        # centred enlargement): box size 5: 348 of 1024 pixels, up to 0.02;
-        # the three others: all 1024 pixels differ, by up to 0.0625, 0.063
-        # and 0.0625. Twins: box size 5 allows its pixels past the
-        # tolerance, each within a bound (twin); the three others bound the
-        # value (value_twin).
+        # and 2; box size 7, Quality 2: 3 and 4. Measured with the
+        # reference's factor and the PR's other rules: 0.067, 0.0625, 0.063
+        # and 0.017; at the fix (with the centred enlargement): box size 5:
+        # 348 of 1024 pixels, up to 0.02; box size 7, Quality 2: 624
+        # pixels, up to 0.048; the three others: all 1024 pixels differ, by
+        # up to 0.0625, 0.063 and 0.0625. Twins: box sizes 5 and 7 allow
+        # their pixels past the tolerance, each within a bound (twin); the
+        # three others bound the value (value_twin).
         ("Blur size 5, Quality 4, box", twin(352, 0.021)),
+        ("Blur size 7, Quality 2, box", twin(631, 0.049)),
         ("Blur size 12, Quality 4, triangle", value_twin(0.063)),
         ("Blur size 12, Quality 4, quadratic", value_twin(0.064)),
         ("Blur size 30, default Quality, box", value_twin(0.063)),
+        # Quality 0 (#543): ours never reduces (ceil(size / Quality) has no
+        # value there), as the Quality hint says. The reference reduces the
+        # most at Quality 0: the first version of this PR, which matched
+        # it, reduced the FIR Gaussian and Quadratic until their reduced
+        # kernel was a single pixel, and Box and Triangle as at Quality 1.
+        # Measured: FIR Gaussian size 12 on the ramp (values from -1 to 3):
+        # all 1024 pixels differ, by up to 0.81 (at 31,9, 1.89 for the
+        # reference, 2.70 for ours), a fifth of the range of the values, so
+        # no twin.
+        ("Blur size 12, Quality 0, gaussian", None),
         # ErodeBlur's per-axis sizes (#543). Both apply only the larger
         # size in pixels (x if they are equal) when the signs differ, the
         # other taken as 0, and one pass with the thresholds of the radius
