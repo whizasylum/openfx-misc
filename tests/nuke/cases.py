@@ -1216,7 +1216,9 @@ CASES += [
     case("Grade white clamp", ("Grade", {"white_clamp": True}),
          (ofx_id("GradePlugin"), {"clampWhite": 1}), input="ramp"),
     # Fringe: the effect only at the edge of the mask, 4 m (1 - m); with
-    # Invert Mask, 1 - 4 m (1 - m) where m < 1, none where m >= 1 (#271)
+    # Invert Mask, the reference's 1 - 4 m (1 - m) for m in [0, 1), 1 below
+    # 0 and none where m >= 1 is a documented difference (see KNOWN): ours
+    # is 1 - 4 c (1 - c), with c the mask clamped to [0, 1]
     case("Grade fringe on a mask", ("Grade", dict(MASKED, multiply=2.,
                                                   fringe=True)),
          (ofx_id("GradePlugin"), {"multiply": rgba(2.), "maskFringe": 1}),
@@ -6922,7 +6924,23 @@ KNOWN = {
         # range (e.g. a Read, Before and After Hold), the two show the same
         # frames.
         ("TimeWarp (menu) outside the input range",
-         {"frames": [0, 25], "ofx_times": [-3, 30]})],
+         {"frames": [0, 25], "ofx_times": [-3, 30]}),
+        # Fringe with Invert Mask: the reference's weight is 1 - 4m(1-m)
+        # for a mask m in [0, 1), 1 below 0 (the -0.5 to 1.5 case matches
+        # there) and 0 where the mask is 1 or more: inside the mask the
+        # effect is absent, with a hard edge where the soft edge reaches 1
+        # (a defect). Ours (ofxsMaskFringe) is 1 - 4c(1-c) for every m,
+        # with c the mask clamped to [0, 1], so the effect applies fully
+        # inside the mask. The 256 of the 1024 compared pixels where the
+        # mask is 1 differ, by the whole effect, and the other pixels
+        # match: at x=31, y=9, both Grade cases give 2.9375 where ours
+        # gives 5.875 (up to 2.94), Exposure stops 1 the same values (1
+        # relative), and at x=31, y=0 Copy rgba gives -0.9375 where ours
+        # gives 2.9375 (up to 3.88).
+        ("Grade fringe on an inverted mask", twin(259, 3.0)),
+        ("Grade fringe on an inverted mask -0.5 to 1.5", twin(259, 3.0)),
+        ("Exposure stops 1, fringe on an inverted mask", twin(259, 1.1)),
+        ("Copy rgba, fringe on an inverted mask", twin(259, 3.9))],
 }
 _BY_NAME = {_c["name"]: _c for _c in CASES}
 for _known, _entries in KNOWN.items():
