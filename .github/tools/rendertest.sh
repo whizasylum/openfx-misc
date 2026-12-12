@@ -2704,7 +2704,8 @@ tests=(
     # Setting Timing to Input frame (#598) keys an Input frame that was never set (no keys, value 0) to the
     # identity over the input frame range (hostDemo's: 0 to 25), as the reference's menu node: t=10 shows input
     # frame 10. An Input frame already set is kept (7 at t=3: input frame 7, an identity). hostDemo cannot
-    # disconnect Source (tests/natron covers the project range of a disconnected or one-frame input).
+    # disconnect Source (Natron-Tests' plugins/openfx-misc covers the project range of a disconnected or
+    # one-frame input).
     "Retime input frame default keys|net.sf.openfx.Retime|general|float|identity+tol=0.05+mean=10,0,0,1+keys:lookup=2+keyrange:lookup=0,25||timing=1 --frames 10"
     "Retime input frame set is kept|net.sf.openfx.Retime|general|float|identity+tol=0.05+mean=6.99,0,0,1+keys:lookup=0+value:lookup=7||lookup=7 timing=1 --frames 3"
     "Retime filter timing triggers clip preferences|net.sf.openfx.Retime|filter|float|clipprefs=timing||--frames 0"

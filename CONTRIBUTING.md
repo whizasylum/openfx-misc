@@ -255,6 +255,14 @@ only the jobs that its changes need.
   bit-identical; its header describes the results and exit statuses.
 - `tests/nuke`: compares plug-ins with a reference host, pixel by pixel, and
   checks their parameter order; local only, see `tests/nuke/README.md`.
+- The tests that run the plug-ins in Natron (NatronRenderer, its Python API or
+  Natron projects) are in Natron-Tests, under `plugins/openfx-misc/`
+  (https://github.com/NatronGitHub/Natron-Tests/tree/master/plugins/openfx-misc),
+  where they run on the plug-ins bundled with Natron. A fix that needs such a
+  test adds it there, in a Natron-Tests pull request of its own that is linked
+  from the fix and merged after it, and runs it locally on the fix's build
+  (`OFX_PLUGIN_PATH=<prefix>/OFX/Plugins`), with and without the fix, before
+  its push; its README gives the command.
 - `.github/tools/bundlediff.sh <dir_a> <dir_b>`: compares two sets of installed
   bundles (files, resources, exported symbols, linked libraries, registered
   plug-ins), e.g. before and after a build change.
