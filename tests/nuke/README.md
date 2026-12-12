@@ -38,6 +38,14 @@ twin is the same case with its `twin` keys (`known=..., twin=...` in
 - `{"nuke_inf_finite": True}`, where the reference gives an infinite value
   and ours a finite one by design (Log2Lin): those count as equal, a NaN
   still fails.
+- `quality_twin(max, mean)`, for a case of few samples judged by its
+  distance to the converged render (`quality`, DirBlur2): larger quality
+  tolerances, in max and in mean, each 1.05 times the measured excess of
+  ours over the reference's distance, rounded up to two significant
+  digits, or 1e-5 where ours is not farther; or
+  `dict(twin(...), quality=None)`, which compares it equal to the reference
+  at the same sample count instead, where a flat image would pass the
+  quality check at the measured distances.
 - `{"frames": ..., "ofx_times": ...}`, where ours shows a known other
   frame (TimeWarp outside the input range: ours holds the end keys): the
   reference's frames that ours must match, at the standard tolerance.

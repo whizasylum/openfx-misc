@@ -46,7 +46,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
     "This plugin concatenates transforms upstream."
 #define kPluginIdentifier "net.sf.openfx.TransformPlugin"
 #define kPluginMaskedIdentifier "net.sf.openfx.TransformMaskedPlugin"
-#define kPluginDirBlurName "DirBlurOFX"
+#define kPluginDirBlurName "DirBlur (Transform)OFX"
 #define kPluginDirBlurGrouping "Filter"
 #define kPluginDirBlurDescription "Apply directional blur to an image.\n" \
     "The output is a weighted average of the image along the path from no transform to the transform given by the parameters, scaled by Amount (from its opposite to it when Centered is checked; Fading sets the weights), so the blur follows that transform:\n" \

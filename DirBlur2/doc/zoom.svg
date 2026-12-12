@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="432" height="452" font-family="sans-serif" font-size="12">
+<rect x="264" y="168" width="24" height="24" fill="#cde"/>
+<rect x="216" y="192" width="24" height="24" fill="#cde"/>
+<rect x="240" y="168" width="24" height="24" fill="#cde"/>
+<rect x="216" y="216" width="24" height="24" fill="#cde"/>
+<rect x="312" y="120" width="24" height="24" fill="#cde"/>
+<rect x="240" y="192" width="24" height="24" fill="#cde"/>
+<rect x="288" y="144" width="24" height="24" fill="#cde"/>
+<line x1="0" y1="0" x2="0" y2="432" stroke="#bbb"/>
+<line x1="0" y1="0" x2="432" y2="0" stroke="#bbb"/>
+<line x1="24" y1="0" x2="24" y2="432" stroke="#bbb"/>
+<line x1="0" y1="24" x2="432" y2="24" stroke="#bbb"/>
+<line x1="48" y1="0" x2="48" y2="432" stroke="#bbb"/>
+<line x1="0" y1="48" x2="432" y2="48" stroke="#bbb"/>
+<line x1="72" y1="0" x2="72" y2="432" stroke="#bbb"/>
+<line x1="0" y1="72" x2="432" y2="72" stroke="#bbb"/>
+<line x1="96" y1="0" x2="96" y2="432" stroke="#bbb"/>
+<line x1="0" y1="96" x2="432" y2="96" stroke="#bbb"/>
+<line x1="120" y1="0" x2="120" y2="432" stroke="#bbb"/>
+<line x1="0" y1="120" x2="432" y2="120" stroke="#bbb"/>
+<line x1="144" y1="0" x2="144" y2="432" stroke="#bbb"/>
+<line x1="0" y1="144" x2="432" y2="144" stroke="#bbb"/>
+<line x1="168" y1="0" x2="168" y2="432" stroke="#bbb"/>
+<line x1="0" y1="168" x2="432" y2="168" stroke="#bbb"/>
+<line x1="192" y1="0" x2="192" y2="432" stroke="#bbb"/>
+<line x1="0" y1="192" x2="432" y2="192" stroke="#bbb"/>
+<line x1="216" y1="0" x2="216" y2="432" stroke="#bbb"/>
+<line x1="0" y1="216" x2="432" y2="216" stroke="#bbb"/>
+<line x1="240" y1="0" x2="240" y2="432" stroke="#bbb"/>
+<line x1="0" y1="240" x2="432" y2="240" stroke="#bbb"/>
+<line x1="264" y1="0" x2="264" y2="432" stroke="#bbb"/>
+<line x1="0" y1="264" x2="432" y2="264" stroke="#bbb"/>
+<line x1="288" y1="0" x2="288" y2="432" stroke="#bbb"/>
+<line x1="0" y1="288" x2="432" y2="288" stroke="#bbb"/>
+<line x1="312" y1="0" x2="312" y2="432" stroke="#bbb"/>
+<line x1="0" y1="312" x2="432" y2="312" stroke="#bbb"/>
+<line x1="336" y1="0" x2="336" y2="432" stroke="#bbb"/>
+<line x1="0" y1="336" x2="432" y2="336" stroke="#bbb"/>
+<line x1="360" y1="0" x2="360" y2="432" stroke="#bbb"/>
+<line x1="0" y1="360" x2="432" y2="360" stroke="#bbb"/>
+<line x1="384" y1="0" x2="384" y2="432" stroke="#bbb"/>
+<line x1="0" y1="384" x2="432" y2="384" stroke="#bbb"/>
+<line x1="408" y1="0" x2="408" y2="432" stroke="#bbb"/>
+<line x1="0" y1="408" x2="432" y2="408" stroke="#bbb"/>
+<line x1="432" y1="0" x2="432" y2="432" stroke="#bbb"/>
+<line x1="0" y1="432" x2="432" y2="432" stroke="#bbb"/>
+<circle cx="324" cy="132" r="2.5" fill="#24a"/>
+<circle cx="315.002" cy="139.939" r="2.5" fill="#24a"/>
+<circle cx="306.004" cy="147.879" r="2.5" fill="#24a"/>
+<circle cx="297.006" cy="155.818" r="2.5" fill="#24a"/>
+<circle cx="288.008" cy="163.758" r="2.5" fill="#24a"/>
+<circle cx="279.01" cy="171.697" r="2.5" fill="#24a"/>
+<circle cx="270.012" cy="179.637" r="2.5" fill="#24a"/>
+<circle cx="261.014" cy="187.576" r="2.5" fill="#24a"/>
+<circle cx="252.016" cy="195.516" r="2.5" fill="#24a"/>
+<circle cx="243.018" cy="203.455" r="2.5" fill="#24a"/>
+<circle cx="234.019" cy="211.395" r="2.5" fill="#24a"/>
+<circle cx="225.021" cy="219.334" r="2.5" fill="#24a"/>
+
+<rect x="312" y="120" width="24" height="24" fill="none" stroke="#c20" stroke-width="2"/>
+<path d="M116 308l8 8m0 -8l-8 8" stroke="#080" stroke-width="2"/>
+<text x="4" y="447">Zoom: Length 6, Samples 2, centre: green cross (pixel in red)</text>
+</svg>

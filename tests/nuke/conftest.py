@@ -34,12 +34,22 @@ class Renderer:
         self.prefix = prefix
         self.work = work
         self._knob_orders = {}  # Nuke node class -> knob names
+        # the distances of the quality cases, one line each (see
+        # _check_quality()), for this session only
+        self._quality_path = os.path.join(work, "quality.tsv")
+        with open(self._quality_path, "w", encoding="utf-8") as f:
+            f.write("case\tours max\tours mean\treference max\t"
+                    "reference mean\tflat max\tflat mean\tblack max\t"
+                    "black mean\n")
 
     def check(self, case):
         """Renders a case and asserts that both sides match.
 
         A plug-in that is not installed skips the test.
         """
+        if "quality" in case:
+            self._check_quality(case)
+            return
         try:
             worst, where = harness.run_case(self.nuke, self.prefix, case,
                                             self.work)
@@ -48,6 +58,49 @@ class Renderer:
         assert worst <= case["tolerance"], (
             "max diff %.3g > tolerance %.3g at %s"
             % (worst, case["tolerance"], where))
+
+    def _check_quality(self, case):
+        """Asserts that openfx-misc is no farther from the converged render.
+
+        See harness.run_quality_case(): openfx-misc's largest and mean
+        differences to the reference's converged render must not exceed the
+        reference's own by more than case["quality"]["tolerance"] (or, a
+        pair, by more than its first in max or its second in mean), and the
+        check must be able to fail: a flat image (each channel at the
+        converged render's mean) and a black one must each fail it, in max
+        or in mean, else the case belongs to the equal check. Each case
+        writes its distances to quality.tsv in the work directory.
+        """
+        try:
+            result = harness.run_quality_case(self.nuke, self.prefix, case,
+                                              self.work)
+        except harness.PluginMissing as ex:
+            pytest.skip(str(ex))
+        with open(self._quality_path, "a", encoding="utf-8") as f:
+            f.write("\t".join([case["name"]] + [
+                "%.6g" % v for k in ("ours", "reference", "flat", "black")
+                for v in result[k]]) + "\n")
+        tolerance = case["quality"]["tolerance"]
+        # one tolerance, or (max, mean): the twin of a known difference
+        tol_max, tol_mean = (tolerance if isinstance(tolerance, tuple)
+                             else (tolerance, tolerance))
+        ref, ref_mean = result["reference"]
+
+        def fails(distances):
+            return (distances[0] > ref + tol_max
+                    or distances[1] > ref_mean + tol_mean)
+
+        for flat in ("flat", "black"):
+            assert fails(result[flat]), (
+                "the quality check cannot fail: a %s image is at %.3g "
+                "(mean %.3g) from the converged render, the reference at "
+                "%.3g (mean %.3g); compare this case equal instead"
+                % ((flat,) + result[flat] + result["reference"]))
+        ours, ours_mean = result["ours"]
+        assert not fails(result["ours"]), (
+            "distance to the converged render: max %.3g, mean %.3g; the "
+            "reference's: max %.3g, mean %.3g (tolerance %s)"
+            % (ours, ours_mean, ref, ref_mean, tolerance))
 
     def knob_order(self, node_class, batch):
         """The knobs of a Nuke node in panel order.

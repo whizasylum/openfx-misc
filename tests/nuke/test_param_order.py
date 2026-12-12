@@ -75,6 +75,12 @@ _AREA = {"bottomLeft": "area", "size": "area"}
 # The output channels of a shape generator are Nuke's "output".
 _OUTPUT = {"NatronOfxParamProcess" + _c: "output" for _c in "RGBA"}
 
+# DirBlur2 and DirBlur2Bare (DirBlurWrapper and DirBlur have the same knobs)
+_DIRBLUR2_NAMES = dict(
+    {"type": "BlurType", "center": "BlurCenter", "length": "BlurLength",
+     "angle": "BlurAngle"},
+    **{"NatronOfxParamProcess" + _c: "BlurLayer" for _c in "RGBA"})
+
 # Our param name -> Nuke knob name, by plug-in (before COMMON_NAMES).
 NAMES = {
     "net.sf.openfx.GradePlugin": {
@@ -167,6 +173,8 @@ NAMES = {
     "net.sf.openfx.VectorBlur": {
         "channelU": "uv", "channelV": "uv", "motionAmount": "scale",
         "shutterOffset": "offset"},
+    "net.sf.openfx.DirBlur2": _DIRBLUR2_NAMES,
+    "net.sf.openfx.DirBlur2Bare": _DIRBLUR2_NAMES,
     "eu.cimg.EdgeDetect": {"filter": "edgedetector"},
     "net.sf.cimg.CImgHistEQ": {"nb_levels": "histeqbins"},
     "eu.cimg.CImgMatrix3x3": {
