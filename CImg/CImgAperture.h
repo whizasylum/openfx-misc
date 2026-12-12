@@ -1,0 +1,1019 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of openfx-misc <https://github.com/NatronGitHub/openfx-misc>,
+ * (C) 2018-2021 The Natron Developers
+ * (C) 2013-2018 INRIA
+ *
+ * openfx-misc is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * openfx-misc is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with openfx-misc.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+/*
+ * The apertures (blur kernels, or bokeh) of the CImg lens blurs: the Gaussian, the Disc filter,
+ * their blend, the Bladed filter and the Image filter (a kernel from the Filter input), how a
+ * blur chooses between a direct convolution and the FFT, the loading of the Source and the
+ * output mix. ZDefocus.md (in CImg/ZDefocus) describes them.
+ */
+
+#ifndef CImg_CImgAperture_h
+#define CImg_CImgAperture_h
+
+#include <cmath>
+#include <cassert>
+#include <algorithm>
+#include <utility>
+#include <vector>
+
+#include "ofxsImageEffect.h"
+#include "ofxsMacros.h"
+#include "ofxsCoords.h"
+#include "ofxsFilter.h" // the resize filters of the Image filter
+#include "ofxsMaskMix.h"
+
+#include "CImgFilter.h" // CImg.h, with the abort mechanism used by all CImg plugins
+#include "CImgFFTConvolve.h" // FFT convolution, shared with ConvolveCImg
+
+namespace CImgAperture {
+using namespace OFX;
+using namespace cimg_library;
+
+// The Disc filter (see kParamFilterShapeHint): a Gaussian at Filter Shape 0, the antialiased disc
+// at 1, and a blend in between.
+enum ApertureEnum
+{
+    eApertureGaussian = 0,
+    eApertureDisc,
+    eApertureBlend,
+    eApertureBladed,
+    eApertureImage,
+};
+
+// Below this, a blurred weight (the coverage, 1 - a slice mask) is 0.
+constexpr float kMinWeight = 1e-6f;
+
+// The cost of an FFT convolution, in direct convolution taps per pixel of the padded FFT image
+// (see convolutionCost())
+constexpr double kFFTCost = 100.; // measured with pocketfft on 1920x1080 frames
+
+// The standard deviation of the Gaussian aperture of blur radius r is r/sqrt(8), and the kernel
+// is truncated to |dx|, |dy| <= r.
+constexpr double kGaussianSigmaPerRadius = 0.35355339059327376; // 1/sqrt(8)
+
+// Number of pixels read on each side of a pixel to blur it with a kernel of radius radiusPixels,
+// for all the apertures. Used for the render window padding, which must be the same in render()
+// and getRegionsOfInterest(), and for the slice bounding boxes.
+inline int
+blurPadding(double radiusPixels)
+{
+    return static_cast<int>( std::ceil(radiusPixels) ) + 1;
+}
+
+// Whether the render scale is reduced (proxy). These renders, as the draft renders, use the
+// Gaussian filter whatever the Filter Shape.
+inline bool
+isProxyScale(const OfxPointD& renderScale)
+{
+    return (renderScale.x < 1.) || (renderScale.y < 1.);
+}
+
+// The blur radii in pixels at the render scale of a canonical blur radius (see kParamSizeHint):
+// the horizontal radius is the vertical one divided by the pixel aspect ratio par, so that the
+// blur is a circle on the displayed image.
+inline OfxPointD
+pixelRadius(double radius,
+            const OfxPointD& renderScale,
+            double par)
+{
+    return { radius * renderScale.x / par, radius * renderScale.y };
+}
+
+// The render window padding, in pixels at the render scale, for the maximum blur radius (Maximum
+// Size), on pixels of aspect ratio par. render() and getRegionsOfInterest() must use the same
+// padding. Along x, it covers the radius in pixels of the Image filter too (which ignores par).
+inline OfxPointI
+renderPadding(double maxRadius,
+              const OfxPointD& renderScale,
+              double par)
+{
+    const OfxPointD radius = pixelRadius( (std::max)(0., maxRadius), renderScale, (std::min)(par, 1.) );
+
+    return { blurPadding(radius.x), blurPadding(radius.y) };
+}
+
+// Pixel aspect ratio of a clip, falling back to 1 if the host returns an invalid value.
+inline double
+clipPAR(const Clip* clip)
+{
+    return Coords::parOrOne( clip ? clip->getPixelAspectRatio() : 1. );
+}
+
+// the options of kParamImageFilter, in the order of the reference (SupportExt's Box is not one of them)
+constexpr FilterEnum kImageFilters[] = { eFilterImpulse, eFilterBilinear, eFilterCubic, eFilterKeys, eFilterSimon, eFilterRifman,
+                                         eFilterMitchell, eFilterParzen, eFilterNotch, eFilterLanczos4, eFilterLanczos6, eFilterSinc4 };
+constexpr int kImageFilterDefault = 2; // Cubic
+
+// The 1D Gaussian kernel of standard deviation sigma, truncated to |x| <= half, normalized.
+inline CImg<cimgpix_t>
+truncatedGaussianKernel(double sigma,
+                        int half)
+{
+    CImg<cimgpix_t> k(2 * half + 1, 1, 1, 1, 0.f);
+    cimg_forX(k, x) {
+        const double d = x - half;
+        k(x) = static_cast<cimgpix_t>( std::exp( -d * d / (2 * sigma * sigma) ) );
+    }
+    k /= static_cast<cimgpix_t>( k.sum() );
+
+    return k;
+}
+
+// The costs, in direct convolution taps, of convolving img by a kernel directly, at directTaps
+// taps per pixel, and with the FFT of the image zero-padded to (at least) paddedW x paddedH
+// pixels, at kFFTCost taps per pixel of the FFT image (see cimgFFTSize()).
+struct ConvolutionCost
+{
+    double direct;
+    double fft;
+};
+
+inline ConvolutionCost
+convolutionCost(const CImg<cimgpix_t>& img,
+                double directTaps,
+                int paddedW,
+                int paddedH)
+{
+    const double fftArea = static_cast<double>( cimgFFTSize( static_cast<unsigned int>(paddedW) ) ) *
+                           cimgFFTSize( static_cast<unsigned int>(paddedH) );
+
+    return { directTaps * img.width() * img.height(), kFFTCost * fftArea };
+}
+
+// In-place convolution of all channels of img by the centered kernel k times scale, with the FFT.
+inline void
+convolveAllChannelsFFT(CImg<cimgpix_t>& img,
+                       const CImg<cimgpix_t>& k,
+                       double scale,
+                       const ImageEffect& effect)
+{
+    std::vector<int> chans( img.spectrum() );
+    for (int c = 0; c < img.spectrum(); ++c) {
+        chans[c] = c;
+    }
+    cimgConvolveFFT( img, chans, k, scale, -(k.width() / 2), -(k.height() / 2), effect );
+}
+
+// In-place separable Gaussian blur of all channels of img, of standard deviations (sigmaX,
+// sigmaY), truncated to |dx| <= halfX and |dy| <= halfY, with zero boundary conditions (as the
+// other apertures). Large kernels use the FFT, whose cost does not depend on the kernel size,
+// with the same (separable) kernel; small ones a direct convolution along each axis.
+inline void
+truncatedGaussianBlur(CImg<cimgpix_t>& img,
+                      double sigmaX,
+                      double sigmaY,
+                      int halfX,
+                      int halfY,
+                      const ImageEffect& effect)
+{
+    const bool blurX = (halfX > 0) && (sigmaX > 0.);
+    const bool blurY = (halfY > 0) && (sigmaY > 0.);
+    if (!blurX && !blurY) {
+        return;
+    }
+    const CImg<cimgpix_t> kx = blurX ? truncatedGaussianKernel(sigmaX, halfX) : CImg<cimgpix_t>(1, 1, 1, 1, 1.f);
+    const CImg<cimgpix_t> ky = blurY ? truncatedGaussianKernel(sigmaY, halfY).get_transpose() : CImg<cimgpix_t>(1, 1, 1, 1, 1.f);
+    // the direct convolution costs one tap per pixel and kernel pixel along each axis
+    const ConvolutionCost cost = convolutionCost( img, kx.width() + ky.height(),
+                                                  img.width() + kx.width() - 1, img.height() + ky.height() - 1 );
+    if (cost.direct > cost.fft) {
+        CImg<cimgpix_t> k( kx.width(), ky.height() );
+        cimg_forXY(k, x, y) {
+            k(x, y) = kx(x) * ky(0, y);
+        }
+        convolveAllChannelsFFT(img, k, 1., effect);
+
+        return;
+    }
+    for (int c = 0; c < img.spectrum() && !effect.abort(); ++c) {
+        CImg<cimgpix_t> channel = img.get_shared_channel(c);
+        if (blurX) {
+            channel.convolve(kx, 0);
+        }
+        if (blurY) {
+            channel.convolve(ky, 0);
+        }
+    }
+}
+
+// In-place Gaussian blur of all channels of img for the blur radii (rx, ry) (see
+// kGaussianSigmaPerRadius).
+inline void
+gaussianBlur(CImg<cimgpix_t>& img,
+             double rx,
+             double ry,
+             const ImageEffect& effect)
+{
+    truncatedGaussianBlur( img, rx * kGaussianSigmaPerRadius, ry * kGaussianSigmaPerRadius,
+                           static_cast<int>( std::floor(rx) ), static_cast<int>( std::floor(ry) ), effect );
+}
+
+// The edge of the Disc aperture is kDiscEdgeInset pixel inside the blur radius along the larger
+// axis of the ellipse (and kDiscEdgeInset*ry/rx along the smaller one), so that along the larger
+// axis the kernel pixels (those that the disc covers, even partly) are those whose centers are
+// within the blur radius. A radius of at most kDiscEdgeInset has no area.
+constexpr double kDiscEdgeInset = 0.5;
+
+// The area of the part of the disc of radius R centered at the origin that is within [0, x] x
+// [0, y], for x, y >= 0.
+inline double
+discQuadrantArea(double x,
+                 double y,
+                 double R)
+{
+    x = (std::min)(x, R);
+    y = (std::min)(y, R);
+    if ( !(x > 0.) || !(y > 0.) ) {
+        return 0.;
+    }
+    // the edge of the disc is at the height y at the abscissa xc: the rectangle [0, xc] x [0, y]
+    // is inside it, and the part of [xc, x] below the edge
+    const double xc = std::sqrt( (std::max)(0., R * R - y * y) );
+    if (x <= xc) {
+        return x * y;
+    }
+    // the integral of sqrt(R^2 - u^2)
+    const auto primitive = [R](double u) {
+        return 0.5 * ( u * std::sqrt( (std::max)(0., R * R - u * u) ) + R * R * std::asin( (std::min)(1., u / R) ) );
+    };
+
+    return xc * y + primitive(x) - primitive(xc);
+}
+
+// The signed area of the part of the disc of radius R centered at the origin between the axes
+// and (x, y): the area within [0, x] x [0, y], negative if one of x and y is.
+inline double
+discCornerArea(double x,
+               double y,
+               double R)
+{
+    const double a = discQuadrantArea(std::abs(x), std::abs(y), R);
+
+    return ( (x < 0.) != (y < 0.) ) ? -a : a;
+}
+
+// The area of the part of the rectangle [x1, x2] x [y1, y2] that is inside the ellipse of radii
+// (ex, ey) centered at the origin (scaled along x, the ellipse is the circle of radius ey).
+inline double
+ellipseCoverage(double x1,
+                double x2,
+                double y1,
+                double y2,
+                double ex,
+                double ey)
+{
+    if ( !(ex > 0.) || !(ey > 0.) ) {
+        return 0.;
+    }
+    const double s = ey / ex;
+    const double area = discCornerArea(x2 * s, y2, ey) - discCornerArea(x1 * s, y2, ey) -
+                        discCornerArea(x2 * s, y1, ey) + discCornerArea(x1 * s, y1, ey);
+
+    return area / s;
+}
+
+// The weight of the kernel pixel (dx, dy) of the Disc aperture whose edge is the ellipse of radii
+// ex, ey (in pixels): the fraction of the pixel's area that is inside the ellipse.
+inline double
+discWeight(int dx,
+           int dy,
+           double ex,
+           double ey)
+{
+    return ellipseCoverage(dx - 0.5, dx + 0.5, dy - 0.5, dy + 0.5, ex, ey);
+}
+
+// Below this, the difference between the weights of two kernel pixels is a rounding error.
+constexpr double kWeightEpsilon = 1e-9;
+
+// In-place disc blur of all channels of a planar image, by the disc whose antialiased edge is the
+// ellipse of radii ex, ey (in pixels): each kernel pixel has the weight discWeight(), normalized.
+// Pixels outside of the image are zero, as with the other apertures (see render()).
+// Each kernel row is symmetric and its weights decrease away from its center, so it is a sum of
+// nested centered boxes: a box of half-width j with the weight w(j) - w(j + 1). A box costs one
+// prefix-sum difference, and the inside of the ellipse is a single box per row, so a pixel costs
+// about one lookup per row and per edge pixel of the ellipse: O(width*height*(ex + ey)) per
+// channel. Large discs use the FFT of the same kernel, whose cost does not depend on its size.
+inline void
+discBlur(CImg<cimgpix_t>& img,
+         double ex,
+         double ey,
+         const ImageEffect& effect)
+{
+    const int W = img.width();
+    const int H = img.height();
+    if ( (W <= 0) || (H <= 0) || !(ex > 0.) || !(ey > 0.) ) {
+        return;
+    }
+    // the kernel rows |dy| <= Ry and columns |dx| <= Rx: the pixels that the ellipse covers
+    const int Ry = static_cast<int>( std::floor(ey + 0.5) );
+    const int Rx = static_cast<int>( std::floor(ex + 0.5) );
+    struct Box { int half; double weight; }; // the pixels |dx| <= half, with this weight
+    std::vector<std::vector<Box> > rows(2 * Ry + 1);
+    CImg<double> half(Rx + 1, 2 * Ry + 1); // the weights of the pixels dx >= 0, computed once
+    double total = 0.; // sum of the kernel weights
+    for (int dy = -Ry; dy <= Ry; ++dy) {
+        std::vector<Box>& boxes = rows[dy + Ry];
+        double next = 0.; // the weight of pixel j + 1: the sum of the boxes so far
+        for (int j = Rx; j >= 0; --j) {
+            const double w = discWeight(j, dy, ex, ey);
+            half(j, dy + Ry) = w;
+            total += (j == 0) ? w : 2 * w;
+            // the pixels well inside the ellipse have the weight 1 up to rounding errors: one box
+            if (w - next > kWeightEpsilon) {
+                boxes.push_back( {j, w - next} );
+                next = w;
+            }
+        }
+    }
+    if ( !(total > 0.) ) {
+        return;
+    }
+    const double norm = 1. / total;
+    // the direct convolution costs about two taps per box and pixel (its two prefix sums), the
+    // FFT the same whatever the kernel size: use the FFT of the same kernel for large discs
+    double boxes = 0.;
+    for (const std::vector<Box>& r : rows) {
+        boxes += r.size();
+    }
+    const ConvolutionCost cost = convolutionCost(img, 2. * boxes, W + 2 * Rx, H + 2 * Ry);
+    if (cost.direct > cost.fft) {
+        CImg<cimgpix_t> k(2 * Rx + 1, 2 * Ry + 1);
+        cimg_forXY(k, x, y) {
+            k(x, y) = static_cast<cimgpix_t>( half(std::abs(x - Rx), y) );
+        }
+        convolveAllChannelsFFT(img, k, norm, effect);
+
+        return;
+    }
+    CImg<double> prefix(W + 1, H);
+    CImg<cimgpix_t> res(W, H);
+    for (int c = 0; c < img.spectrum(); ++c) {
+        if ( effect.abort() ) {
+            return;
+        }
+        cimg_forY(img, y) {
+            double sum = 0.;
+            prefix(0, y) = 0.;
+            for (int x = 0; x < W; ++x) {
+                sum += img(x, y, 0, c);
+                prefix(x + 1, y) = sum;
+            }
+        }
+        cimg_forXY(res, x, y) {
+            double sum = 0.;
+            for (int dy = -Ry; dy <= Ry; ++dy) {
+                const int yy = y + dy;
+                if ( (yy < 0) || (yy >= H) ) {
+                    continue;
+                }
+                for (const Box& b : rows[dy + Ry]) {
+                    sum += b.weight * ( prefix( (std::min)(x + b.half + 1, W), yy ) - prefix( (std::max)(x - b.half, 0), yy ) );
+                }
+            }
+            res(x, y) = static_cast<cimgpix_t>(sum * norm);
+        }
+        img.get_shared_channel(c) = res;
+    }
+} // discBlur
+
+// In-place blur of all channels of img by the centered kernel k (of odd sizes), normalized. Pixels
+// outside of the image are zero.
+inline void
+kernelBlur(CImg<cimgpix_t>& img,
+           const CImg<cimgpix_t>& k,
+           const ImageEffect& effect)
+{
+    const double sum = k.sum();
+    if ( !(sum > 0.) ) {
+        return;
+    }
+    // the direct convolution costs one tap per pixel and kernel pixel
+    const ConvolutionCost cost = convolutionCost( img, static_cast<double>( k.size() ),
+                                                  img.width() + k.width() - 1, img.height() + k.height() - 1 );
+    if (cost.direct < cost.fft) {
+        const CImg<cimgpix_t> kn = k / static_cast<cimgpix_t>(sum);
+        for (int c = 0; c < img.spectrum() && !effect.abort(); ++c) {
+            img.get_shared_channel(c).convolve(kn, 0); // zero boundary conditions, centered kernel
+        }
+
+        return;
+    }
+    convolveAllChannelsFFT(img, k, 1. / sum, effect);
+}
+
+// The Image filter (see kParamBokehFilterOptionImage): the kernel images (the Filter channel, and with
+// Use Input Channels one per Source channel), within the Filter's region of definition, and how they
+// are resized.
+struct ImageFilter
+{
+    std::vector<CImg<cimgpix_t> > kernels; // [0]: the Filter Channel; then the kernel of each Source channel, if any
+    int nComps = 0; // the number of Source channels (the layer channels, see LayerChannels)
+    bool perChannel = false; // Use Input Channels: the color channel c of a layer uses kernels[1 + c]
+    FilterEnum filter = eFilterCubic;
+    bool clamp = false;
+
+    bool empty() const { return kernels.empty() || kernels[0].is_empty(); }
+};
+
+// The resampling weights from the n pixels of a Filter image to the 2h + 1 kernel pixels at the
+// offsets -h..h from the kernel center (rows: kernel pixels, columns: Filter pixels), for the scale
+// s (kernel pixels per Filter pixel): the Filter's center is the kernel center (the center of
+// the pixel at offset 0). The filter samples the Filter at the center of the kernel pixel's
+// footprint, widened by 1/s when s < 1 (impulse: the nearest Filter pixel).
+inline CImg<double>
+resampleWeights(int n,
+                int h,
+                double s,
+                FilterEnum filter)
+{
+    CImg<double> w(n, 2 * h + 1, 1, 1, 0.);
+    const double widen = (std::max)(1., 1. / s);
+    const double radius = ofxsFilterRadius(filter) * widen;
+    for (int o = -h; o <= h; ++o) {
+        const double u = 0.5 * n + o / s; // in Filter pixels, the pixel i spanning [i, i + 1]
+        double* row = w.data(0, o + h);
+        if (filter == eFilterImpulse) {
+            const int i = static_cast<int>( std::floor(u) );
+            if ( (i >= 0) && (i < n) ) {
+                row[i] = 1.;
+            }
+        } else {
+            const int i1 = (std::max)( 0, static_cast<int>( std::floor(u - radius) ) );
+            const int i2 = (std::min)( n - 1, static_cast<int>( std::ceil(u + radius) ) );
+            for (int i = i1; i <= i2; ++i) {
+                row[i] = ofxsFilterKernel( filter, (i + 0.5 - u) / widen ) / widen;
+            }
+        }
+    }
+
+    return w;
+}
+
+// The [first, last + 1) span of the non-zero weights of each row of w (see resampleWeights()).
+inline std::vector<std::pair<int, int> >
+weightSpans(const CImg<double>& w)
+{
+    std::vector<std::pair<int, int> > spans( w.height(), std::make_pair(0, 0) );
+    cimg_forY(w, y) {
+        int i1 = 0;
+        while ( (i1 < w.width()) && (w(i1, y) == 0.) ) {
+            ++i1;
+        }
+        int i2 = w.width();
+        while ( (i2 > i1) && (w(i2 - 1, y) == 0.) ) {
+            --i2;
+        }
+        spans[y] = std::make_pair(i1, i2);
+    }
+
+    return spans;
+}
+
+// The kernel of the Filter image k for the blur radii (rx, ry) in pixels: k is scaled so that its
+// larger dimension spans twice the blur radius (2*rx pixels along x if it is its width, 2*ry along
+// y if it is its height), the other one in proportion, its center on the kernel center, and it is
+// resampled with the filter. The size follows the blur radius continuously. (The reference's
+// kernel is half a pixel off its center, to the bottom left of the blurred pixel, and its size goes
+// in steps of two pixels: neither is copied, see tests/nuke.)
+inline CImg<cimgpix_t>
+resizeImageKernel(const CImg<cimgpix_t>& k,
+                  double rx,
+                  double ry,
+                  const ImageFilter& f)
+{
+    const int kw = k.width();
+    const int kh = k.height();
+    const double m = (std::max)(kw, kh);
+    // the scales, in kernel pixels per Filter pixel
+    const double sx = 2. * rx / m;
+    const double sy = 2. * ry / m;
+    if ( !(sx > 0.) || !(sy > 0.) ) {
+        return CImg<cimgpix_t>();
+    }
+    // the scaled Filter, up to the reach of the filter, but within the blur padding (see
+    // blurPadding())
+    const double reach = ofxsFilterRadius(f.filter);
+    const int hx = (std::min)( static_cast<int>( std::ceil( 0.5 * kw * sx + reach * (std::max)(1., sx) ) ), blurPadding(rx) );
+    const int hy = (std::min)( static_cast<int>( std::ceil( 0.5 * kh * sy + reach * (std::max)(1., sy) ) ), blurPadding(ry) );
+    const CImg<double> wx = resampleWeights(kw, hx, sx, f.filter);
+    const CImg<double> wy = resampleWeights(kh, hy, sy, f.filter);
+    // out = wy * k * wx^T, in two passes, over the few non-zero weights of each row
+    const std::vector<std::pair<int, int> > spanY = weightSpans(wy);
+    const std::vector<std::pair<int, int> > spanX = weightSpans(wx);
+    CImg<double> tmp(kw, 2 * hy + 1, 1, 1, 0.);
+    cimg_forXY(tmp, x, y) {
+        double v = 0.;
+        for (int j = spanY[y].first; j < spanY[y].second; ++j) {
+            v += wy(j, y) * k(x, j);
+        }
+        tmp(x, y) = v;
+    }
+    CImg<cimgpix_t> out(2 * hx + 1, 2 * hy + 1, 1, 1, 0);
+    cimg_forXY(out, x, y) {
+        double v = 0.;
+        for (int i = spanX[x].first; i < spanX[x].second; ++i) {
+            v += wx(i, x) * tmp(i, y);
+        }
+        out(x, y) = static_cast<cimgpix_t>( f.clamp ? (std::max)(0., v) : v );
+    }
+
+    return out;
+}
+
+// In-place blur of all channels of a planar image of LayerChannels layout by the Image filter, with
+// the blur radii (rx, ry) in pixels. Pixels outside of the image are zero.
+inline void
+imageBlur(CImg<cimgpix_t>& img,
+          const ImageFilter& f,
+          double rx,
+          double ry,
+          const ImageEffect& effect)
+{
+    if ( f.empty() || !(rx > 0.) || !(ry > 0.) ) {
+        return;
+    }
+    const CImg<cimgpix_t> k0 = resizeImageKernel(f.kernels[0], rx, ry, f);
+    if ( !f.perChannel || (f.nComps <= 0) ) {
+        kernelBlur(img, k0, effect);
+
+        return;
+    }
+    std::vector<CImg<cimgpix_t> > kc;
+    for (int c = 0; c < f.nComps; ++c) {
+        kc.push_back( resizeImageKernel(f.kernels[1 + c], rx, ry, f) );
+    }
+    for (int c = 0; c < img.spectrum() && !effect.abort(); ++c) {
+        const int comp = c % (f.nComps + 1); // nComps is the mask (see LayerChannels)
+        CImg<cimgpix_t> channel = img.get_shared_channel(c);
+        kernelBlur(channel, (comp < f.nComps) ? kc[comp] : k0, effect);
+    }
+} // imageBlur
+
+// The weight of the Disc filter of Filter Shape shape in (0, 1) at the normalized distance d from
+// its center (d = 1 at the blur radius, see kParamFilterShapeHint): 1 up to shape, then the
+// Gaussian exp(-4*t^2) of the distance t = (d - shape)/(1 - shape) beyond it, which is the
+// Gaussian aperture at shape 0 (standard deviation radius/sqrt(8)). The reference's filter shape
+// setup matches this profile within 0.005 at Filter Shape 0.5.
+inline double
+blendWeight(double d,
+            double shape)
+{
+    const double t = (d - shape) / (1. - shape);
+
+    return (t > 0.) ? std::exp(-4. * t * t) : 1.;
+}
+
+// In-place blur of all channels of img by the Disc filter of Filter Shape shape in (0, 1), with
+// the blur radii (rx, ry) in pixels, truncated to |dx| <= rx and |dy| <= ry as the Gaussian.
+inline void
+blendBlur(CImg<cimgpix_t>& img,
+          double rx,
+          double ry,
+          double shape,
+          const ImageEffect& effect)
+{
+    const int hx = static_cast<int>( std::floor(rx) );
+    const int hy = static_cast<int>( std::floor(ry) );
+    if ( (hx <= 0) && (hy <= 0) ) {
+        return;
+    }
+    CImg<cimgpix_t> k(2 * hx + 1, 2 * hy + 1);
+    cimg_forXY(k, x, y) {
+        const double dx = (hx > 0) ? (x - hx) / rx : 0.;
+        const double dy = (hy > 0) ? (y - hy) / ry : 0.;
+        k(x, y) = static_cast<cimgpix_t>( blendWeight(std::hypot(dx, dy), shape) );
+    }
+    kernelBlur(img, k, effect);
+}
+
+// The Bladed filter (see kParamBokehFilterOptionBladed), in coordinates where the radius of its
+// corners is 1: n corners on the unit circle, the first one at the angle Rotation; each side is
+// (1 - Roundness)*(the straight side) + Roundness*(the arc of the unit circle between its ends),
+// both parametrized evenly between the corners. Along each ray from the center, at the fraction p
+// of the distance to the edge, the filter is Inner Brightness up to the smaller of Inner Size and
+// Inner Feather, 1 beyond the larger one, and linear in between; with Catadioptric, it is 0
+// within Catadioptric Size of the center. These fit the reference's filter shape setup and its
+// renders of an impulse within about 0.5 pixel for Roundness from -0.5 to 1 (up to 2.5 pixels
+// at Roundness -1, where the sides are the most concave).
+class BladedFilter
+{
+public:
+    BladedFilter(int blades,
+                 double roundness,
+                 double rotationDegrees,
+                 double innerSize,
+                 double innerFeather,
+                 double innerBrightness,
+                 bool catadioptric,
+                 double catadioptricSize)
+        : _blades( (std::max)(2, blades) )
+        , _rotation(rotationDegrees * OFXS_PI / 180.)
+        , _rampStart( (std::min)(innerSize, innerFeather) )
+        , _rampEnd( (std::max)(innerSize, innerFeather) )
+        , _innerBrightness(innerBrightness)
+        , _hole(catadioptric ? catadioptricSize : 0.)
+    {
+        if ( !(std::isfinite(_rotation)) ) {
+            _rotation = 0.;
+        }
+        double rho = std::isfinite(roundness) ? (std::max)( -1., (std::min)(roundness, 1.) ) : 0.;
+        if (_blades == 2) {
+            // the two sides bound the same lens whichever way they curve
+            rho = std::abs(rho);
+        } else {
+            // the sides curve inwards at most until they leave the corners along the radius, so
+            // that the edge stays star-shaped (this limits Roundness to -0.705 at 3 blades)
+            const double side = 2. * OFXS_PI / _blades;
+            rho = (std::max)( rho, -std::sin(side) / ( side - std::sin(side) ) );
+        }
+        setSides(rho);
+    }
+
+    // The kernel of (2*hx + 1) x (2*hy + 1) pixels, with the radii of the corners (rx, ry) in
+    // pixels along x and y: each pixel is the average of the filter over its area (the pixels near
+    // the edges are supersampled). A filter with no area (2 blades of Roundness 0, or a hole that
+    // covers it) keeps some area: a lens of half-width half a pixel (a line up to one pixel thick),
+    // or the tips of its corners, half a pixel deep.
+    CImg<cimgpix_t> kernel(int hx,
+                           int hy,
+                           double rx,
+                           double ry) const
+    {
+        CImg<cimgpix_t> k(2 * hx + 1, 2 * hy + 1, 1, 1, 0);
+        if ( !(rx > 0.) || !(ry > 0.) ) {
+            return k;
+        }
+        const double onePixel = 1. / (std::min)(rx, ry); // about one pixel, in filter units
+        if ( (_blades == 2) && (_roundness < 0.5 * onePixel) ) {
+            // the half width of the lens is its roundness
+            BladedFilter thick(*this);
+            thick.setSides(0.5 * onePixel);
+
+            return thick.kernel(hx, hy, rx, ry);
+        }
+        const double hole = (std::min)(_hole, _maxEdge - 0.5 * onePixel);
+        // the step at the inner polygon, if its feather is shorter than a pixel
+        const bool innerStep = (_innerBrightness != 1.) && (_rampEnd - _rampStart < onePixel);
+        cimg_forXY(k, x, y) {
+            const double u = (x - hx) / rx;
+            const double v = (y - hy) / ry;
+            const double r = std::hypot(u, v);
+            const double edge = edgeRadius( std::atan2(v, u) );
+            const bool smooth = (std::abs(r - edge) > onePixel) && ( (hole <= 0.) || (std::abs(r - hole) > onePixel) ) &&
+                                ( !innerStep || (std::abs(r - _rampStart * edge) > onePixel) );
+            if (smooth) {
+                k(x, y) = static_cast<cimgpix_t>( value(u, v, hole) );
+                continue;
+            }
+            double sum = 0.;
+            for (int j = 0; j < kSuperSampling; ++j) {
+                for (int i = 0; i < kSuperSampling; ++i) {
+                    sum += value( (x - hx + (i + 0.5) / kSuperSampling - 0.5) / rx,
+                                  (y - hy + (j + 0.5) / kSuperSampling - 0.5) / ry, hole );
+                }
+            }
+            k(x, y) = static_cast<cimgpix_t>( sum / (kSuperSampling * kSuperSampling) );
+        }
+
+        return k;
+    }
+
+private:
+    // Tabulate the edge radius as a function of the angle within a side, of roundness rho: each
+    // side is (1 - rho)*(the straight side) + rho*(the arc between its ends).
+    void setSides(double rho)
+    {
+        _roundness = rho;
+        const double side = 2. * OFXS_PI / _blades;
+        _angles.resize(kSideSamples + 1);
+        _radii.resize(kSideSamples + 1);
+        for (int i = 0; i <= kSideSamples; ++i) {
+            const double t = static_cast<double>(i) / kSideSamples;
+            const double x = (1. - rho) * ( 1. + t * (std::cos(side) - 1.) ) + rho * std::cos(t * side);
+            const double y = (1. - rho) * t * std::sin(side) + rho * std::sin(t * side);
+            _angles[i] = std::atan2(y, x);
+            _radii[i] = std::hypot(x, y);
+        }
+        // edgeRadius() searches the angles
+        assert( std::is_sorted( _angles.begin(), _angles.end() ) );
+        _maxEdge = *std::max_element( _radii.begin(), _radii.end() );
+    }
+
+    // the filter at (x, y), in units of the radius of the corners, before antialiasing, with a
+    // hole of that radius
+    double value(double x,
+                 double y,
+                 double hole) const
+    {
+        const double r = std::hypot(x, y);
+        if (r < hole) {
+            return 0.;
+        }
+        const double edge = edgeRadius( std::atan2(y, x) );
+        if ( !(r <= edge) ) {
+            return 0.;
+        }
+        const double p = r / edge;
+        if (p <= _rampStart) {
+            return _innerBrightness;
+        }
+        if ( (p >= _rampEnd) || !(_rampEnd > _rampStart) ) {
+            return 1.;
+        }
+
+        return _innerBrightness + (1. - _innerBrightness) * (p - _rampStart) / (_rampEnd - _rampStart);
+    }
+
+    // the radius of the edge in the direction theta
+    double edgeRadius(double theta) const
+    {
+        const double side = 2. * OFXS_PI / _blades;
+        double a = std::fmod(theta - _rotation, side);
+        if (a < 0.) {
+            a += side;
+        }
+        // _angles is sorted (from 0 to side)
+        const std::vector<double>::const_iterator it = std::upper_bound(_angles.begin(), _angles.end(), a);
+        if ( it == _angles.begin() ) {
+            return _radii.front();
+        }
+        if ( it == _angles.end() ) {
+            return _radii.back();
+        }
+        const size_t i = static_cast<size_t>( it - _angles.begin() );
+        const double t = (a - _angles[i - 1]) / (_angles[i] - _angles[i - 1]);
+
+        return _radii[i - 1] + t * (_radii[i] - _radii[i - 1]);
+    }
+
+    static constexpr int kSideSamples = 1024;
+    static constexpr int kSuperSampling = 8;
+    int _blades;
+    double _rotation; // radians
+    double _rampStart;
+    double _rampEnd;
+    double _innerBrightness;
+    double _hole; // the radius of the catadioptric hole (0 if none)
+    double _roundness = 0.; // after the limits of the constructor
+    double _maxEdge = 1.; // the largest edge radius
+    std::vector<double> _angles; // the angle of the edge at kSideSamples + 1 even steps along a side
+    std::vector<double> _radii; // the radius of the edge there
+};
+
+// In-place blur of all channels of img by the Bladed filter, with the blur radii (rx, ry) in
+// pixels. The radius of its corners is r + 1 along each axis, so that its size follows the blur
+// radius continuously. (The reference's corners are at ceil(r) + 1/2, so its size goes in steps of
+// one pixel; r + 1 is the middle of these steps, within half a pixel of them.)
+inline void
+bladedBlur(CImg<cimgpix_t>& img,
+           const BladedFilter& filter,
+           double rx,
+           double ry,
+           const ImageEffect& effect)
+{
+    if ( !(rx > 0.) || !(ry > 0.) ) {
+        return;
+    }
+    const double cx = rx + 1.;
+    const double cy = ry + 1.;
+    // the box of the pixels that the filter covers, even partially
+    const int hx = static_cast<int>( std::ceil(cx - 0.5) );
+    const int hy = static_cast<int>( std::ceil(cy - 0.5) );
+    kernelBlur(img, filter.kernel(hx, hy, cx, cy), effect);
+}
+
+// In-place blur of all channels of img by the aperture, with the blur radii (rx, ry) in pixels.
+// The Image filter is only used by eApertureImage, the Filter Shape shape by eApertureBlend,
+// and the bladed filter by eApertureBladed.
+// Returns false if the effect was aborted.
+inline bool
+apertureBlur(CImg<cimgpix_t>& img,
+             ApertureEnum aperture,
+             const ImageFilter& image,
+             double shape,
+             const BladedFilter* bladed,
+             double rx,
+             double ry,
+             const ImageEffect& effect)
+{
+    switch (aperture) {
+    case eApertureImage:
+        imageBlur(img, image, rx, ry, effect);
+        break;
+    case eApertureDisc: {
+        // the edge is the ellipse of radii (rx, ry) shrunk by kDiscEdgeInset along its larger
+        // axis (and by the same factor along the other one)
+        const double e = (std::max)(rx, ry);
+        if (e > kDiscEdgeInset) {
+            const double f = (e - kDiscEdgeInset) / e;
+            discBlur(img, rx * f, ry * f, effect);
+        }
+        break;
+    }
+    case eApertureGaussian:
+        gaussianBlur(img, rx, ry, effect);
+        break;
+    case eApertureBlend:
+        blendBlur(img, rx, ry, shape, effect);
+        break;
+    case eApertureBladed:
+        if (bladed) {
+            bladedBlur(img, *bladed, rx, ry, effect);
+        }
+        break;
+    }
+
+    return !effect.abort();
+}
+
+// Whether an image with these premultiplication and components has unpremultiplied colors.
+inline bool
+isUnpremultipliedRGBA(PreMultiplicationEnum premult,
+                      int nComps)
+{
+    return (nComps == 4) && (premult == eImageUnPreMultiplied);
+}
+
+// The pixel of the (non-empty) rectangle bounds nearest to (x, y): outside of the Source bounds,
+// the edge pixels are repeated.
+inline OfxPointI
+clampToBounds(int x,
+              int y,
+              const OfxRectI& bounds)
+{
+    return { (std::max)( bounds.x1, (std::min)(x, bounds.x2 - 1) ), (std::max)( bounds.y1, (std::min)(y, bounds.y2 - 1) ) };
+}
+
+// The rectangle whose edge pixels are repeated outside of the Source: its region of definition
+// (the bounds of its addressable pixels may be smaller, if the host gives less than the region of
+// interest), or its bounds if the region of definition is empty.
+inline OfxRectI
+sourceEdges(const Image& src)
+{
+    const OfxRectI& rod = src.getRegionOfDefinition();
+
+    return (rod.x1 < rod.x2 && rod.y1 < rod.y2) ? rod : src.getBounds();
+}
+
+// The Source image within rect, premultiplied, with the edge pixels of edges repeated outside of
+// it. The pixels that the host did not give are zero.
+inline CImg<cimgpix_t>
+loadPremultiplied(const Image& src,
+                  const OfxRectI& rect,
+                  const OfxRectI& edges)
+{
+    const int nComps = src.getPixelComponentCount();
+    const bool unpremultiplied = isUnpremultipliedRGBA(src.getPreMultiplication(), nComps);
+    CImg<cimgpix_t> img(rect.x2 - rect.x1, rect.y2 - rect.y1, 1, nComps, 0.f);
+
+    cimg_forXY(img, x, y) {
+        const OfxPointI p = clampToBounds(rect.x1 + x, rect.y1 + y, edges);
+        const float* s = static_cast<const float*>( src.getPixelAddress(p.x, p.y) );
+        if (s) {
+            const float a = unpremultiplied ? s[3] : 1.f;
+            for (int c = 0; c < nComps; ++c) {
+                img(x, y, 0, c) = (unpremultiplied && c < 3) ? s[c] * a : s[c];
+            }
+        }
+    }
+
+    return img;
+}
+
+// The exponent of the Gamma Correction (see kParamBloomGammaHint).
+constexpr double kBloomGamma = 2.2;
+
+// Whether the components of an image of nComps components include RGB.
+inline bool
+hasRGB(int nComps)
+{
+    return nComps >= 3;
+}
+
+// The Gamma Correction of a value v, or its inverse: v^gamma for v in (0, 1), else v.
+inline float
+gammaCorrect(float v,
+             double gamma)
+{
+    return ( (v > 0.f) && (v < 1.f) ) ? static_cast<float>( std::pow(static_cast<double>(v), gamma) ) : v;
+}
+
+// How the output is mixed with the Source: Mix, the Mask input, and the channels to process.
+struct OutputMix
+{
+    double mix;
+    const Image* mask; // nullptr if the mask is not applied
+    bool maskInvert;
+    bool maskFringe;
+    bool process[4]; // R, G, B, A
+
+    // the weight of the effect at the pixel (x, y)
+    float weight(int x,
+                 int y) const
+    {
+        float m = 1.f;
+        if (mask) {
+            const float* p = static_cast<const float*>( mask->getPixelAddress(x, y) );
+            const float v = p ? clampToFloatRange(*p) : 0.f;
+            m = maskFringe ? ofxsMaskFringe(v, maskInvert) : (maskInvert ? 1.f - v : v);
+        }
+
+        return static_cast<float>(mix) * m;
+    }
+
+    // whether component c of an image of nComps components is processed
+    bool processed(int c,
+                   int nComps) const
+    {
+        return (nComps == 1) ? process[3] : process[c];
+    }
+};
+
+// Mix the output pixel d (of nComps components) at (x, y) with the Source pixel s, in place.
+inline void
+mixPixel(float* d,
+         const float* s,
+         int x,
+         int y,
+         int nComps,
+         const OutputMix& mix)
+{
+    const float alpha = mix.weight(x, y);
+    for (int c = 0; c < nComps; ++c) {
+        const float sv = s ? s[c] : 0.f;
+        d[c] = mix.processed(c, nComps) ? ofxsMixValue(d[c], sv, alpha) : sv;
+    }
+}
+
+// Write the merged result (which covers procRect, see render()), divided by its coverage, with
+// the inverse of the Gamma Correction, and unpremultiplied if the Source is (srcPremult), to dst
+// within outRect, mixed with the Source src. An unpremultiplied pixel whose alpha is below
+// kMinWeight has no colour.
+inline void
+writeOutput(const CImg<cimgpix_t>& result,
+            const OfxRectI& procRect,
+            const OfxRectI& outRect,
+            PreMultiplicationEnum srcPremult,
+            bool gamma,
+            const Image& src,
+            const OutputMix& mix,
+            Image& dst)
+{
+    const int nComps = result.spectrum() - 1;
+    const bool unpremultiplied = isUnpremultipliedRGBA(srcPremult, nComps);
+    const bool ungamma = gamma && hasRGB(nComps);
+
+    for (int y = outRect.y1; y < outRect.y2; ++y) {
+        float* d = static_cast<float*>( dst.getPixelAddress(outRect.x1, y) );
+        if (!d) {
+            continue;
+        }
+        for (int x = outRect.x1; x < outRect.x2; ++x, d += nComps) {
+            const int ix = x - procRect.x1;
+            const int iy = y - procRect.y1;
+            const float coverage = result(ix, iy, 0, nComps);
+            const float norm = (coverage > kMinWeight) ? (1.f / coverage) : 0.f;
+            for (int c = 0; c < nComps; ++c) {
+                d[c] = result(ix, iy, 0, c) * norm;
+            }
+            if (ungamma) {
+                for (int c = 0; c < 3; ++c) {
+                    d[c] = gammaCorrect(d[c], 1. / kBloomGamma);
+                }
+            }
+            if (unpremultiplied) {
+                // below kMinWeight, the alpha cannot be told from the FFT's round-off (which
+                // scales with the image values), and neither can the colours: dividing them would
+                // give arbitrary colours, so they are set to 0 (also for a real alpha below it, as
+                // a very bright pixel blurred over a large disc)
+                const float a = d[3];
+                for (int c = 0; c < 3; ++c) {
+                    d[c] = (a > kMinWeight) ? (d[c] / a) : 0.f;
+                }
+            }
+            mixPixel( d, static_cast<const float*>( src.getPixelAddress(x, y) ), x, y, nComps, mix );
+        }
+    }
+}
+
+} // namespace CImgAperture
+
+#endif // CImg_CImgAperture_h
