@@ -187,6 +187,9 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 // versions 1.1 and 2.0: where C has no sample (outside its region of definition), the screen colour is
 //              transparent black, so the matte is opaque there (the screen colour of the previous pixel read
 //              was kept, which depended on the tiling and the threads)
+// versions 1.1 and 2.0: the Composite output covers the regions of definition of both Fg and Bg (it was
+//              cropped to Fg's), it is Bg where Fg has no sample, and Bg is transparent where it has no
+//              sample (it was opaque black)
 // versions 1.1 and 2.0: Clean Plate output with C disconnected (and a screen type other than Pick) is not a
 //              pass-through of the disconnected C (which 1.0, in Natron 2.5, was): it is transparent black (issue #328)
 // version 2.0: Luminance Match (with Screen Range), Autolevels (with the Yellow, Cyan and Magenta overrides) and
@@ -425,7 +428,7 @@ enum ColorspaceEnum
 #define kParamOutputModeOptionIntermediate "Intermediate", "Color is the source color. Alpha is the foreground key. Use for multi-pass keying.", "intermediate"
 #define kParamOutputModeOptionPremultiplied "Premultiplied", "Color is the Source color after key color suppression, multiplied by alpha. Alpha is the foreground key.", "premultiplied"
 #define kParamOutputModeOptionUnpremultiplied "Unpremultiplied", "Color is the Source color after key color suppression. Alpha is the foreground key.", "unpremultiplied"
-#define kParamOutputModeOptionComposite "Composite", "Color is the composite of Source over Bg. Alpha is the alpha of that composite: the foreground key over the Bg alpha (opaque if Bg has no alpha).", "composite"
+#define kParamOutputModeOptionComposite "Composite", "Color is the composite of Source over Bg. Alpha is the alpha of that composite: the foreground key over the Bg alpha (opaque if Bg has no alpha, transparent where Bg has no pixel). The output covers both Source and Bg: where Source has no pixel, it is Bg.", "composite"
 
 enum OutputModeEnum
 {
@@ -1666,7 +1669,6 @@ private:
 
                 float fg[4] = {0., 0., 0., 1.};
                 float pfg[4] = {0., 0., 0., 1.};
-                float bg[4] = {0., 0., 0., 1.};
                 float out[4] = {0., 0., 0., 1.};
                 // Where an input has no sample (outside its region of definition), it is transparent black.
                 // In the OFX Programming Reference, "The RoD is the maximum area that an image may have
@@ -1676,6 +1678,8 @@ private:
                 // transparent pixels" (Rendering).
                 // the screen colour: the Pick colour, or the sample of C
                 float c[4] = {0., 0., 0., 0.};
+                // the background: opaque where Bg has no alpha
+                float bg[4] = {0., 0., 0., 0.};
 
                 if (_useColor) {
                     for (int i = 0; i < 3; ++i) {
@@ -1693,9 +1697,18 @@ private:
                 }
                 if (bgPix) {
                     readPixel(bgPix, bgComponents, false, bg);
+                    if (bgComponents == 3) {
+                        bg[3] = 1.;
+                    }
                 }
 
-                keyPixel(fg, pfg, c, bg, inMask, outMask, out);
+                if ( !fgPix && (_outputMode == eOutputModeComposite) ) {
+                    // no foreground there, so the composite is Bg (the region of definition of Composite
+                    // includes Bg's)
+                    std::copy(bg, bg + 4, out);
+                } else {
+                    keyPixel(fg, pfg, c, bg, inMask, outMask, out);
+                }
 
                 for (int i = 0; i < nComponents; ++i) {
                     dstPix[i] = floatToSample<PIX, maxValue>(out[i]);
@@ -1817,6 +1830,9 @@ private:
 
     /* Override the render */
     virtual void render(const RenderArguments &args) OVERRIDE FINAL;
+
+    /** @brief the region of definition: Fg's, and with the Composite output, the union of Fg's and Bg's */
+    virtual bool getRegionOfDefinition(const RegionOfDefinitionArguments &args, OfxRectD &rod) OVERRIDE FINAL;
 
     /** @brief get the clip preferences */
     virtual void getClipPreferences(ClipPreferencesSetter &clipPreferences) OVERRIDE FINAL;
@@ -2271,6 +2287,23 @@ PIKPlugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
             rois.setRegionOfInterest(*(*it), emptyRoD);
         }
     }
+}
+
+bool
+PIKPlugin::getRegionOfDefinition(const RegionOfDefinitionArguments &args,
+                                  OfxRectD &rod)
+{
+    const double time = args.time;
+
+    // the other outputs keep the default, the region of definition of Fg (the only non-optional input)
+    if ( ( (OutputModeEnum)_outputMode->getValueAtTime(time) != eOutputModeComposite ) ||
+         !_bgClip || !_bgClip->isConnected() ) {
+        return false;
+    }
+    // Composite is Fg over Bg: it has the samples of both
+    Coords::rectBoundingBox(_fgClip->getRegionOfDefinition(time), _bgClip->getRegionOfDefinition(time), &rod);
+
+    return true;
 }
 
 /* Override the clip preferences */

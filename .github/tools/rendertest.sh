@@ -294,7 +294,13 @@ pfm("pikfg.alpha.pfm", 64, 48, lambda x, y, c: x / 63., 1)
 pfm("pikc.pfm", 64, 48, pikc)
 # pikchalf.pfm: the left half of pikc.pfm (a C smaller than Fg)
 pfm("pikchalf.pfm", 32, 48, pikc)
-pfm("pikbg.pfm", 64, 48, lambda x, y, c: (0.6, 0.4, 0.2)[c] * (x + y) / 110.)
+def pikbg(x, y, c):
+    return (0.6, 0.4, 0.2)[c] * (x + y) / 110.
+pfm("pikbg.pfm", 64, 48, pikbg)
+# pikbghalf.pfm and pikbgwide.pfm: the same background, 32 and 128 pixels wide (a Bg smaller and larger
+# than Fg)
+pfm("pikbghalf.pfm", 32, 48, pikbg)
+pfm("pikbgwide.pfm", 128, 48, pikbg)
 EOF2
 
 # check REPORT DEPTH EXPECT [CLIP=CRC32...]: check the --report JSON file of a
@@ -3006,6 +3012,8 @@ unpremultiplied|general|float||show=10 $_pik_masks $_pik_clip
 composite|general|float|mean=0.298,0.219,0.174,1+tol=0.002|show=11 $_pik_masks
 composite Bg alpha|general|float|mean=0.371,0.223,0.134,0.582+tol=0.002|show=11 -i Bg=file:pikbg.pfm+pikfg.alpha.pfm
 composite Bg luminance|general|float|mean=0.372,0.223,0.134,1+tol=0.002|show=11 ubl=1
+composite Bg smaller than Fg|general|float|mean=0.206,0.113,0.0787,0.587+tol=0.002|show=11 -i Bg=file:pikbghalf.pfm
+composite Bg larger than Fg|general|float|bounds=0,0,128,48+mean=0.51,0.328,0.175,1+tol=0.002|show=11 -i Bg=file:pikbgwide.pfm
 green screen|general|float||screenType=0 redWeight=0.8 blueGreenWeight=0.2
 pick|general|float||screenType=2 color=0.1,0.25,0.75
 biases|general|float||alphaBias=0.4,0.5,0.6 despillBiasIsAlphaBias=0 despillBias=0.6,0.5,0.4
