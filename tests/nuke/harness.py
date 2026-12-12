@@ -338,6 +338,10 @@ def nuke_script(case, result_path):
                 # an RGB image: no alpha channel
                 lines.append("images[%r] = nuke.nodes.Remove(inputs=[images[%r]],"
                              " channels='alpha')" % (name, name))
+            elif image.get("alpha"):
+                # an Alpha image: no colour channels
+                lines.append("images[%r] = nuke.nodes.Remove(inputs=[images[%r]],"
+                             " channels='rgb')" % (name, name))
             if image.get("box"):
                 lines += [
                     "images[%r] = nuke.nodes.Crop(inputs=[images[%r]],"
@@ -649,6 +653,8 @@ def ofx_input_spec(name, case_dir):
         spec += "#premult"
     if image.get("rgb"):
         spec += "#rgb"
+    elif image.get("alpha"):
+        spec += "#alpha"
     return spec
 
 

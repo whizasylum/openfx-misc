@@ -110,6 +110,10 @@ NAMES = {
                              ("Output", "output"))
         for _c in ("", "R", "G", "B", "A")},
     "net.sf.openfx.KeyMix": {"maskInvert": "invertMask"},
+    "net.sf.openfx.AddMix": {
+        _side + "Channels" + _c: _knob
+        for _side, _knob in (("A", "A"), ("B", "B"), ("Output", "output"))
+        for _c in "RGBA"},
     "net.sf.openfx.CopyRectanglePlugin": _AREA,
     "net.sf.openfx.CopyPlugin": {
         "layerCopy": "channels", "metadataFrom": "metainput",

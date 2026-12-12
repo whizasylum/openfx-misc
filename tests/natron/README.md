@@ -31,6 +31,9 @@ The cases:
   - CopyOFX with layers: a channel of another layer of A into the alpha, Layer
     Copy Layer, a channel of A into another layer of B, Inject into mask.a, and
     the mask channel picked by Natron's channel selector of the Mask input.
+  - HueShiftOFX: Inject into mask.a (from the Mask input, from Mask From
+    Input, and without a mask), and Mask From Input by a channel of another
+    layer of the input.
 
 The pixel values are read with ImageStatistics (Analyze Frame), so no writer
 plug-in and no OpenColorIO configuration are needed.

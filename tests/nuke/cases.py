@@ -673,6 +673,9 @@ IMAGES["Aa01_box"] = dict(IMAGES["Aa01"], box=(0, 0, 16, 16))
 IMAGES["element"] = dict(IMAGES["ramp"], box=(2, 4, 12, 20))
 # The ramp without alpha (an RGB Source, general context in OFX).
 IMAGES["ramp_rgb"] = dict(IMAGES["ramp"], rgb=True)
+# "Aa" and "Ba" without colour channels (Alpha streams; Alpha inputs in OFX).
+IMAGES["Aa_alpha"] = dict(IMAGES["Aa"], alpha=True)
+IMAGES["Ba_alpha"] = dict(IMAGES["Ba"], alpha=True)
 
 
 def _alpha_beyond(x, y):
@@ -1850,6 +1853,110 @@ CASES += [
          input="Aa", region=(0, 9, WIDTH, HEIGHT), **EXPOSURE_TOL),
 ]
 
+# HueShift: both use the classic sRGB RGB to CIE XYZ matrix. The largest
+# difference measured on the matrices of 21 parameter sets (inputs up to 3,
+# outputs up to 11) is 1.04e-5: the reference's float arithmetic.
+HUESHIFT = ofx_id("HueShift")
+HUESHIFT_TOLERANCE = 1e-4
+HUESHIFT_ALL = {"ingray": [.5, .25, .1], "outgray": [.1, .3, .6],
+                "saturation": 1.5, "hue_rotation": 45,
+                "color": [.2, .9, .4], "color_saturation": .5,
+                "brightness": 1.3}
+OFX_HUESHIFT_ALL = {"inGray": [.5, .25, .1], "outGray": [.1, .3, .6],
+                    "saturation": 1.5, "hueRotation": 45,
+                    "color": [.2, .9, .4], "colorSaturation": .5,
+                    "brightness": 1.3}
+CASES += [
+    case("HueShift defaults", ("HueShift", {}), (HUESHIFT, {}),
+         input="ramp", channels="rgba"),
+    case("HueShift overall saturation 0", ("HueShift", {"saturation": 0}),
+         (HUESHIFT, {"saturation": 0}), input="hues",
+         tolerance=HUESHIFT_TOLERANCE),
+    case("HueShift overall saturation 2", ("HueShift", {"saturation": 2}),
+         (HUESHIFT, {"saturation": 2}), input="hues",
+         tolerance=HUESHIFT_TOLERANCE),
+    case("HueShift hue rotation 90", ("HueShift", {"hue_rotation": 90}),
+         (HUESHIFT, {"hueRotation": 90}), input="hues",
+         tolerance=HUESHIFT_TOLERANCE),
+    case("HueShift hue rotation -30, values outside [0, 1]",
+         ("HueShift", {"hue_rotation": -30}),
+         (HUESHIFT, {"hueRotation": -30}), input="ramp",
+         tolerance=HUESHIFT_TOLERANCE),
+    case("HueShift input graypoint", ("HueShift", {"ingray": [.5, .25, .1]}),
+         (HUESHIFT, {"inGray": [.5, .25, .1]}), input="hues",
+         tolerance=HUESHIFT_TOLERANCE),
+    case("HueShift input graypoint of luminance 0",
+         ("HueShift", {"ingray": [0, 0, 0]}),
+         (HUESHIFT, {"inGray": [0, 0, 0]}), input="hues",
+         tolerance=HUESHIFT_TOLERANCE),
+    case("HueShift output graypoint",
+         ("HueShift", {"outgray": [.1, .3, .6]}),
+         (HUESHIFT, {"outGray": [.1, .3, .6]}), input="hues",
+         tolerance=HUESHIFT_TOLERANCE),
+    case("HueShift saturation along the default axis 2",
+         ("HueShift", {"color_saturation": 2}),
+         (HUESHIFT, {"colorSaturation": 2}), input="hues",
+         tolerance=HUESHIFT_TOLERANCE),
+    case("HueShift color axis green, saturation along axis 0",
+         ("HueShift", {"color": [0, 1, 0], "color_saturation": 0}),
+         (HUESHIFT, {"color": [0, 1, 0], "colorSaturation": 0}),
+         input="hues", tolerance=HUESHIFT_TOLERANCE),
+    case("HueShift brightness 2", ("HueShift", {"brightness": 2}),
+         (HUESHIFT, {"brightness": 2}), input="ramp",
+         tolerance=HUESHIFT_TOLERANCE),
+    case("HueShift all params", ("HueShift", HUESHIFT_ALL),
+         (HUESHIFT, OFX_HUESHIFT_ALL), input="hues",
+         tolerance=HUESHIFT_TOLERANCE),
+    case("HueShift green channel only, hue rotation 90",
+         ("HueShift", {"hue_rotation": 90, "channels": "rgba.green"}),
+         (HUESHIFT, {"hueRotation": 90, "NatronOfxParamProcessR": 0,
+                     "NatronOfxParamProcessB": 0}),
+         input="hues", tolerance=HUESHIFT_TOLERANCE),
+    case("HueShift hue rotation 90, mask and mix 0.5",
+         ("HueShift", dict(MASKED, hue_rotation=90, mix=.5)),
+         (HUESHIFT, {"hueRotation": 90, "mix": .5}),
+         nuke_inputs=["hues", "mask"], clips={"Source": "hues",
+                                              "Mask": "mask"},
+         tolerance=HUESHIFT_TOLERANCE),
+    # Mask From Input: the alpha of Ba (-0.5 to 1.44 along x, clamped), over
+    # the Mask input; its red (-1 to 3 along y, clamped), inverted. Inject
+    # writes the mask.a layer, which these cases don't compare.
+    case("HueShift hue rotation 90, mask from input alpha",
+         ("HueShift", {"hue_rotation": 90, "maskChannelInput": "rgba.alpha"}),
+         (HUESHIFT, {"hueRotation": 90, "maskChannelInput": "A"}),
+         nuke_inputs=["Ba", "mask"], clips={"Source": "Ba", "Mask": "mask"},
+         channels="rgba", tolerance=HUESHIFT_TOLERANCE),
+    case("HueShift hue rotation 90, mask from input red, inverted",
+         ("HueShift", {"hue_rotation": 90, "maskChannelInput": "rgba.red",
+                       "invert_mask": True}),
+         (HUESHIFT, {"hueRotation": 90, "maskChannelInput": "R",
+                     "maskInvert": 1}),
+         input="Ba", channels="rgba", tolerance=HUESHIFT_TOLERANCE),
+    case("HueShift hue rotation 90, unpremult by alpha",
+         ("HueShift", {"hue_rotation": 90, "unpremult": "rgba.alpha"}),
+         (HUESHIFT, {"hueRotation": 90, "premult": 1}),
+         input="premult", region=(0, 1, WIDTH, HEIGHT), channels="rgba",
+         tolerance=HUESHIFT_TOLERANCE),
+    case("HueShift hue rotation 90, unpremult by inverted alpha",
+         ("HueShift", {"hue_rotation": 90, "unpremult": "rgba.alpha",
+                       "invert_unpremult": True}),
+         (HUESHIFT, {"hueRotation": 90, "premult": 1, "premultInvert": 1}),
+         input="premult", region=(0, 1, WIDTH, HEIGHT), channels="rgba",
+         tolerance=HUESHIFT_TOLERANCE),
+    case("HueShift hue rotation 90, mask with fringe",
+         ("HueShift", dict(MASKED, hue_rotation=90, fringe=True)),
+         (HUESHIFT, {"hueRotation": 90, "maskFringe": 1}),
+         nuke_inputs=["hues", "mask"], clips={"Source": "hues",
+                                              "Mask": "mask"},
+         tolerance=HUESHIFT_TOLERANCE),
+    case("HueShift hue rotation 90, mask inverted",
+         ("HueShift", dict(MASKED, hue_rotation=90, invert_mask=True)),
+         (HUESHIFT, {"hueRotation": 90, "maskInvert": 1}),
+         nuke_inputs=["hues", "mask"], clips={"Source": "hues",
+                                              "Mask": "mask"},
+         tolerance=HUESHIFT_TOLERANCE),
+]
+
 # ---------------------------------------------------------------- Merge
 MERGE_OPERATORS = [
     "atop", "average", "color-burn", "color-dodge", "conjoint-over", "copy",
@@ -2095,6 +2202,66 @@ CASES += [
          (ofx_id("DifferencePlugin"), {"gain": 2., "offset": .01}),
          nuke_inputs=["B", "A"], clips={"A": "A", "B": "B"},
          channels="a", tolerance=1e-4),
+]
+
+# AddMix: A x lutA(a) + B x lutB(a), a the alpha of A clamped to [0, 1]
+# (default curves a and 1 - a), alpha 1 - lutB(a) (1 - alpha of B). The "a"
+# images have alphas from -0.5 to 1.44, multiples of 1/16: none of them is in
+# (0, 1/1024), where Premultiplied reads the curve at 1/1024 (without
+# Nonlinear, or for a negative A; with Nonlinear, a positive A gives
+# lutA(a) A / (a + A), as the reference does at alpha 0 and 0.0001: rendertest
+# checks both). The reference has no mask (its AddMix has no mask knobs), so
+# the Mask input is checked by rendertest only. The curves are the defaults:
+# hostDemo can't set the points of an OFX parametric param (#569), so other
+# curves, and Nonlinear with curves that add up to more than 1 (the
+# reference gives inf for finite inputs, a defect; ours the largest float),
+# are untested.
+ADDMIX = ofx_id("AddMix")
+_ADDMIX = {"nuke_inputs": ["Ba", "Aa"], "clips": {"B": "Ba", "A": "Aa"},
+           "channels": "rgba"}
+CASES += [
+    case("AddMix defaults", ("AddMix", {}), (ADDMIX, {}), **_ADDMIX),
+    case("AddMix premultiplied", ("AddMix", {"premultiplied": True}),
+         (ADDMIX, {"premultiplied": 1}), **_ADDMIX),
+    case("AddMix nonlinear", ("AddMix", {"nonlinear": True}),
+         (ADDMIX, {"nonlinear": 1}), **_ADDMIX),
+    case("AddMix nonlinear, premultiplied",
+         ("AddMix", {"nonlinear": True, "premultiplied": True}),
+         (ADDMIX, {"nonlinear": 1, "premultiplied": 1}), **_ADDMIX),
+    case("AddMix mix 0.5", ("AddMix", {"mix": .5}), (ADDMIX, {"mix": .5}),
+         **_ADDMIX),
+    case("AddMix A channels rgb", ("AddMix", {"A": "rgb"}),
+         (ADDMIX, {"AChannelsA": 0}), **_ADDMIX),
+    case("AddMix B channels rgb", ("AddMix", {"B": "rgb"}),
+         (ADDMIX, {"BChannelsA": 0}), **_ADDMIX),
+    case("AddMix B channels none", ("AddMix", {"B": "none"}),
+         (ADDMIX, {"BChannels" + _c: 0 for _c in "RGBA"}), **_ADDMIX),
+    case("AddMix output rgb", ("AddMix", {"output": "rgb"}),
+         (ADDMIX, {"OutputChannelsA": 0}), **dict(_ADDMIX, channels="rgb")),
+    # The alpha that output rgb leaves: B's here (the channels that are not
+    # written are those of B); the reference writes A's alpha x lutA(a) + B's
+    # alpha x lutB(a) there (DOCUMENTED, with its bound twin). The two are
+    # the same where the alpha of A is at most 0 (rows 0 to 8).
+    case("AddMix output rgb, alpha", ("AddMix", {"output": "rgb"}),
+         (ADDMIX, {"OutputChannelsA": 0}), **dict(_ADDMIX, channels="a")),
+    # A disconnected: B. The reference reads B as A there, which leaves B's
+    # colors (lutA + lutB = 1) but gives the alpha 1 - (1 - b)^2, b the alpha
+    # of B clamped to [0, 1] (DOCUMENTED, with its bound twin). The two
+    # alphas are the same where the alpha of B is at most 0 (columns 0 to 8).
+    case("AddMix A disconnected", ("AddMix", {}), (ADDMIX, {}),
+         nuke_inputs=["Ba", None], clips={"B": "Ba"}),
+    case("AddMix A disconnected, alpha", ("AddMix", {}), (ADDMIX, {}),
+         nuke_inputs=["Ba", None], clips={"B": "Ba"}, channels="a"),
+    case("AddMix B disconnected", ("AddMix", {}), (ADDMIX, {}),
+         nuke_inputs=[None, "Aa"], clips={"A": "Aa"}, channels="rgba"),
+    # An Alpha A or B: its colours are 0 (with the default curves, an Alpha
+    # A is a holdout of B).
+    case("AddMix alpha-only A", ("AddMix", {}), (ADDMIX, {}),
+         nuke_inputs=["Ba", "Aa_alpha"], clips={"B": "Ba", "A": "Aa_alpha"},
+         channels="rgba"),
+    case("AddMix alpha-only B", ("AddMix", {}), (ADDMIX, {}),
+         nuke_inputs=["Ba_alpha", "Aa"], clips={"B": "Ba_alpha", "A": "Aa"},
+         channels="rgba"),
 ]
 
 # ---------------------------------------------------------------- Copy
@@ -5130,6 +5297,15 @@ KNOWN = {
         # (m - 1) * b / (1 - b) is infinite at b = 1. All 1024 compared
         # pixels differ, by a NaN, so no twin.
         ("Exposure black point 1, no change", None),
+        # where the output is RGB only, the reference writes A's alpha times
+        # the A curve plus B's alpha times the B curve into alpha, which it
+        # was not asked to write; ours keeps B's (see the case): 713 of 1024
+        # pixels, by up to 1.94
+        ("AddMix output rgb, alpha", twin(721, 2.)),
+        # where A is disconnected, the reference reads B as A, so its alpha
+        # is 1 - (1 - b)^2 (b the alpha of B); ours is B's (see the case):
+        # 704 of 1024 pixels, by up to 0.44
+        ("AddMix A disconnected, alpha", twin(712, 0.44)),
         # shears with Exact (the default) widen the filter on purpose; Off and Rows match
         ("Transform skewX 0.3", twin(400, 0.0041)),
         ("Transform skewY 0.3", twin(400, 0.004)),

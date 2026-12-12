@@ -15,6 +15,8 @@
 - CopyOFX with the layers of its inputs (hostDemo's multiplane host has only
   the hard-coded layers, and renders the color layer), Inject, and the mask
   channel that Natron's channel selector of the Mask input picks.
+- HueShiftOFX: Inject (from the Mask input, from Mask From Input, and
+  without a mask), and Mask From Input by a channel of another layer.
 """
 
 from natronlib import (CHANNEL_PLUGINS, CONSTANT, PREMULT_PLUGINS, STATISTICS, TOLERANCE, check,
@@ -391,6 +393,67 @@ CASES.update((f.__name__, (f, ())) for f in (copy_defaults_a_later, copy_layer_i
                                              copy_mask_channel, copy_unpremult_layer,
                                              copy_mask_from_b_layer, copy_layer_missing_in_a,
                                              copy_inject_no_mask, copy_to_layer_missing_in_b))
+
+
+HUE_SHIFT = "net.sf.openfx.HueShift"
+# the inputs of HueShiftOFX: the source, then the mask
+HUE_SHIFT_SOURCE, HUE_SHIFT_MASK = 0, 1
+
+
+def _hue_shift(app, rgba=(0.5, 0.25, 0.125, 1.)):
+    """HueShiftOFX on a Constant source."""
+    require_plugins(HUE_SHIFT, SHUFFLE, CONSTANT, STATISTICS)
+    node = create(app, HUE_SHIFT, 1)
+    check(node.connectInput(HUE_SHIFT_SOURCE, constant(app, rgba)), "cannot connect the source")
+    return node
+
+
+def hue_shift_inject(app):
+    """HueShiftOFX: Inject writes the mask of the Mask input, as it is, into mask.a (with Invert Mask too)."""
+    node = _hue_shift(app)
+    check(node.connectInput(HUE_SHIFT_MASK, constant(app, (0.3, 0.3, 0.3, 0.3))), "cannot connect the mask")
+    param(node, "inject").set(True)
+    param(node, "maskInvert").set(True)
+    got = _layer_mean(app, node, "mask.a")
+    check(abs(got - 0.3) <= TOLERANCE, "mask.a is %.6g, expected 0.3" % got)
+
+
+def hue_shift_inject_from_input(app):
+    """HueShiftOFX: Inject writes the Mask From Input channel, unclamped, into mask.a."""
+    node = _hue_shift(app, (1.5, 0.25, 0.125, 1.))
+    set_option(node, "maskChannelInput", COLOR_R)
+    param(node, "inject").set(True)
+    got = _layer_mean(app, node, "mask.a")
+    check(abs(got - 1.5) <= TOLERANCE, "mask.a is %.6g, expected the source's red 1.5" % got)
+
+
+def hue_shift_inject_no_mask(app):
+    """HueShiftOFX: without a mask, Inject writes nothing: the source's mask.a passes through."""
+    first = _hue_shift(app)
+    check(first.connectInput(HUE_SHIFT_MASK, constant(app, (0.3, 0.3, 0.3, 0.3))), "cannot connect the mask")
+    param(first, "inject").set(True)
+    node = create(app, HUE_SHIFT, 1)
+    check(node.connectInput(HUE_SHIFT_SOURCE, first), "cannot connect the source")
+    param(node, "inject").set(True)
+    got = _layer_mean(app, node, "mask.a")
+    check(abs(got - 0.3) <= TOLERANCE, "mask.a is %.6g, expected the source's 0.3" % got)
+
+
+def hue_shift_mask_from_input_layer(app):
+    """HueShiftOFX: Mask From Input by a channel of another layer of the input (depth.R, 0.25).
+
+    The color is 1 and Brightness 0.5: the output is 0.25 of 0.5 and 0.75 of 1.
+    """
+    require_plugins(HUE_SHIFT, SHUFFLE, LAYER_RENAME, CONSTANT, STATISTICS)
+    node = create(app, HUE_SHIFT, 1)
+    check(node.connectInput(HUE_SHIFT_SOURCE, _depth_source(app)), "cannot connect the source")
+    param(node, "brightness").set(0.5)
+    set_option(node, "maskChannelInput", "depth.R")
+    check_rgba(rgba_mean(app, node), (0.875, 0.875, 0.875, 1.), "the mask depth.R")
+
+
+CASES.update((f.__name__, (f, ())) for f in (hue_shift_inject, hue_shift_inject_from_input,
+                                             hue_shift_inject_no_mask, hue_shift_mask_from_input_layer))
 
 
 RETIME = "net.sf.openfx.Retime"
