@@ -3331,6 +3331,29 @@ for _nuke_filter, _ofx_filter in (("linear", "Bilinear"), ("cubic", "Cubic"),
                     "Mitchell", "Lanczos4", "Lanczos6", "Sinc4") else {},
                 translate=[cx(_t[0]), _t[1]], filter=_ofx_filter)),
             input="checker", region=INNER, channels="rgba", tolerance=1e-3))
+# Clamp in version 2 sets the negative values to 0 and keeps the overshoot
+# above 1 of a sharp filter (#571): Rifman rings on both sides of the
+# checker's edges, whose red and green also go below 0. With Downscale
+# Filtering Rows, which also sets to 0 the negative results of its first
+# pass, it matches the reference; with the default, Exact, only the negative
+# output values are set to 0
+# (DOCUMENTED, https://github.com/NatronGitHub/openfx-supportext/issues/402).
+for _plugin, _kwargs in (
+        ("Transform", {}),
+        # its Mask clip is mandatory in hostDemo's general context
+        ("TransformMasked", dict(clips={"Source": "checker",
+                                        "Mask": "white"}))):
+    for _suffix, _downscale in ((", Rows", ROWS), (" (Exact)", {})):
+        CASES.append(case(
+            "%s filter Rifman, translate 0.3125,0.59375, clamp%s"
+            % (_plugin, _suffix),
+            (_plugin, {"translate": [.3125, .59375], "filter": "Rifman",
+                       "clamp": True}),
+            (ofx_id(_plugin + "Plugin"), dict(
+                _downscale, translate=[cx(.3125), .59375], filter="Rifman",
+                clamp=1)),
+            input="checker", region=INNER, channels="rgba", tolerance=1e-3,
+            **_kwargs))
 CASES.append(case(
     "Transform cubic, scale 0.5 (minification)",
     ("Transform", {"scale": .5, "center": CENTRE["nuke"]}),
@@ -7875,6 +7898,21 @@ KNOWN = {
         # the axis, a defect of the reference, not matched (maintainer,
         # 2026-12-10)
         ("Transform translate 0.5,0.25 cubic, edges", twin(34, 0.98)),
+        # Transform and TransformMasked 2, Clamp with a sharp filter on an
+        # image whose first filtering pass goes below 0 (Rifman on the
+        # checker, whose red and green go below 0): the reference sets to 0
+        # the negative results of its first filtering pass as well as those
+        # of the output, so its values are higher near the edges (0.547
+        # where ours gives 0.203). Ours sets only the negative output values
+        # to 0, except with Downscale Filtering
+        # Rows, which matches the reference (the ", Rows" cases): the
+        # maintainer kept SupportExt's Clamp so
+        # (https://github.com/NatronGitHub/openfx-supportext/issues/402).
+        # 272 of 484 pixels, by up to 0.344
+        ("Transform filter Rifman, translate 0.3125,0.59375, clamp (Exact)",
+         twin(275, 0.35)),
+        ("TransformMasked filter Rifman, translate 0.3125,0.59375, clamp "
+         "(Exact)", twin(275, 0.35)),
         ("Blur size 4 on the ramp (edges)", twin(546, 1.8)),
         ("Convolve2 3x3 kernel, edges", twin(126, 1.9)),
         ("Roto no clip, Source in a box", twin(478, 2.0)),

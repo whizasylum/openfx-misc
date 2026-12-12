@@ -39,11 +39,13 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 #define kPluginGrouping "Transform"
 #define kPluginDescription "Translate / Rotate / Scale a 2D image.\n" \
     "Outside its region of definition, the input is black and transparent: with Black outside checked (the default), the filter blends the edge of the image with black; uncheck it to repeat the edge pixels, and (in version 2) check Extend Edges to also fill the source's area with them.\n" \
+    "In version 2, Clamp sets the negative output values to 0 and keeps the values above 0 (see its hint for Downscale Filtering Rows); in version 1, it limits the output to the range of the nearby source values.\n" \
     "This plugin concatenates transforms. On a host that concatenates transforms without their edge handling, Extend Edges is lost where this plugin is concatenated."
 
 #define kPluginMaskedDescription "Translate / Rotate / Scale a 2D image, with optional masking.\n" \
     "With Black outside unchecked, the edge pixels are repeated, and (in version 2) Extend Edges also fills the source's area with them.\n" \
     "In version 2, the transformed image is weighted by the mask times Mix, clamped to [0, 1]: a mask above 1 or below 0 counts as 1 or 0 at Mix 1, and a Mix above 1 multiplies the mask. Version 1 weights it by the mask times Mix clamped to [0, 1], without clamping the product.\n" \
+    "In version 2, Clamp sets the negative output values to 0 and keeps the values above 0 (see its hint for Downscale Filtering Rows); in version 1, it limits the output to the range of the nearby source values.\n" \
     "This plugin concatenates transforms upstream."
 #define kPluginIdentifier "net.sf.openfx.TransformPlugin"
 #define kPluginMaskedIdentifier "net.sf.openfx.TransformMaskedPlugin"
@@ -121,6 +123,12 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //      to [0, 1], at every Mix (#573, SupportExt#369): a mask above 1 or below 0 no longer extrapolates the
 //      transform, and a Mix above 1 multiplies the mask. Without a mask, Mix is clamped to [0, 1], as in version 1.
 //      Version 1 keeps the weights of Natron 2.5.0: the mask, unclamped, times Mix clamped to [0, 1].
+// 2.0 (Transform, TransformMasked): Clamp sets the negative output values to 0 and keeps the values above 0, the
+//      overshoot of the sharp filters above 1 included, and the Deringing checkbox (after Clamp, off by default)
+//      limits that ringing to the range of the nearby source values, one filtering pass at a time (#571,
+//      SupportExt#371). At the identity, the source passes through, whatever the filter (Clamp still sets its negative
+//      values to 0). Version 1 keeps the Clamp of Natron 2.5.0, to the range of the nearby source values, and has
+//      no Deringing.
 // 1.1 (Transform, TransformMasked, DirBlur): the Lanczos4, Lanczos6 and Sinc4 filters (appended options) and the
 //      Downscale Filtering choice (after Black Outside): Supersampling, Exact, Feline, Rows and None
 //      (issue #270, SupportExt#280, SupportExt#332, SupportExt#349).
@@ -515,6 +523,24 @@ TransformPluginDescribeInContext(ImageEffectDescriptor &desc,
     ofxsTransformDescribeParams(desc, page, NULL, /*isOpen=*/ true, /*oldParams=*/ true, /*hasAmount=*/ true, /*noTranslate=*/ false);
 }
 
+// The filtering options of Transform and TransformMasked: in version 2, Downscale Filtering Exact by default, Extend
+// Edges (issues #270, #534), and Clamp as the reference host's, with Deringing (#571); version 1 keeps the defaults
+// and the Clamp of Natron 2.5.0
+static
+Transform3x3DescribeOptions
+TransformPluginDescribeOptions(unsigned int majorVersion,
+                               bool maskFringe)
+{
+    Transform3x3DescribeOptions options;
+    options.filtering = eTransform3x3FilteringSincPrefilter;
+    options.downscaleDefault = (majorVersion >= 2) ? eFilterDownscaleExact : eFilterDownscaleSupersampling;
+    options.maskFringe = maskFringe;
+    options.extendEdges = majorVersion >= 2;
+    options.filterClamp = ofxsFilterClampFromMajor(majorVersion, kPluginVersionMajorClamp);
+
+    return options;
+}
+
 template<unsigned int majorVersion>
 void
 TransformPluginFactory<majorVersion>::describe(ImageEffectDescriptor &desc)
@@ -542,7 +568,7 @@ TransformPluginFactory<majorVersion>::describeInContext(ImageEffectDescriptor &d
 
     TransformPluginDescribeInContext(desc, context, page);
 
-    Transform3x3DescribeInContextEnd(desc, context, page, false, Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur, eTransform3x3FilteringSincPrefilter, (majorVersion >= 2) ? eFilterDownscaleExact : eFilterDownscaleSupersampling, /*maskFringe=*/ false, /*extendEdges=*/ majorVersion >= 2); // Exact and Extend Edges in version 2 (issues #270, #534)
+    Transform3x3DescribeInContextEnd(desc, context, page, false, Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur, TransformPluginDescribeOptions(majorVersion, /*maskFringe=*/ false));
 
     ofxsPremultDescribeParamChanged(desc, kParamSrcClipChanged, page);
 }
@@ -586,7 +612,7 @@ TransformMaskedPluginFactory<majorVersion>::describeInContext(ImageEffectDescrip
 
     TransformPluginDescribeInContext(desc, context, page);
 
-    Transform3x3DescribeInContextEnd(desc, context, page, true, Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur, eTransform3x3FilteringSincPrefilter, (majorVersion >= 2) ? eFilterDownscaleExact : eFilterDownscaleSupersampling, /*maskFringe=*/ true, /*extendEdges=*/ majorVersion >= 2); // Exact and Extend Edges in version 2 (issues #270, #534)
+    Transform3x3DescribeInContextEnd(desc, context, page, true, Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur, TransformPluginDescribeOptions(majorVersion, /*maskFringe=*/ true));
 
     ofxsPremultDescribeParamChanged(desc, kParamSrcClipChanged, page);
 }
