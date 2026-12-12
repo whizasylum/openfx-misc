@@ -27,6 +27,7 @@
 
 #include "ofxsProcessing.H"
 #include "ofxsMaskMix.h"
+#include "ofxsMerging.h" // MergeImages2D::MergeLimit
 #include "ofxsRGBAProcessing.h"
 #include "ofxsCoords.h"
 #include "ofxsLut.h"
@@ -54,6 +55,9 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              false for a non-RGBA source (#240); the saturation can be negative (complementary colours) (#292)
 // version 3.0: fix ACES AP1 luminance math (version 2 used CCIR 601); Clamp Black is off by default, so that
 //              the default node keeps negative values (#272); as 2.1 otherwise. Version 2.1 is kept, obsolete.
+// versions 2.1 and 3.0: an infinite input gives no NaN (0 inf with Saturation 1, or inf - inf, also in the
+//              luminance): the result is the limit of the formula, an infinity of the larger weight, or the finite
+//              rest where the infinities cancel (Saturation 1 keeps the input)
 // versions 2.1 and 3.0: a Luminance Math value that is not an option (a corrupt project) fails the render with an
 //              error (#506)
 // #271, in the current minor versions: a Fringe checkbox on the mask (off by default) applies the
@@ -203,51 +207,93 @@ public:
         _processA = processA;
     }
 
+    // The luminance of (r, g, b) on T: double, or MergeLimit (the limit where every infinite input is the same
+    // huge value, see saturate()). Maximum compares the values (for a MergeLimit, the larger limit).
+    template<typename T>
+    T luminanceOf(const T& r,
+                  const T& g,
+                  const T& b) const
+    {
+        switch (_luminanceMath) {
+        case eLuminanceMathRec709:
+        default:
+
+            return Color::rgb709_to_y(r, g, b);
+        case eLuminanceMathRec2020: // https://www.itu.int/dms_pubrec/itu-r/rec/bt/R-REC-BT.2087-0-201510-I!!PDF-E.pdf
+
+            return Color::rgb2020_to_y(r, g, b);
+        case eLuminanceMathACESAP0: // https://en.wikipedia.org/wiki/Academy_Color_Encoding_System#Converting_ACES_RGB_values_to_CIE_XYZ_values
+
+            return Color::rgbACESAP0_to_y(r, g, b);
+        case eLuminanceMathACESAP1: // https://en.wikipedia.org/wiki/Academy_Color_Encoding_System#Converting_ACES_RGB_values_to_CIE_XYZ_values
+
+            return Color::rgbACESAP1_to_y(r, g, b);
+        case eLuminanceMathCcir601:
+
+            return 0.2989 * r + 0.5866 * g + 0.1145 * b;
+        case eLuminanceMathAverage:
+
+            return (r + g + b) / 3;
+        case eLuminanceMathMaximum:
+
+            return maximumOf(r, g, b);
+        }
+    }
+
+    static double maximumOf(double r,
+                            double g,
+                            double b)
+    {
+        return (std::max)((std::max)(r, g), b);
+    }
+
+    static MergeImages2D::MergeLimit maximumOf(const MergeImages2D::MergeLimit& r,
+                                               const MergeImages2D::MergeLimit& g,
+                                               const MergeImages2D::MergeLimit& b)
+    {
+        const double v[3] = { r.value(), g.value(), b.value() };
+        const int i = (v[0] < v[1]) ? ( (v[1] < v[2]) ? 2 : 1 ) : ( (v[0] < v[2]) ? 2 : 0 );
+
+        return (i == 0) ? r : (i == 1) ? g : b;
+    }
+
+    // (1 - s) l + s v, the saturated value v of luminance l. An infinite input is kept: only where this makes a
+    // NaN from inputs that are not NaN ((1 - s) inf with s = 1, or inf - inf, also in the luminance) is it the
+    // limit of the formula, every infinite input (r0, g0, b0) being the same huge value (MergeLimit): a weight 0
+    // ignores its term, and opposite infinities of the same weight cancel.
+    double saturated(double result,
+                     double v,
+                     double r0,
+                     double g0,
+                     double b0) const
+    {
+        if ( !MergeImages2D::mergeMadeNaN(result, r0, g0, b0, _saturation) ) {
+            return result;
+        }
+        using MergeImages2D::MergeLimit;
+        const MergeLimit L = luminanceOf<MergeLimit>(r0, g0, b0);
+
+        return ( (1. - _saturation) * L + _saturation * MergeLimit(v) ).value();
+    }
+
     template<bool processR, bool processG, bool processB, bool processA>
     void saturate(double *r,
                   double *g,
                   double *b,
                   double *a)
     {
-        double l;
-
-        switch (_luminanceMath) {
-        case eLuminanceMathRec709:
-            l = Color::rgb709_to_y(*r, *g, *b);
-            break;
-
-        case eLuminanceMathRec2020: // https://www.itu.int/dms_pubrec/itu-r/rec/bt/R-REC-BT.2087-0-201510-I!!PDF-E.pdf
-            l = Color::rgb2020_to_y(*r, *g, *b);
-            break;
-
-        case eLuminanceMathACESAP0: // https://en.wikipedia.org/wiki/Academy_Color_Encoding_System#Converting_ACES_RGB_values_to_CIE_XYZ_values
-            l = Color::rgbACESAP0_to_y(*r, *g, *b);
-            break;
-
-        case eLuminanceMathACESAP1: // https://en.wikipedia.org/wiki/Academy_Color_Encoding_System#Converting_ACES_RGB_values_to_CIE_XYZ_values
-            l = Color::rgbACESAP1_to_y(*r, *g, *b);
-            break;
-
-        case eLuminanceMathCcir601:
-            l = 0.2989 * *r + 0.5866 * *g + 0.1145 * *b;
-            break;
-
-        case eLuminanceMathAverage:
-            l = (*r + *g + *b) / 3;
-            break;
-
-        case eLuminanceMathMaximum:
-            l = (std::max)((std::max)(*r, *g), *b);
-            break;
-        }
+        const double r0 = *r;
+        const double g0 = *g;
+        const double b0 = *b;
+        const double l = luminanceOf<double>(r0, g0, b0);
         if (processR) {
-            *r = (1. - _saturation) * l + _saturation * *r;
+            *r = saturated( (1. - _saturation) * l + _saturation * r0, r0, r0, g0, b0 );
         }
         if (processG) {
-            *g = (1. - _saturation) * l + _saturation * *g;
+            *g = saturated( (1. - _saturation) * l + _saturation * g0, g0, r0, g0, b0 );
         }
         if (processB) {
-            *b = (1. - _saturation) * l + _saturation * *b;
+            *b = saturated( (1. - _saturation) * l + _saturation * b0, b0, r0, g0, b0 );
         }
         if (_clampBlack) {
             if (processR) {

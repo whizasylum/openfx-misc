@@ -48,7 +48,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 // History:
 // version 1.0: initial version
 // version 2.0: use kNatronOfxParamProcess* parameters
-// version 2.1: NaN/inf-safe premultiply (SupportExt #73, #79)
+// version 2.1: NaN/inf-safe premultiply (SupportExt #73, #79); an infinite input multiplied by 0 gives 0, not NaN
 // #271, in the current minor versions: a Fringe checkbox on the mask (off by default) applies the
 //      effect only at the edge of the mask
 // #271, in the current minor versions: an Invert checkbox next to (Un)premult (off by default)
@@ -184,6 +184,15 @@ private:
 };
 
 
+// v * k, where an infinite value (or factor) times 0 is 0, the limit of the product, not NaN: Multiply by 0
+// gives 0 everywhere, also where the input is infinite. A NaN stays NaN, every other product is unchanged.
+inline float
+multiplied(float v,
+           float k)
+{
+    return ( ( (k == 0.f) && std::isinf(v) ) || ( (v == 0.f) && std::isinf(k) ) ) ? 0.f : v * k;
+}
+
 template <class PIX, int nComponents, int maxValue>
 class MultiplyProcessor
     : public MultiplyProcessorBase
@@ -223,13 +232,13 @@ public:
                 ofxsUnPremult<PIX, nComponents, maxValue>(srcPix, unpPix, _premult, _premultChannel, _premultInvert);
                 for (int c = 0; c < 4; ++c) {
                     if ( processR && (c == 0) ) {
-                        tmpPix[0] = unpPix[0] * (float)_value.r;
+                        tmpPix[0] = multiplied(unpPix[0], (float)_value.r);
                     } else if ( processG && (c == 1) ) {
-                        tmpPix[1] = unpPix[1] * (float)_value.g;
+                        tmpPix[1] = multiplied(unpPix[1], (float)_value.g);
                     } else if ( processB && (c == 2) ) {
-                        tmpPix[2] = unpPix[2] * (float)_value.b;
+                        tmpPix[2] = multiplied(unpPix[2], (float)_value.b);
                     } else if ( processA && (c == 3) ) {
-                        tmpPix[3] = unpPix[3] * (float)_value.a;
+                        tmpPix[3] = multiplied(unpPix[3], (float)_value.a);
                     } else {
                         tmpPix[c] = unpPix[c];
                     }

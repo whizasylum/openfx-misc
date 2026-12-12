@@ -218,6 +218,11 @@ jobs:
           cmake -S . -B build -G Ninja ${{ matrix.options }}
           cmake --build build -j4
           cmake --install build --prefix "$PWD/install-${{ matrix.config }}"
+      - name: Functional tests (ctest)
+        # the per-pixel formulas that a render can't reach (tests/formulas), built with BUILD_TESTING (ON by default
+        # in Debug builds); a few milliseconds
+        if: contains(matrix.options, '-DBUILD_TESTING=ON') || contains(matrix.options, '-DCMAKE_BUILD_TYPE=Debug')
+        run: ctest --test-dir build -R '^functional_' --output-on-failure --no-tests=error
       - name: Load test
         run: .github/tools/loadtest.sh install-${{ matrix.config }}
       - name: Unload test
@@ -293,6 +298,11 @@ jobs:
           cmake -S . -B build -G Ninja ${{ matrix.options }}
           cmake --build build -j4
           cmake --install build --prefix "$PWD/install-${{ matrix.config }}"
+      - name: Functional tests (ctest)
+        # the per-pixel formulas that a render can't reach (tests/formulas), built with BUILD_TESTING (ON by default
+        # in Debug builds); a few milliseconds
+        if: contains(matrix.options, '-DBUILD_TESTING=ON') || contains(matrix.options, '-DCMAKE_BUILD_TYPE=Debug')
+        run: ctest --test-dir build -R '^functional_' --output-on-failure --no-tests=error
       - name: Load test
         # The install tree. matrix.plugins: the expected number of
         # plug-ins (ofxload's "<n> binaries, <m> plugins, <e> errors")
@@ -390,6 +400,13 @@ jobs:
           cmake -S . -B build -G Ninja ${{ matrix.options }}
           cmake --build build -j4
           cmake --install build --prefix "$PWD/install-${{ matrix.config }}"
+      - name: Functional tests (ctest)
+        # the per-pixel formulas that a render can't reach (tests/formulas), built with BUILD_TESTING (ON by default
+        # in Debug builds); a few milliseconds
+        if: contains(matrix.options, '-DBUILD_TESTING=ON') || contains(matrix.options, '-DCMAKE_BUILD_TYPE=Debug')
+        run: |
+          set -eo pipefail
+          ctest --test-dir build -R '^functional_' --output-on-failure --no-tests=error
       - name: Load test
         run: |
           set -eo pipefail
@@ -493,6 +510,7 @@ jobs:
       - name: Build
         # (in Git for Windows' bash, whose sh patches CImg.h); x64: also hostDemo, for the smoke test,
         # and the OSMesa Shadertoy
+        # (msvc-build.sh configures BUILD_TESTING=OFF: no Test bundle and no functional ctests here)
         run: |
           extra=()
           [ "${{ matrix.arch }}" != x64 ] ||

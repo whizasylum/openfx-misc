@@ -1,0 +1,181 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of openfx-misc <https://github.com/NatronGitHub/openfx-misc>,
+ * (C) 2018-2021 The Natron Developers
+ * (C) 2013-2018 INRIA
+ *
+ * openfx-misc is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * openfx-misc is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with openfx-misc.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// functional_infinite_limits: the per-pixel formulas of Merge 3, Rectangle and Radial (ShapeDraw) and Roto on
+// infinite inputs, without a host (hostDemo reads only finite images, and these plug-ins don't unpremultiply, so
+// a render can't give them an infinite input).
+//
+// What it checks:
+// - Merge 3 keeps an infinite input, and where its double formula makes a NaN from inputs that are not NaN
+//   (inf - inf, inf * 0, inf / inf), gives the limit of the formula where every infinite input is the same huge
+//   value M (MergeLimit): with Alpha masking, an infinity divided by an alpha keeps its weight in a divisor
+//   (Color Dodge), an absolute value (Difference) and a square root (Hypot); without it, the SupportExt
+//   operators (Over, Multiply, Minus); finite inputs give the formula;
+// - Rectangle and Radial: an infinite Source under an opaque shape gives the shape color (not inf * 0 = NaN),
+//   is kept where the shape is not opaque, and Premultiply by a zero weight gives 0;
+// - Roto's Premultiply: a zero alpha gives 0 for an infinite source, a zero source stays 0 for an infinite
+//   alpha, an infinite source is kept (not +-FLT_MAX), and a NaN stays NaN.
+// Why: an infinite value is a valid input, which the operator that receives it must not clamp; a NaN is the
+// responsibility of the operator that would make it, which gives the limit of its formula
+// (https://github.com/NatronGitHub/openfx-misc/issues/601,
+// https://github.com/NatronGitHub/openfx-supportext/pull/395).
+//
+// Prints one line per failed check, and exits with 0 if all passed.
+
+// the preconditions of MergeLimit (asserts in ofxsMerging.h) are checked in every build, Release included
+#undef NDEBUG
+
+#include <cassert>
+#include <cfloat>
+#include <cmath>
+#include <cstdio>
+
+#include "../../../Merge/MergeV3.h"
+#include "../../../Rectangle/ShapeDraw.h"
+#include "../../../Roto/RotoPremult.h"
+
+namespace {
+
+int gChecks = 0;
+int gFailures = 0;
+
+// v equals expected, or both are NaN
+void
+check(double v,
+      double expected,
+      const char* what)
+{
+    ++gChecks;
+    if ( !( (v == expected) || ( std::isnan(v) && std::isnan(expected) ) ) ) {
+        ++gFailures;
+        std::printf("FAIL: %s (%.9g, expected %.9g)\n", what, v, expected);
+    }
+}
+
+// |v - expected| <= 1e-6 (a limit computed in double, rounded to float)
+void
+checkNear(double v,
+          double expected,
+          const char* what)
+{
+    ++gChecks;
+    if ( !(std::abs(v - expected) <= 1e-6) ) {
+        ++gFailures;
+        std::printf("FAIL: %s (%.9g, expected %.9g)\n", what, v, expected);
+    }
+}
+
+const float inf = INFINITY;
+
+// Merge 3 on one RGBA pixel: the red channel of the merge of A (red Ar, alpha a) and B (red Br, alpha b)
+template <OFX::MergeImages2D::MergingFunctionEnum f>
+float
+merge3Red(bool alphaMasking,
+          float Ar,
+          float a,
+          float Br,
+          float b)
+{
+    const float A[4] = { Ar, 0.f, 0.f, a };
+    const float B[4] = { Br, 0.f, 0.f, b };
+    float dst[4] = { 0.f, 0.f, 0.f, 0.f };
+    MergeV3::mergePixel<f, 4>(alphaMasking, A, a, B, b, dst);
+
+    return dst[0];
+}
+
+void
+checkMerge3()
+{
+    using namespace OFX::MergeImages2D;
+    // Alpha masking: A (1 - b) + B (1 - a) + T, with B (1 - a) = inf * 0 where a = 1
+    // Color Dodge, T = ab (A/a)/max(1 - A/a, B/b): (B/b)/(B/b) = 1, so A (1 - b) + ab
+    checkNear(merge3Red<eMergeColorDodge>(true, 0.5f, 1.f, inf, 0.5f), 0.75, "Merge 3 Color Dodge masked: A 0.5, B inf, b 0.5");
+    checkNear(merge3Red<eMergeColorDodge>(true, 0.2f, 1.f, inf, 0.5f), 0.6, "Merge 3 Color Dodge masked: A 0.2, B inf, b 0.5");
+    // Difference, T = |Ab - Ba|: (1 - b) M - M + b M = 0
+    checkNear(merge3Red<eMergeDifference>(true, inf, 0.f, -inf, 0.5f), 0., "Merge 3 Difference masked: A inf, a 0, B -inf, b 0.5");
+    // Hypot, T = ab sqrt(A^2 + B^2): ((a - b) + sqrt(2) ab) M = 0.012 M
+    check(merge3Red<eMergeHypot>(true, inf, 0.3f, -inf, 0.5f), inf, "Merge 3 Hypot masked: A inf, a 0.3, B -inf, b 0.5");
+    // Geometric, T = 2AB/(A+B): A (1 - b) = inf * 0 with b = 1, and 2 M B / M = 2B
+    checkNear(merge3Red<eMergeGeometric>(true, inf, 1.f, 0.5f, 1.f), 1., "Merge 3 Geometric masked: A inf, B 0.5, opaque");
+    // Divide, T = A/B where B > 0: inf/inf = 1 with opaque inputs
+    checkNear(merge3Red<eMergeDivide>(true, inf, 1.f, inf, 1.f), 1., "Merge 3 Divide masked: A inf, B inf, opaque");
+    // Color Burn, T = a (Ab + Ba - ab)/A: B (1 - a) + a = 0.25 + 0.5 with b = 1
+    checkNear(merge3Red<eMergeColorBurn>(true, inf, 0.5f, 0.5f, 1.f), 0.75, "Merge 3 Color Burn masked: A inf, a 0.5, B 0.5, b 1");
+    // without Alpha masking: SupportExt's operators
+    checkNear(merge3Red<eMergeOver>(false, 0.5f, 1.f, inf, 1.f), 0.5, "Merge 3 Over: opaque A 0.5 over B inf");
+    check(merge3Red<eMergeOver>(false, inf, 1.f, 0.5f, 1.f), inf, "Merge 3 Over: A inf over B 0.5");
+    check(merge3Red<eMergeMultiply>(false, inf, 1.f, 0.f, 1.f), 0., "Merge 3 Multiply: inf * 0");
+    check(merge3Red<eMergeMinus>(false, inf, 1.f, inf, 1.f), 0., "Merge 3 Minus: inf - inf");
+    check(merge3Red<eMergePlus>(false, inf, 1.f, 0.5f, 1.f), inf, "Merge 3 Plus: inf + 0.5 stays inf");
+    // finite inputs: the formulas
+    checkNear(merge3Red<eMergeHypot>(false, 3.f, 1.f, 4.f, 1.f), 5., "Merge 3 Hypot: 3, 4");
+    checkNear(merge3Red<eMergeColorDodge>(true, 0.5f, 1.f, 0.25f, 0.5f), 0.75, "Merge 3 Color Dodge masked: A 0.5, B 0.25, b 0.5");
+    // a NaN input stays NaN
+    check(merge3Red<eMergeDifference>(true, NAN, 1.f, 0.5f, 1.f), NAN, "Merge 3 Difference masked: NaN stays NaN");
+}
+
+void
+checkShapeDraw()
+{
+    using OFX::ShapeDraw::overSource;
+    check(overSource(0.25f, inf, 0.f), 0.25, "ShapeDraw over: an opaque shape covers an infinite Source");
+    check(overSource(0.25f, -inf, 0.f), 0.25, "ShapeDraw over: an opaque shape covers a -inf Source");
+    check(overSource(0.25f, inf, 0.5f), inf, "ShapeDraw over: an infinite Source under a translucent shape");
+    check(overSource(0.25f, NAN, 0.f), NAN, "ShapeDraw over: a NaN Source stays NaN");
+    check(overSource(0.25f, 2.f, 0.5f), 1.25, "ShapeDraw over: finite values");
+    OFX::ShapeDraw::Options options;
+    options.premult = true;
+    float src[4] = { inf, -inf, 0.5f, 1.f };
+    OFX::ShapeDraw::prepareSource<true, true, true, true>(options, 0.f, src);
+    check(src[0], 0., "ShapeDraw Premultiply: an infinite Source times a zero weight");
+    check(src[1], 0., "ShapeDraw Premultiply: a -inf Source times a zero weight");
+    float src2[4] = { inf, 0.5f, 0.5f, 1.f };
+    OFX::ShapeDraw::prepareSource<true, true, true, true>(options, 0.5f, src2);
+    check(src2[0], inf, "ShapeDraw Premultiply: an infinite Source is kept");
+    check(src2[1], 0.25, "ShapeDraw Premultiply: finite values");
+}
+
+void
+checkRoto()
+{
+    check(rotoPremultiplied<float, 1>(inf, 0.f), 0., "Roto Premultiply: an infinite source, a zero alpha");
+    check(rotoPremultiplied<float, 1>(0.f, inf), 0., "Roto Premultiply: a zero source, an infinite alpha");
+    check(rotoPremultiplied<float, 1>(inf, 0.5f), inf, "Roto Premultiply: an infinite source is kept");
+    check(rotoPremultiplied<float, 1>(0.5f, inf), inf, "Roto Premultiply: an infinite alpha is kept");
+    check(rotoPremultiplied<float, 1>(0.f, NAN), NAN, "Roto Premultiply: a NaN alpha stays NaN");
+    check(rotoPremultiplied<float, 1>(NAN, 0.5f), NAN, "Roto Premultiply: a NaN source stays NaN");
+    check(rotoPremultiplied<float, 1>(FLT_MAX, 2.f), inf, "Roto Premultiply: beyond the float range");
+    check(rotoPremultiplied<float, 1>(2.f, 0.5f), 1., "Roto Premultiply: finite values");
+    check(rotoPremultiplied<unsigned char, 255>(255, 255), 255, "Roto Premultiply: 8-bit opaque");
+    check(rotoPremultiplied<unsigned char, 255>(200, 0), 0, "Roto Premultiply: 8-bit transparent");
+}
+
+} // namespace
+
+int
+main()
+{
+    checkMerge3();
+    checkShapeDraw();
+    checkRoto();
+    std::printf("%d checks, %d failed\n", gChecks, gFailures);
+
+    return (gFailures == 0) ? 0 : 1;
+}

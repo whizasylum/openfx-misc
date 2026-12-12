@@ -36,6 +36,8 @@
 
 #include "ofxsProcessing.H"
 #include "ofxsMaskMix.h"
+#include "ofxsMerging.h" // MergeImages2D::MergeLimit
+#include "ofxsNonFinite.h" // roundFromDouble
 #include "ofxsRGBAProcessing.h"
 #include "ofxsCoords.h"
 #include "ofxsMatrix2D.h"
@@ -570,6 +572,25 @@ public:
 };
 
 
+// m[0] r + m[1] g + m[2] b, one row of the white balance matrix applied to p = (r, g, b). An infinite input is
+// kept: only where the sum makes a NaN from values that are not NaN (a zero coefficient times an infinity, or
+// opposite infinities) is it the limit of the sum, every infinite input being the same huge value (MergeLimit):
+// a zero coefficient ignores its channel, opposite infinities of the same weight cancel, and otherwise the larger
+// weight wins.
+inline float
+matrixRow(const float m[3],
+          const float p[3])
+{
+    const float v = m[0] * p[0] + m[1] * p[1] + m[2] * p[2];
+    if ( MergeImages2D::mergeMadeNaN(v, p[0], p[1], p[2], m[0], m[1], m[2]) ) {
+        using MergeImages2D::MergeLimit;
+
+        return roundFromDouble<float>( ( MergeLimit(m[0]) * p[0] + MergeLimit(m[1]) * p[1] + MergeLimit(m[2]) * p[2] ).value() );
+    }
+
+    return v;
+}
+
 template <class PIX, int nComponents, int maxValue>
 class WhiteBalanceProcessor
     : public WhiteBalanceProcessorBase
@@ -605,9 +626,9 @@ public:
             for (int x = procWindow.x1; x < procWindow.x2; x++) {
                 const PIX *srcPix = (const PIX *)  (_srcImg ? _srcImg->getPixelAddress(x, y) : 0);
                 ofxsUnPremult<PIX, nComponents, maxValue>(srcPix, unpPix, _premult, _premultChannel, _premultInvert);
-                tmpPix[0] = processR ? (_m[0] * unpPix[0] + _m[1] * unpPix[1] + _m[2] * unpPix[2]) : unpPix[0];
-                tmpPix[1] = processG ? (_m[3] * unpPix[0] + _m[4] * unpPix[1] + _m[5] * unpPix[2]) : unpPix[1];
-                tmpPix[2] = processB ? (_m[6] * unpPix[0] + _m[7] * unpPix[1] + _m[8] * unpPix[2]) : unpPix[2];
+                tmpPix[0] = processR ? matrixRow(&_m[0], unpPix) : unpPix[0];
+                tmpPix[1] = processG ? matrixRow(&_m[3], unpPix) : unpPix[1];
+                tmpPix[2] = processB ? matrixRow(&_m[6], unpPix) : unpPix[2];
                 tmpPix[3] = unpPix[3];
                 ofxsPremultMaskMixPix<PIX, nComponents, maxValue, true>(tmpPix, _premult, _premultChannel, _premultInvert, x, y, srcPix, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe);
                 // copy back original values from unprocessed channels (and alpha)

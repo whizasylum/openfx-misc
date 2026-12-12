@@ -50,7 +50,8 @@
 # - the --report JSON file shows a failed render, an output depth other than
 #   the requested one, or an error or fatal message from the plugin;
 # - the output at the first time does not have the expected mean value (mean=r,g,b,a,
-#   normalized to [0,1], within 0.01 or within the tolerance given by tol=),
+#   normalized to [0,1], within 0.01 or within the tolerance given by tol=; inf or -inf for an
+#   infinite mean, whose sign is checked on the output image),
 #   the effect is not an identity at all times though it should be (identity:
 #   the isIdentity action), is an identity at some time though its render changes
 #   the input (notidentity: a host would pass the input through), does not have
@@ -305,6 +306,11 @@ pfm("histeq.pfm", 64, 48, lambda x, y, c: 0.25 if x < 32 else 0.75)
 pfm("histeqm.alpha.pfm", 64, 48, lambda x, y, c: 1. if x < 32 else 0., 1)
 # histeq3.pfm: a 64x48 PF, grey 0.25 at x < 16, 0.5 at 16 <= x < 32 and 0.75 at x >= 32, for HistEQCImg's levels
 pfm("histeq3.pfm", 64, 48, lambda x, y, c: 0.25 if x < 16 else 0.5 if x < 32 else 0.75)
+# infsrc.pfm and infsrc.alpha.pfm: histeq.pfm with alpha 1, except pixel (0,0), whose premultiplied colour
+# (3e38, 5e-4, 2.5e-4) at alpha 1e-3 unpremultiplies to (inf, 0.5, 0.25): 3e41 is beyond the float range (hostDemo
+# only reads finite inputs, so an infinity comes from the plug-in's unpremult)
+pfm("infsrc.pfm", 64, 48, lambda x, y, c: (3e38, 5e-4, 2.5e-4)[c] if (x, y) == (0, 0) else 0.25 if x < 32 else 0.75)
+pfm("infsrc.alpha.pfm", 64, 48, lambda x, y, c: 1e-3 if (x, y) == (0, 0) else 1., 1)
 # kimpulse.pfm: a 64x64 PF, black except a white pixel at (32,32) (the filter kernels, #270)
 pfm("kimpulse.pfm", 64, 64, lambda x, y, c: 1. if (x, y) == (32, 32) else 0.)
 # mirror65.pfm: a 65x8 PF (an odd width), white at x 0 to 9, black elsewhere (Mirror at render scale 0.5)
@@ -396,6 +402,38 @@ def readpfm(path):
     if sys.byteorder != "little":
         a.byteswap()
     return w, hh, nc, a
+def outchannels(o):
+    # the values of each output channel, from hostDemo's PFM files of the output o (OUT.pfm: R, G and B, or
+    # the alpha of an Alpha image; OUT.alpha.pfm: the alpha of RGBA), in the order of the components
+    chans = []
+    for fn in o["files"]:
+        w, h, nc, a = readpfm(fn)
+        chans += [a[c::nc] for c in range(nc)]
+    return chans
+def infsigns(o, want, kind):
+    # the channels whose expected max or mean (kind) is +-inf and whose report value is null: errors if its output
+    # pixels don't give that infinity (max: the largest value; mean: an infinity of that sign, and none of the other)
+    inf = float("inf")
+    chans = None
+    errs = []
+    for c, w in enumerate(want):
+        if abs(w) != inf:
+            continue
+        if chans is None:
+            chans = outchannels(o)
+        if c >= len(chans):
+            errs.append("channel %d: no output values to check the sign of its %s" % (c, kind))
+            continue
+        vals = chans[c]
+        if kind == "max":
+            ok = max(vals) == w
+            got = "max %s" % max(vals)
+        else:
+            ok = w in vals and -w not in vals
+            got = "infinities %s" % (",".join(str(v) for v in (inf, -inf) if v in vals) or "none")
+        if not ok:
+            errs.append("channel %d: %s, expected %s %s" % (c, got, kind, w))
+    return errs
 refs = dict(a.split("=", 1) for a in sys.argv[4:])
 with open(path) as f:
     r = json.load(f)
@@ -469,16 +507,29 @@ if out0:
         elif expect.startswith("max="):
             want = [float(v) for v in expect[4:].split(",")]
             got = [None if v is None else v / scale for v in out0["max"]]
-            if None in got or len(want) != len(got) or any(abs(a - b) > tol for a, b in zip(got, want)):
+            # inf, -inf: an infinite maximum, which the report writes as null (a NaN pixel fails the render), and
+            # whose sign is checked on the output image
+            inf = float("inf")
+            if len(want) != len(got) or any((a is None) != (abs(b) == inf) or (a is not None and abs(a - b) > tol)
+                                            for a, b in zip(got, want)):
                 errors.append("t=0: max %s, expected %s (tolerance %g)" % (",".join("%.7g" % v if v is not None else "null" for v in got), expect[4:], tol))
+            else:
+                # the sign of an infinite maximum, from the output image
+                errors += ["t=0: " + e for e in infsigns(out0, want, "max")]
             desc += " max=%s" % ",".join("null" if v is None else "%.3g" % v for v in got)
         elif expect.startswith("mean="):
             want = [float(v) for v in expect[5:].split(",")]
-            if None in mean:
+            # inf, -inf: an infinite mean, which the report writes as null (a NaN pixel fails the render), and
+            # whose sign is checked on the output image
+            inf = float("inf")
+            if any((v is None) != (abs(w) == inf) for v, w in zip(mean, want)):
                 errors.append("t=0: no mean for channel(s) %s (null: no finite value, or an infinite mean), expected %s"
                               % (",".join(str(c) for c, v in enumerate(mean) if v is None), expect[5:]))
-            elif len(want) != len(mean) or any(abs(a - b) > tol for a, b in zip(mean, want)):
+            elif len(want) != len(mean) or any(v is not None and abs(v - w) > tol for v, w in zip(mean, want)):
                 errors.append("t=0: mean %s, expected %s (tolerance %g)" % (",".join("%.7g" % v for v in mean), expect[5:], tol))
+            else:
+                # the sign of an infinite mean, from the output image
+                errors += ["t=0: " + e for e in infsigns(out0, want, "mean")]
         elif expect == "identity":
             ids = [(k.get("isIdentity") or {}).get("identity") for k in renders]
             if not all(ids):
@@ -2036,7 +2087,7 @@ tests=(
     "FrameBlend one frame no A|net.sf.openfx.FrameBlend|filter|*|notidentity+mean=0.25,0.5,0.75,0.5||-i Source=solid:0.25,0.5,0.75,0.5 -i FgM=none -i Mask=none frameRange=-1,-1 NatronOfxParamProcessA=0"
     "FrameBlend one frame product|net.sf.openfx.FrameBlend|filter|*|notidentity+mean=0.125,0.25,0.375,0.5||-i Source=solid:0.25,0.5,0.75,1 -i FgM=none -i Mask=none frameRange=-1,-1 operation=Product decay=0.5"
     # Product of one frame with Decay 0: a copy on byte and short images (maxValue * A / maxValue,
-    # issue #335), not on float images (infinite values are made finite)
+    # issue #335), not on float images (where the render is kept, though 1 * A is exact)
     "FrameBlend one frame product no decay|net.sf.openfx.FrameBlend|filter|byte short|identity+mean=0.25,0.5,0.75,1||-i Source=solid:0.25,0.5,0.75,1 -i FgM=none -i Mask=none frameRange=-1,-1 operation=Product"
     "FrameBlend one frame product no decay float|net.sf.openfx.FrameBlend|filter|float|notidentity+mean=0.25,0.5,0.75,1||-i Source=solid:0.25,0.5,0.75,1 -i FgM=none -i Mask=none frameRange=-1,-1 operation=Product"
     "FrameBlend one frame min|net.sf.openfx.FrameBlend|filter|*|identity+mean=0.002,0,0,1||-i Source=default -i FgM=none -i Mask=none frameRange=-1,-1 operation=Min --frames 1"
@@ -2934,6 +2985,37 @@ tests=(
     "CImgHistEQ Fraction, mask|net.sf.cimg.CImgHistEQ|filter|float|tol=1e-4+mean=0.875,0.875,0.875,1+max=1,1,1,1||-i Source=file:histeq.pfm -i Mask=file:histeq.pfm+histeqm.alpha.pfm mode=1"
     "CImgHistEQ Fraction, inverted mask|net.sf.cimg.CImgHistEQ|filter|float|tol=1e-4+mean=0.625,0.625,0.625,1+max=1,1,1,1||-i Source=file:histeq.pfm -i Mask=file:histeq.pfm+histeqm.alpha.pfm mode=1 maskInvert=1"
     "CImgHistEQ Fraction, mask 0.5|net.sf.cimg.CImgHistEQ|filter|float|tol=1e-4+mean=0.625,0.625,0.625,1+max=0.875,0.875,0.875,1||-i Source=file:histeq.pfm -i Mask=solid:0.5,0.5,0.5,0.5 mode=1"
+    # An infinite input (openfx-misc#601): pixel (0,0) of infsrc.pfm unpremultiplies to (inf, 0.5, 0.25) at alpha
+    # 1e-3. HistEQCImg (which renders the whole image, ignoring --window) leaves it out of the range and unchanged,
+    # and premultiplies it back to (inf, 5e-4, 2.5e-4), so that the mean of red is infinite; green and blue
+    # equalize as histeq.pfm (the infinity gave FLT_MAX, which squashed every other pixel into the first level, and
+    # Input Range gave a NaN pixel)
+    "CImgHistEQ Input Range, infinity|net.sf.cimg.CImgHistEQ|filter|float|tol=1e-3+mean=inf,0.625,0.625,1+max=inf,0.75,0.75,1||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none mode=0 premult=1 --frames 0"
+    "CImgHistEQ Fraction, infinity|net.sf.cimg.CImgHistEQ|filter|float|tol=1e-3+mean=inf,0.75,0.75,1+max=inf,1,1,1||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 --frames 0"
+    "CImgHistEQ v2 infinity|net.sf.cimg.CImgHistEQ|filter|float|tol=1e-3+mean=inf,0.625,0.625,1+max=inf,0.75,0.75,1||-m 2 -i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 --frames 0"
+    # The colour plug-ins keep the infinity, and give no NaN where their formula meets it: a zero matrix
+    # coefficient (ColorMatrix, WhiteBalance with XYZ Scaling in XYZ), Multiply by 0, Saturation 2 ((1 - s) l + s v
+    # is -inf + inf in red: the limit is +inf, and -inf in green and blue), a suppression of the infinite channel
+    # (ColorSuppress Red 1: inf - inf, whose limit is the largest other channel, 0.5; Red 0.5 stays infinite), the
+    # Preserve Luminance shift (the limit of the difference of the luminances, +inf where the infinite red is
+    # suppressed, so that every channel is +inf), Saturation 1 (0 inf: the input) and Saturation 0 with the Maximum
+    # luminance (the luminance, +inf). The sign of an expected infinity is checked on the output image.
+    "ColorMatrix infinity|net.sf.openfx.ColorMatrixPlugin|filter|float|tol=1e-6+max=inf,0.0005,0.0005,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 outputBlue=0,0,2,0 --frames 0 --window 0,0,1,1"
+    "WhiteBalance infinity|net.sf.openfx.WhiteBalance|filter|float|tol=1e-6+max=inf,0.0005,0.00025,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 workingSpace=5 adaptation=3 sourceTemperature=3200 NatronOfxParamProcessB=0 --frames 0 --window 0,0,1,1"
+    "Multiply by 0 infinity|net.sf.openfx.MultiplyPlugin|filter|float|tol=1e-6+max=0,0.0005,0.00025,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 value=0,1,1,1 --frames 0 --window 0,0,1,1"
+    "Saturation 2 infinity|net.sf.openfx.SaturationPlugin|filter|float|max=inf,-inf,-inf,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 saturation=2 --frames 0 --window 0,0,1,1"
+    "Saturation 1 infinity|net.sf.openfx.SaturationPlugin|filter|float|tol=1e-6+max=inf,0.0005,0.00025,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 saturation=1 --frames 0 --window 0,0,1,1"
+    "Saturation 0 Maximum infinity|net.sf.openfx.SaturationPlugin|filter|float|max=inf,inf,inf,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 saturation=0 luminanceMath=6 --frames 0 --window 0,0,1,1"
+    "ColorSuppress red 1 infinity|net.sf.openfx.ColorSuppress|filter|float|tol=1e-6+max=0.0005,0.0005,0.00025,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 redSuppress=1 --frames 0 --window 0,0,1,1"
+    "ColorSuppress red 0.5 infinity|net.sf.openfx.ColorSuppress|filter|float|tol=1e-6+max=inf,0.0005,0.00025,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 redSuppress=0.5 --frames 0 --window 0,0,1,1"
+    "ColorSuppress red 1 preserve luminance infinity|net.sf.openfx.ColorSuppress|filter|float|max=inf,inf,inf,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 redSuppress=1 preserveLuma=1 --frames 0 --window 0,0,1,1"
+    "ColorSuppress red 0.5 preserve luminance infinity|net.sf.openfx.ColorSuppress|filter|float|max=inf,inf,inf,0.001||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 redSuppress=0.5 preserveLuma=1 --frames 0 --window 0,0,1,1"
+    # A merge beyond the float range is +inf, not FLT_MAX (openfx-supportext#395): Merge Plus (versions 3 and 2),
+    # Roto's over, FrameBlend's Sum
+    "Merge plus overflow|net.sf.openfx.MergePlugin|filter|float|max=inf,0,0,1||-i A=solid:3e38,0,0,0.5 -i Source=solid:3e38,0,0,0.5 -i Mask=none operation=plus --frames 0 --window 0,0,1,1"
+    "Merge 2 plus overflow|net.sf.openfx.MergePlugin|filter|float|max=inf,0,0,1||-m 2 -i A=solid:3e38,0,0,0.5 -i Source=solid:3e38,0,0,0.5 -i Mask=none operation=plus --frames 0 --window 0,0,1,1"
+    "Roto over overflow|net.sf.openfx.RotoPlugin|general|float|max=inf,0,0,0.75||-i Source=solid:3e38,0,0,0.5 -i Roto=solid:3e38,0,0,0.5 NatronOfxParamProcessR=1 --frames 0 --window 0,0,1,1"
+    "FrameBlend sum overflow|net.sf.openfx.FrameBlend|filter|float|max=inf,0,0,2||-i Source=solid:3e38,0,0,1 -i FgM=none -i Mask=none frameRange=-1,0 operation=Sum --frames 1 --window 0,0,1,1"
     # symmetric_eigen() on the rank-deficient structure tensors of flat images and ramps
     # (GreycLab/gmic#221: NaN eigenvectors when the compiler contracts to FMAs): no NaN
     # output pixels (the float outputs are checked for NaN)
