@@ -29,6 +29,10 @@ name: Continuous Integration tests
 # workflow_dispatch, but that also builds macOS and uploads the bundles, and is grouped
 # by branch, not by PR: cancel it before marking the PR ready. Superseded runs are
 # cancelled, except for tags. Jobs time out.
+# ccache: the Ubuntu, Rocky Linux 9 and MSYS2 UCRT64 builds compile through ccache, with a cache per
+# job and compiler (actions/cache, CCACHE_DIR in the workspace, CCACHE_MAXSIZE): every run restores
+# the cache of the latest push to master, and only pushes to master save it, so that pull requests
+# don't evict it. "ccache -s" prints its statistics at the end of the job.
 #
 # Natron's testing bundles (README.md's "Natron's testing bundles"): on master (pushes, and manual
 # runs on master), the Rocky Linux 9 and MSYS2 UCRT64 jobs also upload the bundles that Natron's CI
@@ -129,6 +133,15 @@ env:
   NATRON_TESTING: >-
     ${{ github.repository == 'NatronGitHub/openfx-misc' && github.ref == 'refs/heads/master' &&
     (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+
+  # ccache (see the header): the size limit of each job's cache (compressed, as ccache 4 does by
+  # default). Each push to master saves a new set of the three (their keys have the commit), so the
+  # repository's 10 GB cache limit is reached after a few pushes: GitHub then evicts the least recently
+  # used caches, the old ccache sets first, which are never read again. The compiler is checked by its
+  # contents, not by its modification time (the runner images and dnf change it).
+  CCACHE_MAXSIZE: 500M
+  CCACHE_COMPILERCHECK: content
+  CCACHE_LAUNCHERS: -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
 defaults:
   run:
@@ -253,14 +266,33 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libglu1-mesa-dev libgl-dev libexpat1-dev cmake ninja-build \
-              libegl1 libegl-mesa0 libgl1-mesa-dri python3-pytest
+              libegl1 libegl-mesa0 libgl1-mesa-dri python3-pytest ccache
+      - name: ccache directory and key
+        id: ccache
+        # CCACHE_DIR in the workspace (also in a container, where the workspace is mounted); the key's
+        # compiler is the first line of its --version
+        run: |
+          echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"
+          echo "compiler=$(c++ --version | head -1 | tr -c 'A-Za-z0-9._\n-' _)" >> "$GITHUB_OUTPUT"
+      - name: Restore the ccache cache
+        # the cache of the latest push to master (a pull request can read the caches of its base
+        # branch); saved on pushes to master only, at the end of the job, so that pull requests don't
+        # evict it (as NatronGitHub/openfx's build.yml, since https://github.com/NatronGitHub/openfx/pull/552)
+        uses: actions/cache/restore@v5
+        with:
+          path: .ccache
+          key: ccache-${{ github.job }}-${{ steps.ccache.outputs.compiler }}-${{ github.sha }}
+          restore-keys: ccache-${{ github.job }}-${{ steps.ccache.outputs.compiler }}-
+      - name: Reset the ccache statistics
+        run: |
+          ccache -z
       - name: Build (release)
         # OFX_BUILD_HOSTDEMO: openfx's hostDemo, in install/bin, for the render tests;
         # OFX_HOSTSUPPORT_OPENGL: its OpenGL renders (--gpu=opengl, an EGL context on llvmpipe);
         # BUILD_TEMPLATES: the Templates bundle (the model plug-ins), for the tests (not uploaded)
         run: |
-          cmake -S . -B build -G Ninja $CMAKE_OPTIONS -DOFX_BUILD_HOSTDEMO=ON -DOFX_HOSTSUPPORT_OPENGL=ON \
-              -DBUILD_TEMPLATES=ON
+          cmake -S . -B build -G Ninja $CMAKE_OPTIONS $CCACHE_LAUNCHERS -DOFX_BUILD_HOSTDEMO=ON \
+              -DOFX_HOSTSUPPORT_OPENGL=ON -DBUILD_TEMPLATES=ON
           cmake --build build -j4
           cmake --install build --prefix "$PWD/install"
       - name: Load test
@@ -379,6 +411,16 @@ jobs:
         with:
           name: openfx-misc-build-ubuntu_24-release
           path: Bundle
+      - name: ccache statistics
+        if: ${{ !cancelled() }}
+        run: |
+          ccache -s || true
+      - name: Save the ccache cache (pushes to master)
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+        uses: actions/cache/save@v5
+        with:
+          path: .ccache
+          key: ccache-${{ github.job }}-${{ steps.ccache.outputs.compiler }}-${{ github.sha }}
 
   # Natron's testing bundles for Linux (README.md's "Natron's testing bundles"), built in the build
   # environment of the Linux binary release (release.yml's build_linux), not as the release itself
@@ -429,14 +471,36 @@ jobs:
         run: |
           .github/tools/rocky9-setup.sh base
           .github/tools/rocky9-setup.sh gl
+          # ccache (EPEL, which rocky9-setup.sh enables), for this job only: not in release.yml
+          dnf -y -q install ccache
       - name: Show tools
         run: |
           g++ --version | head -1
           cmake --version | head -1
+          ccache --version | head -1
+      - name: ccache directory and key
+        id: ccache
+        # CCACHE_DIR in the workspace (also in a container, where the workspace is mounted); the key's
+        # compiler is the first line of its --version
+        run: |
+          echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"
+          echo "compiler=$(g++ --version | head -1 | tr -c 'A-Za-z0-9._\n-' _)" >> "$GITHUB_OUTPUT"
+      - name: Restore the ccache cache
+        # the cache of the latest push to master (a pull request can read the caches of its base
+        # branch); saved on pushes to master only, at the end of the job, so that pull requests don't
+        # evict it (as NatronGitHub/openfx's build.yml, since https://github.com/NatronGitHub/openfx/pull/552)
+        uses: actions/cache/restore@v5
+        with:
+          path: .ccache
+          key: ccache-${{ github.job }}-${{ steps.ccache.outputs.compiler }}-${{ github.sha }}
+          restore-keys: ccache-${{ github.job }}-${{ steps.ccache.outputs.compiler }}-
+      - name: Reset the ccache statistics
+        run: |
+          ccache -z
       - name: Build (release)
         # deployed, as release.yml; hostDemo for the smoke test (not packaged)
         run: |
-          cmake -S . -B build -G Ninja $CMAKE_OPTIONS -DOFX_DEPLOY_BUNDLES=ON -DOFX_BUILD_HOSTDEMO=ON
+          cmake -S . -B build -G Ninja $CMAKE_OPTIONS $CCACHE_LAUNCHERS -DOFX_DEPLOY_BUNDLES=ON -DOFX_BUILD_HOSTDEMO=ON
           cmake --build build -j4
           cmake --install build --prefix "$PWD/install"
       - name: Check bundles (linuxCheckBundle.sh, EL9 baseline)
@@ -470,6 +534,16 @@ jobs:
           path: NatronTesting
           if-no-files-found: error
           retention-days: 7
+      - name: ccache statistics
+        if: ${{ !cancelled() }}
+        run: |
+          ccache -s || true
+      - name: Save the ccache cache (pushes to master)
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+        uses: actions/cache/save@v5
+        with:
+          path: .ccache
+          key: ccache-${{ github.job }}-${{ steps.ccache.outputs.compiler }}-${{ github.sha }}
 
   # Rolling: MSYS2 packages (pacman, through setup-msys2)
   build_windows:
@@ -525,10 +599,36 @@ jobs:
           pacman -Qlq mingw-w64-ucrt-x86_64-mesa | grep -E '^/ucrt64/bin/[^/]+\.dll$' | while read -r f; do mv "$f" "$mesa/"; done
           ls "$mesa"
           test -f "$mesa/opengl32.dll"
+      - name: Install ccache
+        # with pacman, not in setup-msys2's install: its cache key, shared with nightly.yml, stays the same
+        run: |
+          set -eo pipefail
+          pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-ccache
+      - name: ccache directory and key
+        id: ccache
+        # CCACHE_DIR in the workspace (also in a container, where the workspace is mounted); the key's
+        # compiler is the first line of its --version
+        run: |
+          set -eo pipefail
+          echo "CCACHE_DIR=$(cygpath -m "$GITHUB_WORKSPACE")/.ccache" >> "$GITHUB_ENV"
+          echo "compiler=$(c++ --version | head -1 | tr -c 'A-Za-z0-9._\n-' _)" >> "$GITHUB_OUTPUT"
+      - name: Restore the ccache cache
+        # the cache of the latest push to master (a pull request can read the caches of its base
+        # branch); saved on pushes to master only, at the end of the job, so that pull requests don't
+        # evict it (as NatronGitHub/openfx's build.yml, since https://github.com/NatronGitHub/openfx/pull/552)
+        uses: actions/cache/restore@v5
+        with:
+          path: .ccache
+          key: ccache-${{ github.job }}-${{ steps.ccache.outputs.compiler }}-${{ github.sha }}
+          restore-keys: ccache-${{ github.job }}-${{ steps.ccache.outputs.compiler }}-
+      - name: Reset the ccache statistics
+        run: |
+          set -eo pipefail
+          ccache -z
       - name: Build (release)
         run: |
           set -eo pipefail
-          cmake -S . -B build -G Ninja $CMAKE_OPTIONS $WINDOWS_OPTIONS
+          cmake -S . -B build -G Ninja $CMAKE_OPTIONS $WINDOWS_OPTIONS $CCACHE_LAUNCHERS
           cmake --build build -j4
           cmake --install build --prefix "$PWD/install"
       - name: Load test
@@ -601,6 +701,17 @@ jobs:
         with:
           name: openfx-misc-build-windows-release
           path: Bundle
+      - name: ccache statistics
+        if: ${{ !cancelled() }}
+        run: |
+          set -eo pipefail
+          ccache -s || true
+      - name: Save the ccache cache (pushes to master)
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+        uses: actions/cache/save@v5
+        with:
+          path: .ccache
+          key: ccache-${{ github.job }}-${{ steps.ccache.outputs.compiler }}-${{ github.sha }}
 
   # Windows on Arm with MSVC, Arm64X (#203): the weekly Windows builds (nightly.yml windows_msvc)
   # include Arm64X bundles, so every change also builds them: .github/tools/msvc-build.sh arm64x,
