@@ -1109,7 +1109,7 @@ CASES += [
          (ofx_id("ColorCorrectPlugin"), {"ShadowsGain": rgba(2.),
                                          "HighlightsGain": rgba(4.)}),
          input="ramp", tolerance=1e-4,
-         known=289, twin=twin(300, 0.012)),
+         known=318, twin=twin(300, 0.012)),
     case("ColorCorrect shadows, midtones and highlights offsets, greys",
          ("ColorCorrect", {"shadows.offset": Script("0.1 0 0 0"),
                            "midtones.offset": Script("0 0.1 0 0"),
@@ -1140,7 +1140,7 @@ CASES += [
          (ofx_id("ColorCorrectPlugin"), {"MidtonesSaturation": rgba(2.),
                                          "MidtonesGamma": rgba(.8)}),
          input="hues", tolerance=1e-4,
-         known=289, twin=twin(665, 0.014)),
+         known=318, twin=twin(665, 0.014)),
     case("ColorCorrect gain 2, mix luminance 1",
          ("ColorCorrect", {"gain": 2., "mix_luminance": 1.}),
          (ofx_id("ColorCorrectPlugin"), {"MasterGain": rgba(2.),
@@ -3357,7 +3357,7 @@ CASES += [
          (ofx_id("Mirror"), {"flop": 1}), input="ramp", channels="rgba"),
     case("Mirror2 flop on an element (axis)", ("Mirror2", {"flop": True}),
          (ofx_id("Mirror"), {"flop": 1}), input="element", channels="rgba",
-         known=301, twin=twin(445, 1.4)),
+         known=318, twin=twin(445, 1.4)),
     # Mirror Around Format (#301) is not compared: hostDemo gives a file input (the element) the format of its
     # box, so that the format and the RoD are the same.
     case("Card3D defaults", ("Card3D", {}),
@@ -4290,7 +4290,7 @@ CASES += [
          clips={"Source": "checker", "Filter": "kernel_rgb"},
          channels="rgba",
          region=(2, 2, 30, 30), tolerance=1e-3,
-         known=316, twin=twin(347, 1.3)),
+         known=318, twin=twin(347, 1.3)),
     case("Matrix defaults (MatrixCImg 3x3)", ("Matrix", {}),
          ("eu.cimg.CImgMatrix3x3", {}), input="ramp", channels="rgba"),
     # The first matrix row of the reference is MatrixCImg's matrix3x.
@@ -4318,7 +4318,7 @@ CASES += [
                     " expr0='2')\n"
                     "d['channel0'].fromScript('depth.Z')\n"
                     "n.setInput(0, d)"),
-         channels="rgb", tolerance=1e-3, known=266,
+         channels="rgb", tolerance=1e-3, known=318,
          twin=twin(44, 0.0036)),
     case("ZDefocus2 defaults, depth 2 (ZDefocusCImg defaults)",
          ("ZDefocus2", {}), (CIMG + "CImgZDefocus", {}),
@@ -4329,7 +4329,7 @@ CASES += [
                     "d['channel0'].fromScript('depth.Z')\n"
                     "n.setInput(0, d)"),
          channels="rgb", tolerance=1e-3,
-         known=266, twin=twin(639, 0.0039)),
+         known=318, twin=twin(639, 0.0039)),
 ]
 
 # ------------------------------------------------------------------ Time
@@ -4496,7 +4496,7 @@ CASES += [
                                              "last_frame": 20}),
          (ofx_id("FrameRange"), {"frameRange": [10, 20]}),
          frames=[5, 15, 25], **dict(
-             TIME, known=308, twin=twin(2069, 26.0))),
+             TIME, known=318, twin=twin(2069, 26.0))),
     case("FrameRange 10-20, before/after Original",
          ("FrameRange", {"first_frame": 10, "last_frame": 20}),
          (ofx_id("FrameRange"), {"frameRange": [10, 20],
@@ -5833,41 +5833,6 @@ for _c in list(CASES):
 
 # The short titles of the issues of known differences (xfail reasons).
 ISSUES = {
-    266: 'ZDefocus semantics',
-    272: 'ColorCorrect, ColorMatrix, Saturation, HSVTool: Clamp Bla...',
-    273: 'TimeBlur and motion blur: shutter limited to 0-2 frames;...',
-    274: 'DirBlur, EdgeExtend, ChromaKeyer, SmoothPatchBased: say w...',
-    275: 'Difference: with RGB input the matte overwrites blue',
-    276: 'Wrong or misleading hints, descriptions and comments',
-    277: 'Merge: alpha masking changes RGB, alpha outside [0, 1] is...',
-    278: 'KeyMix: no bounding box choice',
-    280: 'Keyer: the matte is inverted with respect to its A, B, C,...',
-    282: 'CopyRectangle: softness ramp shape; whole-image default area',
-    283: 'Roto: nothing is drawn by default (Process A off); no pre...',
-    284: 'Constant: finite region of definition',
-    289: 'ColorCorrect: tonal range weighting, negative values unde...',
-    290: 'ColorLookup: master curve combination, and the master cur...',
-    291: 'ColorMatrix: no invert option',
-    292: 'Saturation: negative saturation cannot be entered',
-    293: 'HSVTool: no Set Saturation / Set Brightness, no per-compo...',
-    295: 'Premult and Unpremult: no invert option; Premult does not...',
-    296: 'ColorTransform nodes: say that HSV/HSL work on the values...',
-    297: 'CImgExpression: x and y are buffer indices at render scale',
-    298: 'Crop: softness falloff curve',
-    299: 'AdjustRoD: cannot shrink the RoD; default amount 0',
-    301: 'Mirror: flips around the input RoD instead of the format',
-    302: 'LensDistortion: the model does not follow its documented...',
-    304: 'GodRays: translate and skew combine with the other controls',
-    305: 'ContactSheet: placement in partially filled sheets; no Sn...',
-    306: 'TimeOffset: no rounding mode',
-    307: 'FrameHold: First Frame defaults to 0; no Set to Current F...',
-    308: 'FrameRange: frames outside the range are black by default',
-    309: 'Retime: output range ignores the speed; no Box filter; No...',
-    311: 'Anaglyph, MixViews, SideBySide, JoinViews: limited to the...',
-    316: 'ConvolveCImg: per-channel kernels by default',
-    317: 'Compatibility tests that cannot be automated yet',
     318: 'Documented differences (intentional, from OFX, or accepted)',
-    319: 'AppendClip: first output frame, fade curve, cross-dissolve',
-    320: 'TimeDissolve: the dissolve starts before the In frame',
     581: 'IDistort 3: UV Scale far outside the slider',
 }
