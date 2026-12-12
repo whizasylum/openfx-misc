@@ -177,7 +177,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              and products that may overflow are clamped to the float range; when a colour
 //              conversion could overflow, its inputs are bounded to FLT_MAX/2 (FLT_MAX/8 in XYZ),
 //              and when the luminance of the biases overflows, they are bounded to FLT_MAX/2; the
-//              weights are kept in [-1.3e270,1.3e270], and the colour parameters in the float
+//              weights are kept in [-1.3e269,1.3e269], and the colour parameters in the float
 //              range. A NaN Pick colour component is 0 (it picked Blue). The output for finite
 //              inputs is unchanged where its computation did not overflow.
 // versions 1.1 and 2.0: Clean Plate output with C disconnected (and a screen type other than Pick) is not a
@@ -778,7 +778,7 @@ public:
             _screenType = screenType;
             _useColor = false;
         }
-        // in [-kWeightMax,kWeightMax] (about 1.3e270), so that the keys computed in double from samples
+        // in [-kWeightMax,kWeightMax] (about 1.3e269), so that the keys computed in double from samples
         // in the float range are finite (issue #213)
         _redWeight = clampToMagnitude<double>(redWeight, kWeightMax);
         _blueGreenWeight = clampToMagnitude<double>(blueGreenWeight, kWeightMax);
@@ -928,6 +928,460 @@ protected:
                  static_cast<float>( clampToFloatRange(p[2] * scale) ) };
     }
 
+    // The stages of the keyer, numbered in the order keyPixel() runs them (PIK.md describes each one). Each is a
+    // function named after what it computes.
+
+    // the two mattes of the key stage (pullKey())
+    struct Mattes
+    {
+        float alpha; // the matte (with Luminance Match and Autolevels)
+        float alphaKey; // the matte used by the screen subtraction (without Luminance Match)
+    };
+
+    // Stage 2, the key: the colour-difference matte of the PFg colour pfg against the screen colour c
+    // (keyAlpha()), with Autolevels and Luminance Match; with No Key, the alpha of Fg.
+    Mattes pullKey(const float fg[4],
+                   const float pfg[4],
+                   const float c[4]) const
+    {
+        Mattes m = {0.f, 0.f};
+
+        if (_noKey) {
+            m.alpha = m.alphaKey = fg[3];
+        } else {
+            float key[3] = {pfg[0], pfg[1], pfg[2]};
+            if (_autolevels) {
+                autolevels(key);
+            }
+            if ( lumMatchOpaque() ) {
+                m.alpha = m.alphaKey = 1.;
+            } else {
+                m.alpha = m.alphaKey = keyAlpha(key, c);
+                if (_lmEnable) {
+                    m.alpha = keyAlpha(luminanceMatch(key, c).data(), c);
+                }
+            }
+        } // if (!_noKey)
+
+        return m;
+    }
+
+    // Stage 3, the screen subtraction (despill): the Fg colour minus 1 - alphaKey times the screen colour
+    // (divided by the despill bias), clamped at 0. With the matte without Luminance Match (or the opaque
+    // matte of lumMatchOpaque(), which leaves Fg unchanged). It is also computed without screen
+    // subtraction (Screen Subtraction off), since RGBA Legal uses it.
+    void despill(const float fg[4],
+                 const float c[4],
+                 float alphaKey,
+                 float despilled[3]) const
+    {
+        for (int i = 0; i < 3; ++i) {
+            despilled[i] = fg[i];
+        }
+        if (alphaKey < 1) {
+            for (int i = 0; i < 3; ++i) {
+                // (alphaKey - 1 is finite and nonzero, so this is finite or +-inf: in the float range)
+                float v = clampToFloatRange(fg[i] + c[i] * _despillBias[i] * (alphaKey - 1.));
+                despilled[i] = v < 0. ? 0 : v;
+            }
+        }
+    }
+
+    // the output modes that output a colour (and use the Screen Replace and Inside Replace colours)
+    bool outputsColor() const
+    {
+        return _outputMode == eOutputModePremultiplied ||
+               _outputMode == eOutputModeUnpremultiplied ||
+               _outputMode == eOutputModeComposite;
+    }
+
+    // Screen Replace and Inside Replace: where a matte operation raised the alpha by diff, add diff times
+    // the source colour or the replace colour (Soft Color: scaled by the luminance of fg) to out.
+    void addReplaceColor(ReplaceEnum replace,
+                         const float replaceColor[3],
+                         const float fg[4],
+                         float diff,
+                         float out[4]) const
+    {
+        switch (replace) {
+            case eReplaceNone:
+                // do nothing
+                break;
+
+            case eReplaceSource:
+                // (all finite: the sum is finite or +-inf, kept in the float range)
+                for (int i = 0; i < 3; ++i) {
+                    out[i] = clampToFloatRange(out[i] + fg[i] * diff);
+                }
+                break;
+
+            case eReplaceHardColor:
+                for (int i = 0; i < 3; ++i) {
+                    out[i] = clampToFloatRange(out[i] + replaceColor[i] * diff);
+                }
+                break;
+
+            case eReplaceSoftColor: {
+                // match the luminance of fg
+                // (the factors are kept in the float range: inf * 0 would give NaN)
+                for (int i = 0; i < 3; ++i) {
+                    out[i] = clampToFloatRange( out[i] + clampToFloatRange(replaceColor[i] * diff) * luminanceFinite(_colorspace, _toXYZAbs, fg) );
+                }
+                break;
+            }
+        }
+    }
+
+    // Stage 5, the screen matte: Clip Black and Clip White. The clip function is piecewise linear and
+    // continuous: 0 from 0 to screenClipMin, 0 to 1 from screenClipMin to screenClipMax, 1 from
+    // screenClipMax to 1. Where it raises the alpha, Screen Replace adds colour; where it lowers it, the
+    // colour is premultiplied again. Updates the status (green where the alpha changed).
+    void clipScreenMatte(float& alpha,
+                         const float fg[4],
+                         float out[4],
+                         float status[4]) const
+    {
+        float alphaClipped;
+
+        if (alpha <= _screenClipMin) {
+            alphaClipped = 0.;
+        } else if (alpha >= _screenClipMax) {
+            alphaClipped = 1.;
+        } else {
+            alphaClipped = (alpha - _screenClipMin) / (_screenClipMax - _screenClipMin);
+        }
+
+        if (alphaClipped > alpha) {
+            float diff = alphaClipped - alpha;
+            // method 1
+            status[1] += diff / 2.;
+            // method 2
+            //status[0] = diff;
+            //status[1] = 1;
+            //status[2] = diff;
+
+            if ( outputsColor() ) {
+                addReplaceColor(_screenReplace, _screenReplaceColor, fg, diff, out);
+            }
+            alpha = alphaClipped;
+        } else if (alphaClipped < alpha) {
+            assert(alpha > 0.);
+            if (alphaClipped == 0.) {
+                status[0] = 0.;
+                status[1] = (alpha - alphaClipped) / 2.;
+                status[2] = 0.;
+            } else {
+                status[0] = 0.5 - (alpha - alphaClipped) / 2.;
+                status[1] = 0.5;
+                status[2] = 0.5 - (alpha - alphaClipped) / 2.;
+            }
+            // re-premultiply output
+            for (int i = 0; i < 3; ++i) {
+                out[i] = clampToFloatRange(out[i] * alphaClipped / alpha); // no division by zero: alpha > 0
+            }
+            alpha = alphaClipped;
+        }
+    }
+
+    // Stage 6, the inside mask: the alpha is raised to the inside mask, and Inside Replace adds colour
+    // there. A nonadditive mix between the key and the masks: the outside mask has priority over the
+    // inside mask, so the inside mask is applied first. Updates the status (blue where it applies).
+    void applyInsideMask(float inMask,
+                         float& alpha,
+                         const float fg[4],
+                         float out[4],
+                         float status[4]) const
+    {
+        if ( (inMask > 0.) && (alpha < inMask) ) {
+            float diff = inMask - alpha;
+            // method 1
+            status[2] += diff / 2.;
+            // method 2
+            //status[0] = diff;
+            //status[1] = diff;
+            //status[2] = 1;
+
+            if ( outputsColor() ) {
+                addReplaceColor(_insideReplace, _insideReplaceColor, fg, diff, out);
+            }
+            alpha = inMask;
+        }
+    }
+
+    // Stage 7, the outside mask: the alpha is lowered to 1 - outside mask, and the colour premultiplied
+    // again. Updates the status (red where it applies).
+    void applyOutsideMask(float outMask,
+                          float& alpha,
+                          float out[4],
+                          float status[4]) const
+    {
+        if ( (outMask > 0.) && (alpha > 1. - outMask) ) {
+            assert(alpha > 0.);
+            status[1] -= ( alpha - (1. - outMask) ) / 2.;
+            status[2] -= ( alpha - (1. - outMask) ) / 2.;
+            if ( outputsColor() ) {
+                // re-premultiply output
+                for (int i = 0; i < 3; ++i) {
+                    out[i] = out[i] * (1. - outMask) / alpha; // no division by zero: alpha > 0
+                }
+            }
+            alpha = 1. - outMask;
+        }
+    }
+
+    // a colour in the CIE xyY colour space: its luminance Y and its chromaticity (x, y)
+    struct ColorxyY
+    {
+        float Y;
+        float x;
+        float y;
+    };
+
+    // Stage 9 (Use Bg Luminance and Chroma), from RGB in a colorspace to xyY: rgb is bounded if the
+    // conversion to XYZ could overflow (see conversionCantOverflow), toXYZAbs being the absolute values
+    // of the coefficients of that conversion. Black and colours with X + Y + Z <= 0 have x = y = 0.
+    static ColorxyY rgbToxyY(ColorspaceEnum colorspace,
+                             const double toXYZAbs[3][3],
+                             const float rgbIn[3])
+    {
+        float X, Y, Z, x, y, XYZ, invXYZ;
+        // (bounded if the conversion could overflow, see conversionCantOverflow)
+        float rgb[3];
+
+        conversionInput(toXYZAbs, rgbIn, kRGBConversionMax, rgb);
+        const float r = rgb[0], g = rgb[1], b = rgb[2];
+        switch (colorspace) {
+        case eColorspaceRec709:
+        default:
+            Color::rgb709_to_xyz(r, g, b, &X, &Y, &Z);
+            break;
+
+        case eColorspaceRec2020:
+            Color::rgb2020_to_xyz(r, g, b, &X, &Y, &Z);
+            break;
+
+        case eColorspaceACESAP0:
+            Color::rgbACESAP0_to_xyz(r, g, b, &X, &Y, &Z);
+            break;
+
+        case eColorspaceACESAP1:
+            Color::rgbACESAP1_to_xyz(r, g, b, &X, &Y, &Z);
+            break;
+        }
+        // (X, Y and Z are finite: the sum is finite or +-inf, and 1/XYZ may overflow)
+        XYZ = X + Y + Z;
+        invXYZ = XYZ <= 0 ? 0. : clampToFloatRange(1. / XYZ);
+        // convert to xyY
+        x = clampToFloatRange(X * invXYZ);
+        y = clampToFloatRange(Y * invXYZ);
+
+        return ColorxyY{Y, x, y};
+    }
+
+    // The inverse of rgbToxyY(), with the colorspace of the output (the XYZ input is bounded if the
+    // conversion could overflow).
+    void xyYToRGB(const ColorxyY& c,
+                  float out[3]) const
+    {
+        float Y = c.Y;
+        // (X is finite or +-inf, Z is finite in double: in the float range)
+        float X = (c.y == 0.) ? 0. : clampToFloatRange(c.x * Y / c.y);
+        float Z = (c.y == 0.) ? 0. : clampToFloatRange( (1. - c.x - c.y) * Y / c.y );
+        // bounded if the conversion could overflow (see conversionCantOverflow)
+        {
+            const float xyz[3] = {X, Y, Z};
+            float xyzIn[3];
+            conversionInput(_toRGBAbs, xyz, kXYZConversionMax, xyzIn);
+            X = xyzIn[0];
+            Y = xyzIn[1];
+            Z = xyzIn[2];
+        }
+
+        switch (_colorspace) {
+        case eColorspaceRec709:
+        default:
+            Color::xyz_to_rgb709(X, Y, Z, &out[0], &out[1], &out[2]);
+            break;
+
+        case eColorspaceRec2020:
+            Color::xyz_to_rgb2020(X, Y, Z, &out[0], &out[1], &out[2]);
+            break;
+
+        case eColorspaceACESAP0:
+            Color::xyz_to_rgbACESAP0(X, Y, Z, &out[0], &out[1], &out[2]);
+            break;
+
+        case eColorspaceACESAP1:
+            Color::xyz_to_rgbACESAP1(X, Y, Z, &out[0], &out[1], &out[2]);
+            break;
+        }
+    }
+
+    // Stage 9, Use Bg Luminance and Use Bg Chroma, on the premultiplied output colour out (its alpha in
+    // out[3]): in xyY, its chromaticity is mixed with that of Bg by the alpha (Use Bg Chroma, where Bg
+    // is not black), and its luminance scaled by a mix of 1 and 5.38845 times the luminance of Bg (Use
+    // Bg Luminance).
+    void applyBgLuminanceChroma(float out[4],
+                                const float bg[4]) const
+    {
+        // we use the CIE xyZ colorspace to separate luminance from chrominance
+        ColorxyY o = rgbToxyY(_colorspace, _toXYZAbs, out);
+        // PIK 1.x: Bg was always converted from Rec. 709
+        const ColorxyY b = rgbToxyY(_legacyColorspace ? eColorspaceRec709 : _colorspace, _bgToXYZAbs, bg);
+
+        // mix
+        float a = (std::max)(0.f, out[3]);
+        if ( _ubc && (b.Y > 0.) ) {
+            // (a may be above 1 without Clamp: each product is finite or +-inf, so the
+            // second one is kept in the float range, so that the sum is never inf - inf)
+            o.x = clampToFloatRange( a * o.x + clampToFloatRange( (1 - a) * b.x ) );
+            o.y = clampToFloatRange( a * o.y + clampToFloatRange( (1 - a) * b.y ) );
+        }
+        if (_ubl) {
+            // magic number (to look like IBK, really)
+            // (computed in double, where it is finite: in the float range)
+            o.Y = clampToFloatRange( o.Y * (a * 1 + (1 - a) * 5.38845 * b.Y) );
+        }
+
+        // convert to RGB
+        xyYToRGB(o, out);
+    }
+
+    // Stage 8, the output modes after the masks. Returns false if out is final (Status,
+    // Combined Matte, Intermediate), else true, and then sets the alpha and premultiplies the colour
+    // without screen subtraction.
+    bool outputMatteOrPremultiply(float alpha,
+                                  const float fg[4],
+                                  const float status[4],
+                                  float out[4]) const
+    {
+        if (_outputMode == eOutputModeStatus) {
+            for (int i = 0; i < 4; ++i) {
+                out[i] = status[i];
+            }
+
+            return false;
+        }
+        if (_outputMode == eOutputModeCombinedMatte) {
+            for (int i = 0; i < 3; ++i) {
+                out[i] = alpha;
+            }
+            out[3] = 1.;
+
+            return false;
+        }
+        if (_outputMode == eOutputModeIntermediate) {
+            for (int i = 0; i < 3; ++i) {
+                out[i] = fg[i];
+            }
+            out[3] = alpha;
+
+            return false;
+        }
+
+        if (!_ss) { // if no screen subtraction, just premult
+            for (int i = 0; i < 3; ++i) {
+                out[i] = clampToFloatRange(out[i] * alpha);
+            }
+        }
+        out[3] = alpha;
+
+        return true;
+    }
+
+    // Stage 10, the Unpremultiplied and Composite outputs (Premultiplied is out itself): the colour
+    // divided by the alpha, or the output over Bg.
+    void unpremultiplyOrComposite(const float bg[4],
+                                  float out[4]) const
+    {
+        if (_outputMode == eOutputModeUnpremultiplied) {
+            if (out[3] <= 0) {
+                for (int i = 0; i < 3; ++i) {
+                    out[i] = 0;
+                }
+            } else {
+                for (int i = 0; i < 3; ++i) {
+                    out[i] = clampToFloatRange(out[i] / out[3]);
+                }
+            }
+        } else if (_outputMode == eOutputModeComposite) {
+            if (out[3] <= 0) {
+                for (int i = 0; i < 4; ++i) {
+                    out[i] = bg[i];
+                }
+            } else {
+                // (all finite: the sum is finite or +-inf, kept in the float range)
+                for (int i = 0; i < 4; ++i) {
+                    out[i] = clampToFloatRange(out[i] + bg[i] * (1 - out[3]));
+                }
+            }
+        }
+    }
+
+    // The keyer on one pixel, stages 2 to 10, from the finite input colours fg (Fg), pfg (PFg, or Fg if
+    // it is not connected), c (the screen colour: C, or the Pick colour), bg (Bg) and the masks: the
+    // output colour out (RGBA, before its conversion to the output depth).
+    void keyPixel(const float fg[4],
+                  const float pfg[4],
+                  const float c[4],
+                  const float bg[4],
+                  float inMask,
+                  float outMask,
+                  float out[4]) const
+    {
+        float status[4] = {0., 0., 0., 1.}; // only used for status output
+
+        const Mattes mattes = pullKey(fg, pfg, c);
+        float alpha = mattes.alpha;
+        float despilled[3];
+
+        despill(fg, c, mattes.alphaKey, despilled);
+        for (int i = 0; i < 3; ++i) {
+            out[i] = _ss ? despilled[i] : fg[i];
+        }
+        if (_rgbal && !_noKey) {
+            // Stage 4, RGBA Legal: the alpha is at least the luminance of the screen-subtracted color, also
+            // without screen subtraction (the output is then Fg times this alpha)
+            alpha = (std::max)( alpha, luminanceFinite(_colorspace, _toXYZAbs, despilled) );
+        }
+        if (_outputMode == eOutputModeScreenMatte) {
+            for (int i = 0; i < 3; ++i) {
+                out[i] = alpha;
+            }
+            out[3] = 1.;
+
+            return;
+        }
+
+        if (alpha <= 0) {
+            status[0] = status[1] = status[2] = 0.;
+        } else if (alpha >= 1.) {
+            status[0] = status[1] = status[2] = 1.;
+        } else {
+            status[0] = status[1] = status[2] = 0.5;
+        }
+
+        if (_clampAlpha) {
+            if (alpha < 0.) {
+                alpha = 0.;
+            } else if (alpha > 1.) {
+                alpha = 1.;
+            }
+        }
+
+        clipScreenMatte(alpha, fg, out, status);
+        applyInsideMask(inMask, alpha, fg, out, status);
+        applyOutsideMask(outMask, alpha, out, status);
+
+        if ( !outputMatteOrPremultiply(alpha, fg, status, out) ) {
+            return;
+        }
+        if (_ubl || _ubc) {
+            applyBgLuminanceChroma(out, bg);
+        }
+        unpremultiplyOrComposite(bg, out);
+    }
+
 private:
     // a bias in [0.0001,FLT_MAX/2], NaN gives 0.0001 (only used if the luminance of the biases overflows)
     static double biasInRange(double bias)
@@ -1009,6 +1463,161 @@ public:
     }
 
 private:
+    // the number of components of img (RGBA or RGB), 0 if there is no image
+    static int componentCount(const Image* img)
+    {
+        return img ? (img->getPixelComponents() == ePixelComponentRGBA ? 4 : 3) : 0;
+    }
+
+    // Every pixel of the window set by setPixel(dstPix).
+    template<class SetPixel>
+    void fillWindow(const OfxRectI& procWindow,
+                    SetPixel setPixel)
+    {
+        for (int y = procWindow.y1; y < procWindow.y2; ++y) {
+            if ( _effect.abort() ) {
+                break;
+            }
+
+            PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
+            assert(dstPix);
+
+            for (int x = procWindow.x1; x < procWindow.x2; ++x, dstPix += nComponents) {
+                setPixel(dstPix);
+            }
+        }
+    }
+
+    // The outputs that copy samples of one image: copySample(pix, dstPix) where img has a sample, 0
+    // elsewhere (and everywhere if there is no image).
+    template<class CopySample>
+    void copyFromImage(const OfxRectI& procWindow,
+                       const Image* img,
+                       CopySample copySample)
+    {
+        for (int y = procWindow.y1; y < procWindow.y2; ++y) {
+            if ( _effect.abort() ) {
+                break;
+            }
+
+            PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
+            assert(dstPix);
+
+            for (int x = procWindow.x1; x < procWindow.x2; ++x, dstPix += nComponents) {
+                const PIX *pix = (const PIX *)  (img ? img->getPixelAddress(x, y) : 0 );
+                if (!pix) {
+                    for (int i = 0; i < nComponents; ++i) {
+                        dstPix[i] = PIX();
+                    }
+                } else {
+                    copySample(pix, dstPix);
+                }
+            }
+        }
+    }
+
+    // Stage 1, the outputs that show an input (Source, Source Alpha, Clean Plate, Inside Mask, Outside
+    // Mask), without keying: non-finite float samples are made finite (see finiteSample), and an
+    // input without alpha has an opaque alpha. Returns false for the other output modes.
+    bool outputInput(const OfxRectI& procWindow)
+    {
+        // the RGB of pix and its alpha (opaque if comps is 3)
+        auto copyColor = [](int comps) {
+            return [comps](const PIX* pix, PIX* dstPix) {
+                for (int i = 0; i < 3; ++i) {
+                    dstPix[i] = finiteSample<PIX, maxValue>(pix[i]);
+                }
+                if (nComponents == 4) {
+                    if (comps == 4) {
+                        dstPix[3] = finiteSample<PIX, maxValue>(pix[3]);
+                    } else {
+                        dstPix[3] = 1.;
+                    }
+                }
+            };
+        };
+        // channel ch of pix as a grey level, with an opaque alpha
+        auto copyChannelAsGrey = [](int ch) {
+            return [ch](const PIX* pix, PIX* dstPix) {
+                for (int i = 0; i < 3; ++i) {
+                    dstPix[i] = finiteSample<PIX, maxValue>(pix[ch]);
+                }
+                if (nComponents == 4) {
+                    dstPix[3] = 1.;
+                }
+            };
+        };
+        const Image *source = _pfgImg ? _pfgImg : _fgImg;
+
+        switch (_outputMode) {
+        case eOutputModeSource:
+            copyFromImage( procWindow, source, copyColor( componentCount(source) ) );
+
+            return true;
+
+        case eOutputModeSourceAlpha:
+            if (componentCount(source) == 3) {
+                // no alpha
+                fillWindow(procWindow, [](PIX* dstPix) {
+                    for (int i = 0; i < nComponents; ++i) {
+                        dstPix[i] = maxValue;
+                    }
+                });
+            } else {
+                // src has alpha
+                assert(componentCount(source) == 4);
+                copyFromImage( procWindow, source, copyChannelAsGrey(3) );
+            }
+
+            return true;
+
+        case eOutputModeCleanPlate:
+            if (!_cImg) {
+                // the Pick colour (divided by the alpha bias), opaque
+                const float c[4] = {_color[0], _color[1], _color[2], 1.};
+                fillWindow(procWindow, [&c](PIX* dstPix) {
+                    for (int i = 0; i < nComponents; ++i) {
+                        dstPix[i] = floatToSample<PIX, maxValue>(c[i]);
+                    }
+                });
+            } else {
+                copyFromImage( procWindow, _cImg, copyColor( componentCount(_cImg) ) );
+            }
+
+            return true;
+
+        case eOutputModeInsideMask:
+            copyFromImage( procWindow, _inMaskImg, copyChannelAsGrey(0) );
+
+            return true;
+
+        case eOutputModeOutsideMask:
+            copyFromImage( procWindow, _outMaskImg, copyChannelAsGrey(0) );
+
+            return true;
+
+        default:
+
+            return false;
+        }
+    }
+
+    // Stage 1, the samples of a pixel (comps components) as finite floats: NaN gives 0, +-inf gives
+    // +-FLT_MAX (see clampToFloatRange); the colour divided by the (positive) alpha bias if
+    // divideByAlphaBias, in the float range. Components that pix does not have are left as they are.
+    void readPixel(const PIX* pix,
+                   int comps,
+                   bool divideByAlphaBias,
+                   float v[4]) const
+    {
+        for (int i = 0; i < comps; ++i) {
+            v[i] = finiteSampleToFloat<PIX, maxValue>(pix[i]);
+            if ( divideByAlphaBias && (i < 3) ) {
+                v[i] = clampToFloatRange(v[i] / _alphaBias[i]);
+            }
+        }
+    }
+
     void multiThreadProcessImages(const OfxRectI& procWindow, const OfxPointD& rs) OVERRIDE FINAL
     {
         unused(rs);
@@ -1018,245 +1627,19 @@ private:
         assert(!_cImg || _cImg->getPixelComponents() == ePixelComponentRGBA || _cImg->getPixelComponents() == ePixelComponentRGB);
         assert(!_bgImg || _bgImg->getPixelComponents() == ePixelComponentRGBA || _bgImg->getPixelComponents() == ePixelComponentRGB);
         //assert(_fgImg); // crashes with Nuke
-        const int fgComponents = _fgImg ? (_fgImg->getPixelComponents() == ePixelComponentRGBA ? 4 : 3) : 0;
-        const int pfgComponents = _pfgImg ? (_pfgImg->getPixelComponents() == ePixelComponentRGBA ? 4 : 3) : 0;
-        const int cComponents = _cImg ? (_cImg->getPixelComponents() == ePixelComponentRGBA ? 4 : 3) : 0;
-        const int bgComponents = _bgImg ? (_bgImg->getPixelComponents() == ePixelComponentRGBA ? 4 : 3) : 0;
-        float c[4] = {_color[0], _color[1], _color[2], 1.};
 
-        // first, handle the simple output modes (Source, Source Alpha, Inside Mask, Outside Mask)
-        if (_outputMode == eOutputModeSource) {
-            const Image *img = _pfgImg ? _pfgImg : _fgImg;
-            const int comps = _pfgImg ? pfgComponents : fgComponents;
-
-            for (int y = procWindow.y1; y < procWindow.y2; ++y) {
-                if ( _effect.abort() ) {
-                    break;
-                }
-
-                PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
-                assert(dstPix);
-
-                for (int x = procWindow.x1; x < procWindow.x2; ++x, dstPix += nComponents) {
-                    const PIX *pix = (const PIX *)  (img ? img->getPixelAddress(x, y) : 0 );
-                    if (!pix) {
-                        for (int i = 0; i < nComponents; ++i) {
-                            dstPix[i] = PIX();
-                        }
-                    } else {
-                        // non-finite float samples are made finite (see finiteSample)
-                        for (int i = 0; i < 3; ++i) {
-                            dstPix[i] = finiteSample<PIX, maxValue>(pix[i]);
-                        }
-                        if (nComponents == 4) {
-                            if (comps == 4) {
-                                dstPix[3] = finiteSample<PIX, maxValue>(pix[3]);
-                            } else {
-                                dstPix[3] = 1.;
-                            }
-                        }
-                    }
-                }
-            }
-
-            return;
-        } else if (_outputMode == eOutputModeSourceAlpha) {
-            const Image *img = _pfgImg ? _pfgImg : _fgImg;
-            const int comps = _pfgImg ? pfgComponents : fgComponents;
-
-            if (comps == 3) {
-                // no alpha
-                for (int y = procWindow.y1; y < procWindow.y2; ++y) {
-                    if ( _effect.abort() ) {
-                        break;
-                    }
-
-                    PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
-                    assert(dstPix);
-
-                    for (int x = procWindow.x1; x < procWindow.x2; ++x, dstPix += nComponents) {
-                        for (int i = 0; i < nComponents; ++i) {
-                            dstPix[i] = maxValue;
-                        }
-                    }
-                }
-            } else {
-                // src has alpha
-                assert(comps == 4);
-                for (int y = procWindow.y1; y < procWindow.y2; ++y) {
-                    if ( _effect.abort() ) {
-                        break;
-                    }
-
-                    PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
-                    assert(dstPix);
-
-                    for (int x = procWindow.x1; x < procWindow.x2; ++x, dstPix += nComponents) {
-                        const PIX *pix = (const PIX *)  (img ? img->getPixelAddress(x, y) : 0 );
-                        if (!pix) {
-                            for (int i = 0; i < nComponents; ++i) {
-                                dstPix[i] = PIX();
-                            }
-                        } else {
-                            for (int i = 0; i < 3; ++i) {
-                                dstPix[i] = finiteSample<PIX, maxValue>(pix[3]);
-                            }
-                            if (nComponents == 4) {
-                                dstPix[3] = 1.;
-                            }
-                        }
-                    }
-                }
-            }
-
-            return;
-        } else if (_outputMode == eOutputModeCleanPlate) {
-            if (!_cImg) {
-                for (int y = procWindow.y1; y < procWindow.y2; ++y) {
-                    if ( _effect.abort() ) {
-                        break;
-                    }
-
-                    PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
-                    assert(dstPix);
-
-                    for (int x = procWindow.x1; x < procWindow.x2; ++x, dstPix += nComponents) {
-                        for (int i = 0; i < nComponents; ++i) {
-                            dstPix[i] = floatToSample<PIX, maxValue>(c[i]);
-                        }
-                    }
-                }
-            } else {
-                const Image *img = _cImg;
-                const int comps = cComponents;
-
-                for (int y = procWindow.y1; y < procWindow.y2; ++y) {
-                    if ( _effect.abort() ) {
-                        break;
-                    }
-
-                    PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
-                    assert(dstPix);
-
-                    for (int x = procWindow.x1; x < procWindow.x2; ++x, dstPix += nComponents) {
-                        const PIX *pix = (const PIX *)  (img ? img->getPixelAddress(x, y) : 0 );
-                        if (!pix) {
-                            for (int i = 0; i < nComponents; ++i) {
-                                dstPix[i] = PIX();
-                            }
-                        } else {
-                            for (int i = 0; i < 3; ++i) {
-                                dstPix[i] = finiteSample<PIX, maxValue>(pix[i]);
-                            }
-                            if (nComponents == 4) {
-                                if (comps == 4) {
-                                    dstPix[3] = finiteSample<PIX, maxValue>(pix[3]);
-                                } else {
-                                    dstPix[3] = 1.;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            return;
-        } else if (_outputMode == eOutputModeInsideMask) {
-            const Image *img = _inMaskImg;
-
-            if (!img) {
-                // no alpha
-                for (int y = procWindow.y1; y < procWindow.y2; ++y) {
-                    if ( _effect.abort() ) {
-                        break;
-                    }
-
-                    PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
-                    assert(dstPix);
-
-                    for (int x = procWindow.x1; x < procWindow.x2; ++x, dstPix += nComponents) {
-                        for (int i = 0; i < nComponents; ++i) {
-                            dstPix[i] = PIX();
-                        }
-                    }
-                }
-            } else {
-                for (int y = procWindow.y1; y < procWindow.y2; ++y) {
-                    if ( _effect.abort() ) {
-                        break;
-                    }
-
-                    PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
-                    assert(dstPix);
-
-                    for (int x = procWindow.x1; x < procWindow.x2; ++x, dstPix += nComponents) {
-                        const PIX *pix = (const PIX *)  (img ? img->getPixelAddress(x, y) : 0 );
-                        if (!pix) {
-                            for (int i = 0; i < nComponents; ++i) {
-                                dstPix[i] = PIX();
-                            }
-                        } else {
-                            for (int i = 0; i < 3; ++i) {
-                                dstPix[i] = finiteSample<PIX, maxValue>(pix[0]);
-                            }
-                            if (nComponents == 4) {
-                                dstPix[3] = 1.;
-                            }
-                        }
-                    }
-                }
-            }
-
-            return;
-        } else if (_outputMode == eOutputModeOutsideMask) {
-            const Image *img = _outMaskImg;
-
-            if (!img) {
-                // no alpha
-                for (int y = procWindow.y1; y < procWindow.y2; ++y) {
-                    if ( _effect.abort() ) {
-                        break;
-                    }
-
-                    PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
-                    assert(dstPix);
-
-                    for (int x = procWindow.x1; x < procWindow.x2; ++x, dstPix += nComponents) {
-                        for (int i = 0; i < nComponents; ++i) {
-                            dstPix[i] = PIX();
-                        }
-                    }
-                }
-            } else {
-                for (int y = procWindow.y1; y < procWindow.y2; ++y) {
-                    if ( _effect.abort() ) {
-                        break;
-                    }
-
-                    PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
-                    assert(dstPix);
-
-                    for (int x = procWindow.x1; x < procWindow.x2; ++x, dstPix += nComponents) {
-                        const PIX *pix = (const PIX *)  (img ? img->getPixelAddress(x, y) : 0 );
-                        if (!pix) {
-                            for (int i = 0; i < nComponents; ++i) {
-                                dstPix[i] = PIX();
-                            }
-                        } else {
-                            for (int i = 0; i < 3; ++i) {
-                                dstPix[i] = finiteSample<PIX, maxValue>(pix[0]);
-                            }
-                            if (nComponents == 4) {
-                                dstPix[3] = 1.;
-                            }
-                        }
-                    }
-                }
-            }
-
+        // first, handle the simple output modes (Source, Source Alpha, Clean Plate, Inside Mask, Outside Mask)
+        if ( outputInput(procWindow) ) {
             return;
         }
 
+        const int fgComponents = componentCount(_fgImg);
+        const int pfgComponents = componentCount(_pfgImg);
+        const int cComponents = componentCount(_cImg);
+        const int bgComponents = componentCount(_bgImg);
+        // the screen colour: the Pick colour, or the last sample read from C (where C has no sample,
+        // the previous pixel's screen colour is kept)
+        float c[4] = {_color[0], _color[1], _color[2], 1.};
 
         for (int y = procWindow.y1; y < procWindow.y2; ++y) {
             if ( _effect.abort() ) {
@@ -1282,433 +1665,21 @@ private:
                 float bg[4] = {0., 0., 0., 1.};
                 float out[4] = {0., 0., 0., 1.};
 
-                // non-finite samples: NaN gives 0, +-inf gives +-FLT_MAX (see clampToFloatRange), and
-                // the divisions by the (positive) alpha bias are kept in the float range
                 if (fgPix) {
-                    for (int i = 0; i < fgComponents; ++i) {
-                        fg[i] = finiteSampleToFloat<PIX, maxValue>(fgPix[i]);
-                    }
+                    readPixel(fgPix, fgComponents, false, fg);
                 }
                 if (pfgPix) {
-                    for (int i = 0; i < pfgComponents; ++i) {
-                        pfg[i] = finiteSampleToFloat<PIX, maxValue>(pfgPix[i]);
-                        if (i < 3) {
-                            pfg[i] = clampToFloatRange(pfg[i] / _alphaBias[i]);
-                        }
-                    }
+                    readPixel(pfgPix, pfgComponents, true, pfg);
                 }
                 if (cPix && !_useColor) {
-                    for (int i = 0; i < cComponents; ++i) {
-                        c[i] = finiteSampleToFloat<PIX, maxValue>(cPix[i]);
-                        if (i < 3) {
-                            c[i] = clampToFloatRange(c[i] / _alphaBias[i]);
-                        }
-                    }
+                    readPixel(cPix, cComponents, true, c);
                 }
-
                 if ( bgPix && (_ubc || _ubl) ) {
-                    for (int i = 0; i < bgComponents; ++i) {
-                        bg[i] = finiteSampleToFloat<PIX, maxValue>(bgPix[i]);
-                    }
+                    readPixel(bgPix, bgComponents, false, bg);
                 }
 
-                float status[4] = {0., 0., 0., 1.}; // only used for status output
+                keyPixel(fg, pfg, c, bg, inMask, outMask, out);
 
-                float alpha = 0.;
-                // the matte used for the screen subtraction, and the one output (with Luminance Match)
-                float alphaKey = 0.;
-                if (_noKey) {
-                    alpha = alphaKey = fg[3];
-                } else {
-                    float key[3] = {pfg[0], pfg[1], pfg[2]};
-                    if (_autolevels) {
-                        autolevels(key);
-                    }
-                    if ( lumMatchOpaque() ) {
-                        alpha = alphaKey = 1.;
-                    } else {
-                        alpha = alphaKey = keyAlpha(key, c);
-                        if (_lmEnable) {
-                            alpha = keyAlpha(luminanceMatch(key, c).data(), c);
-                        }
-                    }
-                } // if (!_noKey)
-                // screen subtraction / despill, with the matte without Luminance Match (or the opaque matte
-                // of lumMatchOpaque(), which leaves Fg unchanged). It is also
-                // computed without screen subtraction (Screen Subtraction off), since RGBA Legal uses it
-                float despilled[3] = {fg[0], fg[1], fg[2]};
-                if (alphaKey < 1) {
-                    for (int i = 0; i < 3; ++i) {
-                        // (alphaKey - 1 is finite and nonzero, so this is finite or +-inf: in the float range)
-                        float v = clampToFloatRange(fg[i] + c[i] * _despillBias[i] * (alphaKey - 1.));
-                        despilled[i] = v < 0. ? 0 : v;
-                    }
-                }
-                for (int i = 0; i < 3; ++i) {
-                    out[i] = _ss ? despilled[i] : fg[i];
-                }
-                if (_rgbal && !_noKey) {
-                    // RGBA Legal: the alpha is at least the luminance of the screen-subtracted color, also
-                    // without screen subtraction (the output is then Fg times this alpha)
-                    alpha = (std::max)( alpha, luminanceFinite(_colorspace, _toXYZAbs, despilled) );
-                }
-                if (_outputMode == eOutputModeScreenMatte) {
-                    for (int i = 0; i < 3; ++i) {
-                        out[i] = alpha;
-                    }
-                    if (nComponents == 4) {
-                        out[3] = 1.;
-                    }
-                    goto FINISH;
-                }
-
-                if (alpha <= 0) {
-                    status[0] = status[1] = status[2] = 0.;
-                } else if (alpha >= 1.) {
-                    status[0] = status[1] = status[2] = 1.;
-                } else {
-                    status[0] = status[1] = status[2] = 0.5;
-                }
-
-
-                if (_clampAlpha) {
-                    if (alpha < 0.) {
-                        alpha = 0.;
-                    } else if (alpha > 1.) {
-                        alpha = 1.;
-                    }
-                }
-                ////////////////////////////////////////
-                // Screen Matte options
-
-                // the clip function is piecewise linear and continuous:
-                // 0. from 0 to screenClipMin
-                // 0. to 1. from screenClipMin to screenClipMax
-                // 1. from screenClipMax to 1.
-                float alphaClipped;
-                if (alpha <= _screenClipMin) {
-                    alphaClipped = 0.;
-                } else if (alpha >= _screenClipMax) {
-                    alphaClipped = 1.;
-                } else {
-                    alphaClipped = (alpha - _screenClipMin) / (_screenClipMax - _screenClipMin);
-                }
-
-                if (alphaClipped > alpha) {
-                    float diff = alphaClipped - alpha;
-                    // method 1
-                    status[1] += diff / 2.;
-                    // method 2
-                    //status[0] = diff;
-                    //status[1] = 1;
-                    //status[2] = diff;
-
-                    if (_outputMode == eOutputModePremultiplied ||
-                        _outputMode == eOutputModeUnpremultiplied ||
-                        _outputMode == eOutputModeComposite) {
-                        switch (_screenReplace) {
-                            case eReplaceNone:
-                                // do nothing
-                                break;
-
-                            case eReplaceSource:
-                                // (all finite: the sum is finite or +-inf, kept in the float range)
-                                for (int i = 0; i < 3; ++i) {
-                                    out[i] = clampToFloatRange(out[i] + fg[i] * diff);
-                                }
-                                break;
-
-                            case eReplaceHardColor:
-                                for (int i = 0; i < 3; ++i) {
-                                    out[i] = clampToFloatRange(out[i] + _screenReplaceColor[i] * diff);
-                                }
-                                break;
-
-                            case eReplaceSoftColor: {
-                                // match the luminance of fg
-                                // (the factors are kept in the float range: inf * 0 would give NaN)
-                                for (int i = 0; i < 3; ++i) {
-                                    out[i] = clampToFloatRange( out[i] + clampToFloatRange(_screenReplaceColor[i] * diff) * luminanceFinite(_colorspace, _toXYZAbs, fg) );
-                                }
-                                break;
-                            }
-                        }
-                    }
-                    alpha = alphaClipped;
-                } else if (alphaClipped < alpha) {
-                    assert(alpha > 0.);
-                    if (alphaClipped == 0.) {
-                        status[0] = 0.;
-                        status[1] = (alpha - alphaClipped) / 2.;
-                        status[2] = 0.;
-                    } else {
-                        status[0] = 0.5 - (alpha - alphaClipped) / 2.;
-                        status[1] = 0.5;
-                        status[2] = 0.5 - (alpha - alphaClipped) / 2.;
-                    }
-                    // re-premultiply output
-                    for (int i = 0; i < 3; ++i) {
-                        out[i] = clampToFloatRange(out[i] * alphaClipped / alpha); // no division by zero: alpha > 0
-                    }
-                    alpha = alphaClipped;
-                }
-
-                // nonadditive mix between the key generator and the garbage matte (outMask)
-                // outside mask has priority over inside mask, treat inside first
-                if ( (inMask > 0.) && (alpha < inMask) ) {
-                    float diff = inMask - alpha;
-                    // method 1
-                    status[2] += diff / 2.;
-                    // method 2
-                    //status[0] = diff;
-                    //status[1] = diff;
-                    //status[2] = 1;
-
-                    if (_outputMode == eOutputModePremultiplied ||
-                        _outputMode == eOutputModeUnpremultiplied ||
-                        _outputMode == eOutputModeComposite) {
-                        switch (_insideReplace) {
-                            case eReplaceNone:
-                                // do nothing
-                                break;
-
-                            case eReplaceSource:
-                                // (all finite: the sum is finite or +-inf, kept in the float range)
-                                for (int i = 0; i < 3; ++i) {
-                                    out[i] = clampToFloatRange(out[i] + fg[i] * diff);
-                                }
-                                break;
-
-                            case eReplaceHardColor:
-                                for (int i = 0; i < 3; ++i) {
-                                    out[i] = clampToFloatRange(out[i] + _insideReplaceColor[i] * diff);
-                                }
-                                break;
-
-                            case eReplaceSoftColor: {
-                                // match the luminance of fg
-                                // (the factors are kept in the float range: inf * 0 would give NaN)
-                                for (int i = 0; i < 3; ++i) {
-                                    out[i] = clampToFloatRange( out[i] + clampToFloatRange(_insideReplaceColor[i] * diff) * luminanceFinite(_colorspace, _toXYZAbs, fg) );
-                                }
-                                break;
-                            }
-                        }
-                    }
-                    alpha = inMask;
-                }
-
-                if ( (outMask > 0.) && (alpha > 1. - outMask) ) {
-                    assert(alpha > 0.);
-                    status[1] -= ( alpha - (1. - outMask) ) / 2.;
-                    status[2] -= ( alpha - (1. - outMask) ) / 2.;
-                    if (_outputMode == eOutputModePremultiplied ||
-                        _outputMode == eOutputModeUnpremultiplied ||
-                        _outputMode == eOutputModeComposite) {
-                        // re-premultiply output
-                        for (int i = 0; i < 3; ++i) {
-                            out[i] = out[i] * (1. - outMask) / alpha; // no division by zero: alpha > 0
-                        }
-                    }
-                    alpha = 1. - outMask;
-                }
-
-                if (_outputMode == eOutputModeStatus) {
-                    for (int i = 0; i < 4; ++i) {
-                        out[i] = status[i];
-                    }
-                    goto FINISH;
-                }
-                if (_outputMode == eOutputModeCombinedMatte) {
-                    for (int i = 0; i < 3; ++i) {
-                        out[i] = alpha;
-                    }
-                    if (nComponents == 4) {
-                        out[3] = 1.;
-                    }
-                    goto FINISH;
-                }
-                if (_outputMode == eOutputModeIntermediate) {
-                    for (int i = 0; i < 3; ++i) {
-                        out[i] = fg[i];
-                    }
-                    if (nComponents == 4) {
-                        out[3] = alpha;
-                    }
-                    goto FINISH;
-                }
-
-                if (!_ss) { // if no screen subtraction, just premult
-                    for (int i = 0; i < 3; ++i) {
-                        out[i] = clampToFloatRange(out[i] * alpha);
-                    }
-                }
-                out[3] = alpha;
-
-                // ubl, ubc
-                if (_ubl || _ubc) {
-                    // we use the CIE xyZ colorspace to separate luminance from chrominance
-                    float out_Y, out_x, out_y;
-                    // Convert to XYZ
-                    {
-                        float X, Y, Z, x, y, XYZ, invXYZ;
-                        // (bounded if the conversion could overflow, see conversionCantOverflow)
-                        float rgb[3];
-                        conversionInput(_toXYZAbs, out, kRGBConversionMax, rgb);
-                        const float r = rgb[0], g = rgb[1], b = rgb[2];
-                        switch (_colorspace) {
-                        case eColorspaceRec709:
-                        default:
-                            Color::rgb709_to_xyz(r, g, b, &X, &Y, &Z);
-                            break;
-
-                        case eColorspaceRec2020:
-                            Color::rgb2020_to_xyz(r, g, b, &X, &Y, &Z);
-                            break;
-
-                        case eColorspaceACESAP0:
-                            Color::rgbACESAP0_to_xyz(r, g, b, &X, &Y, &Z);
-                            break;
-
-                        case eColorspaceACESAP1:
-                            Color::rgbACESAP1_to_xyz(r, g, b, &X, &Y, &Z);
-                            break;
-                        }
-                        // (X, Y and Z are finite: the sum is finite or +-inf, and 1/XYZ may overflow)
-                        XYZ = X + Y + Z;
-                        invXYZ = XYZ <= 0 ? 0. : clampToFloatRange(1. / XYZ);
-                        // convert to xyY
-                        x = clampToFloatRange(X * invXYZ);
-                        y = clampToFloatRange(Y * invXYZ);
-
-                        //out_X = X;
-                        out_Y = Y;
-                        //out_Z = Z;
-                        out_x = x;
-                        out_y = y;
-                    }
-                    float bg_Y, bg_x, bg_y;
-                    {
-                        float X, Y, Z, x, y, XYZ, invXYZ;
-                        // (bounded if the conversion could overflow, see conversionCantOverflow)
-                        float rgb[3];
-                        conversionInput(_bgToXYZAbs, bg, kRGBConversionMax, rgb);
-                        const float r = rgb[0], g = rgb[1], b = rgb[2];
-                        // PIK 1.x: Bg was always converted from Rec. 709
-                        switch (_legacyColorspace ? eColorspaceRec709 : _colorspace) {
-                        case eColorspaceRec709:
-                        default:
-                            Color::rgb709_to_xyz(r, g, b, &X, &Y, &Z);
-                            break;
-
-                        case eColorspaceRec2020:
-                            Color::rgb2020_to_xyz(r, g, b, &X, &Y, &Z);
-                            break;
-
-                        case eColorspaceACESAP0:
-                            Color::rgbACESAP0_to_xyz(r, g, b, &X, &Y, &Z);
-                            break;
-
-                        case eColorspaceACESAP1:
-                            Color::rgbACESAP1_to_xyz(r, g, b, &X, &Y, &Z);
-                            break;
-                        }
-                        // (X, Y and Z are finite: the sum is finite or +-inf, and 1/XYZ may overflow)
-                        XYZ = X + Y + Z;
-                        invXYZ = XYZ <= 0 ? 0. : clampToFloatRange(1. / XYZ);
-                        // convert to xyY
-                        x = clampToFloatRange(X * invXYZ);
-                        y = clampToFloatRange(Y * invXYZ);
-
-                        //bg_X = X;
-                        bg_Y = Y;
-                        //bg_Z = Z;
-                        bg_x = x;
-                        bg_y = y;
-                    }
-
-                    // mix
-                    float a = (std::max)(0.f, out[3]);
-                    if ( _ubc && (bg_Y > 0.) ) {
-                        // (a may be above 1 without Clamp: each product is finite or +-inf, so the
-                        // second one is kept in the float range, so that the sum is never inf - inf)
-                        out_x = clampToFloatRange( a * out_x + clampToFloatRange( (1 - a) * bg_x ) );
-                        out_y = clampToFloatRange( a * out_y + clampToFloatRange( (1 - a) * bg_y ) );
-                        //out_X = a * out_X + (1 - a) * bg_X;
-                        //out_Z = a * out_Z + (1 - a) * bg_Z;
-                    }
-                    if (_ubl) {
-                        // magic number (to look like IBK, really)
-                        // (computed in double, where it is finite: in the float range)
-                        out_Y = clampToFloatRange( out_Y * (a * 1 + (1 - a) * 5.38845 * bg_Y) );
-                    }
-
-                    // convert to RGB
-                    {
-                        float Y = out_Y;
-                        //float X = out_X;
-                        //float Z = out_Z;
-                        // (X is finite or +-inf, Z is finite in double: in the float range)
-                        float X = (out_y == 0.) ? 0. : clampToFloatRange(out_x * Y / out_y);
-                        float Z = (out_y == 0.) ? 0. : clampToFloatRange( (1. - out_x - out_y) * Y / out_y );
-                        // bounded if the conversion could overflow (see conversionCantOverflow)
-                        {
-                            const float xyz[3] = {X, Y, Z};
-                            float xyzIn[3];
-                            conversionInput(_toRGBAbs, xyz, kXYZConversionMax, xyzIn);
-                            X = xyzIn[0];
-                            Y = xyzIn[1];
-                            Z = xyzIn[2];
-                        }
-
-                        switch (_colorspace) {
-                        case eColorspaceRec709:
-                        default:
-                            Color::xyz_to_rgb709(X, Y, Z, &out[0], &out[1], &out[2]);
-                            break;
-
-                        case eColorspaceRec2020:
-                            Color::xyz_to_rgb2020(X, Y, Z, &out[0], &out[1], &out[2]);
-                            break;
-
-                        case eColorspaceACESAP0:
-                            Color::xyz_to_rgbACESAP0(X, Y, Z, &out[0], &out[1], &out[2]);
-                            break;
-
-                        case eColorspaceACESAP1:
-                            Color::xyz_to_rgbACESAP1(X, Y, Z, &out[0], &out[1], &out[2]);
-                            break;
-                        }
-                    }
-                }
-
-                if (_outputMode == eOutputModeUnpremultiplied) {
-                    if (out[3] <= 0) {
-                        for (int i = 0; i < 3; ++i) {
-                            out[i] = 0;
-                        }
-                    } else {
-                        for (int i = 0; i < 3; ++i) {
-                            out[i] = clampToFloatRange(out[i] / out[3]);
-                        }
-                    }
-                    goto FINISH;
-                }
-
-                if (_outputMode == eOutputModeComposite) {
-                    if (out[3] <= 0) {
-                        for (int i = 0; i < 4; ++i) {
-                            out[i] = bg[i];
-                        }
-                    } else {
-                        // (all finite: the sum is finite or +-inf, kept in the float range)
-                        for (int i = 0; i < 4; ++i) {
-                            out[i] = clampToFloatRange(out[i] + bg[i] * (1 - out[3]));
-                        }
-                    }
-                    goto FINISH;
-                }
-FINISH:
                 for (int i = 0; i < nComponents; ++i) {
                     dstPix[i] = floatToSample<PIX, maxValue>(out[i]);
                 }

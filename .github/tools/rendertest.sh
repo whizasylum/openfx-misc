@@ -271,6 +271,21 @@ pfm("dsnoise.pfm", 128, 96, dsnoise)
 pfm("dsnoise.alpha.pfm", 128, 96,
     lambda x, y, c: 0.3 + 0.6 * y / 95. + 0.06 * (((x * 104729 + y * 7919) % 1013) / 1013. - 0.5), 1)
 pfm("dsmask.alpha.pfm", 128, 96, lambda x, y, c: x / 127., 1)
+# pikfg.pfm (and pikfg.alpha.pfm), pikc.pfm, pikbg.pfm: 64x48 PF for PIK, a bluescreen foreground with
+# a reddish subject (a disc of radius 14 at (32,24), soft over 4 pixels) and per-pixel variations,
+# its clean plate (the blue screen alone, with a vertical gradient) and a background (a diagonal
+# ramp); the alpha of pikfg is a horizontal ramp from 0 to 1 (Source Alpha, Add to Inside Mask)
+def pikc(x, y, c):
+    return (0.1, 0.2, 0.7)[c] + 0.1 * y / 47.
+def pikfg(x, y, c):
+    d = ((x - 32) ** 2 + (y - 24) ** 2) ** 0.5
+    a = min(1., max(0., (14. - d) / 4.))
+    subject = (0.8, 0.35, 0.25)[c] + 0.05 * (((x * 7919 + y * 104729 + c * 4099) % 101) / 101. - 0.5)
+    return a * subject + (1. - a) * pikc(x, y, c)
+pfm("pikfg.pfm", 64, 48, pikfg)
+pfm("pikfg.alpha.pfm", 64, 48, lambda x, y, c: x / 63., 1)
+pfm("pikc.pfm", 64, 48, pikc)
+pfm("pikbg.pfm", 64, 48, lambda x, y, c: (0.6, 0.4, 0.2)[c] * (x + y) / 110.)
 EOF2
 
 # check REPORT DEPTH EXPECT [CLIP=CRC32...]: check the --report JSON file of a
@@ -2946,8 +2961,62 @@ analysis linear wavelet Lab|float|nonconst|$_ds_rect useB3Spline=0 colorModel=1 
 analysis mask alpha|float|nonconst|$_ds_rect NatronOfxParamProcessA=1 -i AnalysisMask=file:dsnoise.pfm+dsmask.alpha.pfm -s analyzeNoiseLevels
 analysis source|float|nonconst|$_ds_rect -i AnalysisSource=file:dsnoise.pfm+dsmask.alpha.pfm -s analyzeNoiseLevels
 EOF
+# PIK, one case per stage, for .github/tools/crc-compare.sh, as DenoiseSharpen above: the output modes,
+# the screen types, the key options (weights, biases, Autolevels, Luminance Match), the screen matte clip
+# and its replace methods, the inside and outside masks, the inside replace methods, Source Alpha,
+# Screen Subtraction, Clamp, No Key, Use Bg Luminance and Chroma, version 1, an RGB Fg, and the filter
+# context. On pikfg.pfm (a reddish disc on a blue screen), pikc.pfm (its clean plate) and pikbg.pfm;
+# the checks are comps=RGBA, and the mean of a few cases (CHECK, the fourth field).
+_pik_in="Fg=file:pikfg.pfm+pikfg.alpha.pfm PFg=none C=file:pikc.pfm Bg=file:pikbg.pfm InM=none OutM=none"
+_pik_masks="-i InM=file:pikc.pfm+pikfg.alpha.pfm -i OutM=file:mergea.pfm+mergem.alpha.pfm"
+_pik_clip="screenClipMin=0.2 screenClipMax=0.8"
+while IFS='|' read -r _name _ctx _d _check _args; do
+    _in=$_pik_in
+    [ "$_ctx" = general ] || _in=${_in/Fg=/Source=}
+    tests+=("PIK stages $_name|net.sf.openfx.PIK|$_ctx|$_d|comps=RGBA${_check:++$_check}||$(_stage_inputs "$_in" "--frames 0 $_args")")
+done << EOF
+premultiplied|general|short float|mean=0.122,0.0565,0.0505,0.166+tol=0.002|
+source|general|short float||show=0
+source alpha|general|float|mean=0.5,0.5,0.5,1+tol=0.002|show=1
+source alpha RGB Fg|general|float|mean=1,1,1,1|--components rgba,rgb,alpha -i Fg=file:pikfg.pfm#rgb show=1
+clean plate pick|general|short float|mean=0.1,0.25,0.75,1+tol=0.002|show=2 screenType=2 color=0.1,0.25,0.75
+clean plate C disconnected|general|float|mean=0,0,0,0|-i C=none show=2
+screen matte|general|float|mean=0.166,0.166,0.166,1+tol=0.002|show=3 $_pik_clip
+inside mask|general|short float||show=4 $_pik_masks
+outside mask|general|short float||show=5 $_pik_masks
+inside mask disconnected|general|float|mean=0,0,0,0|show=4
+outside mask disconnected|general|float|mean=0,0,0,0|show=5
+combined matte|general|float||show=6 $_pik_masks $_pik_clip
+status|general|float||show=7 $_pik_masks $_pik_clip
+intermediate|general|float||show=8 $_pik_masks
+unpremultiplied|general|float||show=10 $_pik_masks $_pik_clip
+composite|general|float||show=11 $_pik_masks
+composite Bg luminance|general|float|mean=0.372,0.223,0.134,1+tol=0.002|show=11 ubl=1
+green screen|general|float||screenType=0 redWeight=0.8 blueGreenWeight=0.2
+pick|general|float||screenType=2 color=0.1,0.25,0.75
+biases|general|float||alphaBias=0.4,0.5,0.6 despillBiasIsAlphaBias=0 despillBias=0.6,0.5,0.4
+autolevels|general|float||autolevels=1
+autolevels overrides|general|float||autolevels=1 cyan=1 magenta=1
+luminance match|general|float||lmEnable=1 level=0.8 llEnable=1 luma=0.3
+screen replace source|general|float||$_pik_clip screenReplace=1
+screen replace hard color|general|float||$_pik_clip screenReplace=2 screenReplaceColor=0.9,0.5,0.1
+screen replace soft color|general|short float||$_pik_clip screenReplace=3 screenReplaceColor=0.9,0.5,0.1
+inside replace source|general|float||$_pik_masks insideReplace=1
+inside replace hard color|general|float||$_pik_masks insideReplace=2 insideReplaceColor=0.2,0.9,0.3
+inside replace soft color|general|float||$_pik_masks insideReplace=3 insideReplaceColor=0.2,0.9,0.3
+source alpha add to inside mask|general|float||sourceAlphaHandling=1
+no screen subtraction|general|float||ss=0 $_pik_masks $_pik_clip
+no clamp|general|float||clampAlpha=0 rgbal=0
+no key|general|float||noKey=1 $_pik_masks
+Bg luminance and chroma|general|float||ubl=1 ubc=1
+Bg chroma Rec.2020|general|float||ubc=1 colorspace=1
+PFg|general|float||-i PFg=file:pikbg.pfm
+version 1|general|float||-m 1 $_pik_masks $_pik_clip ubl=1
+RGB Fg|general|short float||--components rgba,rgb,alpha -i Fg=file:pikfg.pfm#rgb show=0
+filter context|filter|float||show=9
+EOF
 unset -f _stage_inputs
-unset _ds_in _ds_lock _ds_rect _name _d _check _args
+unset _ds_in _ds_lock _ds_rect _pik_in _pik_masks _pik_clip _name _ctx _d _check _args _in
 # Every Shadertoy preset (the "Load from Preset" choice, lib.sh's shadertoy_presets) compiles and
 # renders, with OpenGL, without NaN (hostDemo fails a float output with NaN): MergeOut and Color
 # Grid did not compile, Glitch A and B rendered NaN. A quarter-scale float frame 0 each, with a ramp
