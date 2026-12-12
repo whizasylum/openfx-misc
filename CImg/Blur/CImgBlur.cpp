@@ -1646,31 +1646,14 @@ reducedBlurFactor(FilterEnum filter,
     return (filter == eFilterGaussianFIR) ? erodeBlurQualityFactor(size, quality) : sampledQualityFactor(filter, size, quality);
 }
 
-// floor(a / b) for b > 0
-inline std::ptrdiff_t
-floorDiv(std::ptrdiff_t a,
-         std::ptrdiff_t b)
-{
-    return (a >= 0) ? a / b : -( (-a + b - 1) / b );
-}
-
-// ErodeBlur version 5 (#490): the FIR Gaussian blur of the given size along one axis, with the reduction
-// factor f (erodeBlurQualityFactor() for ErodeBlur). With f > 1, each line is reduced by averaging blocks of f pixels
-// (aligned on the multiples of f of the pixel coordinates, the pixels outside the source region
-// [rod0, rod1) repeating the nearest one), blurred by the FIR Gaussian of size/f (the reduced line repeating
-// its end values), then enlarged by linear interpolation: pixel X takes the reduced value at (X + 0.5)/f - 0.5,
-// the position of its centre in the reduced line, along both axes. origin is the pixel coordinate of the
-// first sample of the lines. Returns false if aborted() returned true.
-// Blur version 5 reads outside the source region otherwise: the nearest pixel is repeated before the
-// reduction, so that the reduced pixels outside the region have its value, not that of the last block
-// (eReducedBoundaryNearest), or these pixels are black (eReducedBoundaryBlack).
-enum ReducedBoundaryEnum
-{
-    eReducedBoundaryBlack = 0,
-    eReducedBoundaryNearest,
-    eReducedBoundaryNearestBlock, // ErodeBlur version 5
-};
-
+// ErodeBlur version 5 (#490), Blur version 5: the FIR Gaussian blur (or Blur's Box, Triangle or Quadratic
+// filter) of the given size along one axis, with the reduction factor f (erodeBlurQualityFactor() for
+// ErodeBlur). With f > 1, each line is reduced by averaging blocks of f pixels (aligned on the multiples of f
+// of the pixel coordinates), blurred by the filter of size size/f, then enlarged by linear interpolation:
+// pixel X takes the reduced value at the position of its centre, (X + 0.5)/f - 0.5, along both axes. Outside
+// the source region [rod0, rod1), the nearest pixel is repeated before the reduction (neumann), so that the
+// reduced pixels there have its value, or the pixels are black. origin is the pixel coordinate of the first
+// sample of the lines. Returns false if aborted() returned true.
 template <typename Aborted>
 bool
 erodeBlurAxis(cimg_library::CImg<cimgpix_t>& img,
@@ -1680,11 +1663,10 @@ erodeBlurAxis(cimg_library::CImg<cimgpix_t>& img,
               int origin,
               int rod0,
               int rod1,
-              ReducedBoundaryEnum boundary,
+              bool neumann,
               Aborted aborted,
               FilterEnum filter = eFilterGaussianFIR)
 {
-    const bool neumann = (boundary != eReducedBoundaryBlack);
     const bool fir = (filter == eFilterGaussianFIR);
     f = (std::max)(1, f);
     if (fir && f <= 1) {
@@ -1713,22 +1695,17 @@ erodeBlurAxis(cimg_library::CImg<cimgpix_t>& img,
     const std::ptrdiff_t i1 = (std::min)(n, static_cast<std::ptrdiff_t>(rod1) - origin) - 1;
     const std::ptrdiff_t iMin = (i0 <= i1) ? i0 : 0;
     const std::ptrdiff_t iMax = (i0 <= i1) ? i1 : n - 1;
-    // the reduced pixels of the source region
-    const std::ptrdiff_t lowMin = floorDiv(origin + iMin, f);
-    const std::ptrdiff_t lowMax = floorDiv(origin + iMax, f);
     // the position, in reduced pixels, of the sample i: that of its centre
     auto position = [&](std::ptrdiff_t i) -> double {
         const double X = static_cast<double>(origin + i);
 
         return (X + 0.5) / f - 0.5;
     };
-    auto clampLow = [&](std::ptrdiff_t k) -> std::ptrdiff_t {
-        return (boundary == eReducedBoundaryNearestBlock) ? (std::min)( (std::max)(k, lowMin), lowMax ) : k;
-    };
-    const std::ptrdiff_t kOut0 = clampLow( static_cast<std::ptrdiff_t>( std::floor( position(0) ) ) );
-    const std::ptrdiff_t kOut1 = clampLow( static_cast<std::ptrdiff_t>( std::floor( position(n - 1) ) ) + 1 );
-    const std::ptrdiff_t kNeed0 = clampLow(kOut0 - radius);
-    const std::ptrdiff_t kNeed1 = clampLow(kOut1 + radius);
+    // the reduced pixels that are enlarged, and those that their blur reads
+    const std::ptrdiff_t kOut0 = static_cast<std::ptrdiff_t>( std::floor( position(0) ) );
+    const std::ptrdiff_t kOut1 = static_cast<std::ptrdiff_t>( std::floor( position(n - 1) ) ) + 1;
+    const std::ptrdiff_t kNeed0 = kOut0 - radius;
+    const std::ptrdiff_t kNeed1 = kOut1 + radius;
     // the lines are processed in parallel (OpenMP, if enabled), by blocks, as in firGaussian(): with a Quality,
     // Blur's Box, Triangle and Quadratic also take this path at f = 1, on full-resolution lines. Each thread has
     // its own buffers, allocated here: an exception must not leave the parallel region.
@@ -1785,7 +1762,7 @@ erodeBlurAxis(cimg_library::CImg<cimgpix_t>& img,
                 for (std::ptrdiff_t k = kOut0; k <= kOut1; ++k) {
                     double v = kernel[0] * low[k - kNeed0];
                     for (int t = 1; t <= radius; ++t) {
-                        v += kernel[t] * (low[clampLow(k - t) - kNeed0] + low[clampLow(k + t) - kNeed0]);
+                        v += kernel[t] * (low[k - t - kNeed0] + low[k + t - kNeed0]);
                     }
                     blurred[k - kOut0] = v;
                 }
@@ -1793,8 +1770,8 @@ erodeBlurAxis(cimg_library::CImg<cimgpix_t>& img,
                     const double u = position(i);
                     const double k = std::floor(u);
                     const double frac = u - k;
-                    const std::ptrdiff_t k0 = clampLow( static_cast<std::ptrdiff_t>(k) );
-                    const std::ptrdiff_t k1 = clampLow(static_cast<std::ptrdiff_t>(k) + 1);
+                    const std::ptrdiff_t k0 = static_cast<std::ptrdiff_t>(k);
+                    const std::ptrdiff_t k1 = k0 + 1;
                     p[i * stride] = static_cast<cimgpix_t>( (1. - frac) * blurred[k0 - kOut0] + frac * blurred[k1 - kOut0] );
                 }
             }
@@ -2813,10 +2790,10 @@ public:
                                  !blurIsSkipped(params.filter, sx, params.orderX, sy, params.orderY, scale);
             const BlurResult blurred = _erodeBlurGaussian ?
                                        reducedBlur(args, erodeBlurQualityFactor(sx, params.erodeQuality), erodeBlurQualityFactor(sy, params.erodeQuality),
-                                                   eReducedBoundaryNearestBlock, sx, sy, x1, y1, cimg_blur) :
+                                                   true, sx, sy, x1, y1, cimg_blur) :
                                        reduced ?
                                        reducedBlur(args, blurQualityFactor(params, sx * scale), blurQualityFactor(params, sy * scale),
-                                                   params.boundary_i ? eReducedBoundaryNearest : eReducedBoundaryBlack, sx * scale, sy * scale, x1, y1, cimg_blur, params.filter) :
+                                                   (bool)params.boundary_i, sx * scale, sy * scale, x1, y1, cimg_blur, params.filter) :
                                        blur(params.filter,
                                 sx, params.orderX,
                                 sy, params.orderY,
@@ -3248,7 +3225,7 @@ public:
     BlurResult reducedBlur(const RenderArguments &args,
                          int fx,
                          int fy,
-                         ReducedBoundaryEnum boundary,
+                         bool neumann,
                          double sx,
                          double sy,
                          int x1,
@@ -3264,8 +3241,8 @@ public:
             Coords::toPixelEnclosing(_srcClip->getRegionOfDefinition(args.time), args.renderScale, _srcClip->getPixelAspectRatio(), &rod);
         }
         auto aborted = [this]() { return abort(); };
-        const bool done = erodeBlurAxis(img, sx, fx, Axis::eX, x1, rod.x1, rod.x2, boundary, aborted, filter) &&
-                          erodeBlurAxis(img, sy, fy, Axis::eY, y1, rod.y1, rod.y2, boundary, aborted, filter);
+        const bool done = erodeBlurAxis(img, sx, fx, Axis::eX, x1, rod.x1, rod.x2, neumann, aborted, filter) &&
+                          erodeBlurAxis(img, sy, fy, Axis::eY, y1, rod.y1, rod.y2, neumann, aborted, filter);
 
         return done ? BlurResult::eBlurred : BlurResult::eAborted;
     }

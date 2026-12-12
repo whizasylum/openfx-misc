@@ -4599,6 +4599,11 @@ CASES += [
                                                       "quality": 5}),
          ("eu.cimg.ErodeBlur", {"size": [4, 4], "quality": 5}),
          input="mask", channels="rgba", tolerance=1e-4),
+    # an odd factor (5) at Quality 4 (#565)
+    case("Erode (blur) size 9, Quality 4", ("Erode", {"size": 9,
+                                                      "quality": 4}),
+         ("eu.cimg.ErodeBlur", {"size": [9, 9], "quality": 4}),
+         input="mask", channels="rgba", tolerance=1e-4),
     case("Erode (blur) size -6, blur 0.3, Quality 4, square",
          ("Erode", {"size": -6, "blur": .3, "quality": 4}),
          ("eu.cimg.ErodeBlur", {"size": [-6, -6], "blur": .3,
@@ -7859,6 +7864,14 @@ KNOWN = {
         # sample centre clamped to the source nor a narrower cap)
         ("IDistort uv scale -1000", twin(89, 0.069)),
         ("IDistort uv scale 1100", twin(69, 0.064))],
+    # ErodeBlur size 9, Quality 4 (factor 5 along both axes): two columns
+    # (x = 26, 27: 64 of 1024 pixels) differ, by up to 0.374, the edge of
+    # ours about 0.6 pixel to the left. It differed already with the
+    # fitted factor, block clamp and half-pixel shift of the PR (factor 5
+    # too), and it does not come from the boundary: the reduced pixels
+    # outside the source now repeat its edge pixels, as the reference's.
+    # The twin allows those pixels, each within 0.38.
+    565: [("Erode (blur) size 9, Quality 4", twin(66, 0.38))],
     DOCUMENTED: [
         # Exposure with Black Point 1 and no exposure change (red, green and
         # blue 0): the reference outputs NaN in every processed channel (on
@@ -9224,4 +9237,5 @@ for _c in list(CASES):
 ISSUES = {
     318: 'Documented differences (intentional, from OFX, or accepted)',
     581: 'IDistort 3: UV Scale far outside the slider',
+    565: 'ErodeBlur: an edge is 0.6 px off at size 9, Quality 4',
 }
