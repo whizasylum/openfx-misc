@@ -2958,6 +2958,7 @@ scale 0.5|float|nonconst+notidentity|$_ds_lock --scale 0.5
 tile|float|nonconst+notidentity+tile|$_ds_lock --window 20,10,90,70
 RGB|float|comps=RGB+nonconst+notidentity|--components rgba,rgb,alpha $_ds_lock -i Source=file:dsnoise.pfm#rgb
 Alpha|float|comps=Alpha+nonconst+notidentity|$_ds_lock -i Source=file:dsnoise.pfm+dsnoise.alpha.pfm#alpha NatronOfxParamProcessA=1 alphaNoiseLevelHigh=0.03
+Alpha output noise R unchecked|float|comps=Alpha+nonconst+notidentity|$_ds_lock -i Source=file:dsnoise.pfm+dsnoise.alpha.pfm#alpha NatronOfxParamProcessR=0 NatronOfxParamProcessA=1 alphaNoiseLevelHigh=0.03 outputMode=1
 small image|float|nonconst+notidentity|colorModel=3 $_ds_lock -i Source=file:mergea.pfm+mergea.alpha.pfm NatronOfxParamProcessA=1 alphaNoiseLevelHigh=0.1
 analysis|float|nonconst|$_ds_rect -s analyzeNoiseLevels
 analysis linear wavelet Lab|float|nonconst|$_ds_rect useB3Spline=0 colorModel=1 -s analyzeNoiseLevels

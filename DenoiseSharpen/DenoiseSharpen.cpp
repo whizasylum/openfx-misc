@@ -150,6 +150,8 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              NaN/inf-safe premultiply (SupportExt #73, #79);
 //              a NaN Mask sample is outside the analysis mask, as a 0 sample (#220);
 //              with the R'G'B' or RGB color model and R unchecked, the blue channel is denoised (#323)
+//              with an Alpha image, the Noise and Sharpen outputs show the difference if A is checked
+//              (they followed R)
 // #271, in the current minor versions: a Fringe checkbox on the mask (off by default) applies the
 //      effect only at the edge of the mask
 // #271, in the current minor versions: an Invert checkbox next to (Un)premult (off by default)
@@ -2876,10 +2878,11 @@ DenoiseSharpenPlugin::writeOutput(const OfxRectI& procWindow,
 
             ofxsPremultMaskMixPix<PIX, nComponents, maxValue, true>(tmpPix, p.premult, p.premultChannel, p.premultInvert, x, y, srcPix, p.doMasking, mask, p.mix, p.maskInvert, dstPix, p.maskFringe);
             if ( (p.outputMode == eOutputModeNoise) || (p.outputMode == eOutputModeSharpen) ) {
-                // if Output=Noise or Output=Sharpen, the unchecked channels should be zero on output
+                // if Output=Noise or Output=Sharpen, the unchecked channels should be zero on output (the
+                // only channel of an Alpha image is A)
                 if (srcPix) {
                     for (int c = 0; c < nComponents; ++c) {
-                        dstPix[c] = p.process[c] ? (dstPix[c] - srcPix[c]) : 0;
+                        dstPix[c] = p.process[nComponents == 1 ? 3 : c] ? (dstPix[c] - srcPix[c]) : 0;
                     }
                 }
             } else {
