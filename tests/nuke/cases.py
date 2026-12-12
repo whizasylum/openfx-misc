@@ -4248,10 +4248,10 @@ CASES += [
          ("Blur", {"size": 4}),
          (CIMG + "CImgBlur", {"size": [4, 4], "boundary": "Nearest"}),
          input="ramp", channels="rgba", tolerance=2e-3),
-    # Quality (#543): above a size that depends on the filter and Quality, the
-    # image is reduced by an integer factor, blurred and enlarged (size 12
-    # with Quality 4: by 3 with the gaussian); under it, Box, Triangle and
-    # Quadratic are the continuous filter sampled at the pixels (size 5).
+    # Quality (#543): above a size of Quality pixels, the image is reduced by
+    # ceil(size / Quality), blurred and enlarged (size 12 with Quality 4: by
+    # 3; size 5: by 2); Box, Triangle and Quadratic are the continuous
+    # filters sampled at the pixels.
     # The reference crops its output to the format, which is the picture
     # here: Expand RoD is off, for the lines to end at the same pixel.
     case("Blur size 12, Quality 4, gaussian",
@@ -4301,8 +4301,7 @@ CASES += [
                               "expandRoD": 0, "filter": "FIR Gaussian", "boundary": "Nearest"}),
          input="ramp", channels="rgba", tolerance=1e-5),
     # the default Quality (15, as the reference's): Triangle sampled at the
-    # pixels (size 12: no reduction), and reduced by 2 (gaussian size 24,
-    # quadratic size 30) or 3 (box size 30)
+    # pixels (size 12: no reduction), and reduced by 2 (sizes 24 and 30)
     case("Blur size 12, default Quality, triangle",
          ("Blur", {"size": 12, "filter": "triangle"}),
          (CIMG + "CImgBlur", {"size": [12, 12], "expandRoD": 0,
@@ -9186,6 +9185,35 @@ KNOWN = {
         ("Erode (blur) size 12, source at 3,5", twin(34, 0.43)),
         ("Erode (blur) size -12, blur 0.5, Quality 15", twin(291, 0.076)),
         ("Erode (blur) size 4, Quality 5", twin(66, 0.3)),
+        # The reduction factor (#543). Ours is the one the Quality hint
+        # describes, ceil(size / Quality), the smallest that makes the
+        # filter no larger than Quality pixels on the reduced image. The
+        # reference's factors follow thresholds fitted to its output, which
+        # the first version of this PR had (for the FIR Gaussian, and for
+        # Box, Triangle and Quadratic), with q = Quality: FIR Gaussian, with
+        # R = floor(1.5 size): f = 1 + the number of k >= 1 such that
+        # 2R >= T(k), T(k) = 3qk + 2 for an even q; for an odd q, 3qk + 1
+        # (k = 1), 3qk (even k), 3qk - 1 (odd k >= 3). Box, Triangle,
+        # Quadratic: f = 1 + the number of k >= 1 such that v >= T(k),
+        # T(k) = uk + 1 (k = 1), uk (even k), uk - 1 (odd k >= 3), with Box:
+        # v = ceil(size), u = q made odd; Triangle: v = 2 (ceil(size) - 1),
+        # u = 2q - 1; Quadratic: v = 2 (ceil(1.5 size) - 1), u = 3q, less 1
+        # if even (v changes only just above the whole sizes, the whole
+        # thirds for Quadratic). Fitted on Quality 4, 5, 6, 9, 10 and 15,
+        # factors up to 8, sizes by steps of 0.25. Where they differ here:
+        # box size 5, Quality 4: 1 (reference) and 2 (ours); triangle and
+        # quadratic size 12, Quality 4: 4 and 3; box size 30, Quality 15: 3
+        # and 2. Measured with the reference's factor and the PR's other
+        # rules: 0.067, 0.0625, 0.063 and 0.017; at the fix (with the
+        # centred enlargement): box size 5: 348 of 1024 pixels, up to 0.02;
+        # the three others: all 1024 pixels differ, by up to 0.0625, 0.063
+        # and 0.0625. Twins: box size 5 allows its pixels past the
+        # tolerance, each within a bound (twin); the three others bound the
+        # value (value_twin).
+        ("Blur size 5, Quality 4, box", twin(352, 0.021)),
+        ("Blur size 12, Quality 4, triangle", value_twin(0.063)),
+        ("Blur size 12, Quality 4, quadratic", value_twin(0.064)),
+        ("Blur size 30, default Quality, box", value_twin(0.063)),
     ],
 }
 _BY_NAME = {_c["name"]: _c for _c in CASES}

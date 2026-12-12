@@ -337,10 +337,10 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 
 #define kParamErodeQuality "quality"
 #define kParamErodeQualityLabel "Quality"
-#define kParamErodeQualityHint "Above a blur width of about Quality pixels (twice the size), the blur is computed on the image reduced by an integer factor, then enlarged: lower values are faster and give a softer edge. The reduction factor grows by one for every Quality pixels of blur width."
+#define kParamErodeQualityHint "Above a blur width of Quality pixels (twice the size), the blur is computed on the image reduced by the smallest integer factor that makes it no wider than Quality pixels, then enlarged: lower values are faster and give a softer edge."
 #define kParamErodeQualityDefault 15
 // Blur version 5: the same parameter, for the FIR Gaussian, Box, Triangle and Quadratic filters
-#define kParamBlurQualityHint "With the FIR Gaussian, Box, Triangle and Quadratic filters, above a size of about Quality pixels, the blur is computed on the image reduced by an integer factor, then enlarged by linear interpolation: lower values are faster, and give a softer result. The reduction factor grows by one for every Quality pixels of size. At a reduced render scale, the factor comes from the scaled size. Above 0, Box, Triangle and Quadratic are also the continuous filter sampled at the pixels, at any size (Box: with partly covered end pixels; Quadratic: a quadratic B-spline). 0 never reduces the image, and keeps Box, Triangle and Quadratic made of box filters. The other filters and the derivatives ignore it."
+#define kParamBlurQualityHint "With the FIR Gaussian, Box, Triangle and Quadratic filters, above a size of Quality pixels, the blur is computed on the image reduced by the smallest integer factor that makes the size no larger than Quality pixels, then enlarged by linear interpolation: lower values are faster, and give a softer result. At a reduced render scale, the factor comes from the scaled size. Above 0, Box, Triangle and Quadratic are also the continuous filter sampled at the pixels, at any size (Box: with partly covered end pixels; Quadratic: a quadratic B-spline). 0 never reduces the image, and keeps Box, Triangle and Quadratic made of box filters. The other filters and the derivatives ignore it."
 #define kParamBlurQualityDefault 15
 
 #define kParamErodeBlur "blur"
@@ -1502,38 +1502,20 @@ erodeBlurGeometry(double sizeX,
     return g;
 }
 
-// ErodeBlur version 5 (#490): the integer factor by which a line is reduced before the FIR Gaussian blur of
-// the given size, for the given Quality (1: no reduction). It is 1 while the kernel radius
-// R = floor(1.5 size) is at most 1.5 Quality, and then grows by one each time 2R reaches 3 Quality k
-// (k = 1, 2...), give or take one: for an even Quality, 2R must exceed 3 Quality k + 1; for an odd Quality,
-// 2R must exceed 3 Quality k (k = 1), reach it (k even) or reach 3 Quality k - 1 (k odd, from 3). These give
-// the same factors as the tests/nuke reference.
+// ErodeBlur version 5 (#490), Blur version 5: the integer factor by which a line is reduced before the blur of
+// the given size (pixels: the FIR Gaussian's size, or the width of Blur's Box, Triangle or Quadratic filter),
+// for the given Quality (1: no reduction). It is the smallest one that makes the blur no larger than Quality
+// pixels on the reduced image: ceil(size / Quality), at least 1. A Quality of 0 or less never reduces.
 inline int
-erodeBlurQualityFactor(double size,
-                       int quality)
+reducedBlurFactor(double size,
+                  int quality)
 {
-    const long long q = (std::max)(1, quality);
-    const long long twiceRadius = 2LL * firGaussianRadius(size);
-    // the factors below kStart are passed: 2R >= 3 q (kStart + 2) > every threshold of k < kStart
-    const long long kStart = (std::max)(1LL, twiceRadius / (3 * q) - 2);
-    long long f = kStart;
-    for (long long k = kStart; ; ++k) {
-        const long long n = 3 * q * k;
-        long long threshold;
-        if (q % 2 == 0) {
-            threshold = n + 2;
-        } else if (k == 1) {
-            threshold = n + 1;
-        } else {
-            threshold = (k % 2 == 0) ? n : n - 1;
-        }
-        if (twiceRadius < threshold) {
-            break;
-        }
-        f = k + 1;
+    if ( quality <= 0 || !(size > quality) ) { // also for NaN
+        return 1;
     }
+    const double f = std::ceil(size / quality);
 
-    return static_cast<int>( (std::min)(f, static_cast<long long>(kFirGaussianMaxRadius)) );
+    return static_cast<int>( (std::min)( f, static_cast<double>(kFirGaussianMaxRadius) ) );
 }
 
 // Blur version 5: the half kernel w(0..radius) of the Box, Triangle or Quadratic filter of the given size
@@ -1594,66 +1576,14 @@ makeSampledKernel(FilterEnum filter,
     return kernel;
 }
 
-// Blur version 5: erodeBlurQualityFactor() for the Box, Triangle and Quadratic filters. The same steps, on
-// another length v and with another unit u: the factor grows by one each time v reaches u k, give or take one
-// (u is odd for these filters). Box: v = ceil(size), u = Quality made odd. Triangle: v = 2 (ceil(size) - 1),
-// u = 2 Quality - 1. Quadratic: v = 2 (ceil(1.5 size) - 1), u = 3 Quality, less one if that is even.
-// v only changes just above the whole sizes (the whole thirds for Quadratic): size 5 and size 5.25 do not
-// have the same factor. These give the factors of the tests/nuke reference (Quality 4, 5, 6, 9, 10 and 15,
-// factors up to 8, sizes by steps of 0.25).
-inline int
-sampledQualityFactor(FilterEnum filter,
-                     double size,
-                     int quality)
-{
-    if ( !(size > 1.) ) {
-        return 1;
-    }
-    const long long q = (std::max)(1, quality);
-    const double sz = (std::min)(size, static_cast<double>(kFirGaussianMaxRadius) / 2);
-    long long v, u;
-    if (filter == eFilterBox) {
-        v = static_cast<long long>( std::ceil(sz) );
-        u = q | 1;
-    } else if (filter == eFilterTriangle) {
-        v = 2 * (static_cast<long long>( std::ceil(sz) ) - 1);
-        u = 2 * q - 1;
-    } else {
-        v = 2 * (static_cast<long long>( std::ceil(1.5 * sz) ) - 1);
-        u = (3 * q) % 2 ? 3 * q : 3 * q - 1;
-    }
-    const long long kStart = (std::max)(1LL, v / u - 2);
-    long long f = kStart;
-    for (long long k = kStart; ; ++k) {
-        const long long n = u * k;
-        const long long threshold = (k == 1) ? n + 1 : ( (k % 2 == 0) ? n : n - 1 );
-        if (v < threshold) {
-            break;
-        }
-        f = k + 1;
-    }
-
-    return static_cast<int>( (std::min)(f, static_cast<long long>(kFirGaussianMaxRadius)) );
-}
-
-// The reduction factor of the blur of the given size along one axis, with the Quality: erodeBlurQualityFactor()
-// for the FIR Gaussian, sampledQualityFactor() for Box, Triangle and Quadratic
-inline int
-reducedBlurFactor(FilterEnum filter,
-                  double size,
-                  int quality)
-{
-    return (filter == eFilterGaussianFIR) ? erodeBlurQualityFactor(size, quality) : sampledQualityFactor(filter, size, quality);
-}
-
 // ErodeBlur version 5 (#490), Blur version 5: the FIR Gaussian blur (or Blur's Box, Triangle or Quadratic
-// filter) of the given size along one axis, with the reduction factor f (erodeBlurQualityFactor() for
-// ErodeBlur). With f > 1, each line is reduced by averaging blocks of f pixels (aligned on the multiples of f
-// of the pixel coordinates), blurred by the filter of size size/f, then enlarged by linear interpolation:
-// pixel X takes the reduced value at the position of its centre, (X + 0.5)/f - 0.5, along both axes. Outside
-// the source region [rod0, rod1), the nearest pixel is repeated before the reduction (neumann), so that the
-// reduced pixels there have its value, or the pixels are black. origin is the pixel coordinate of the first
-// sample of the lines. Returns false if aborted() returned true.
+// filter) of the given size along one axis, with the reduction factor f (reducedBlurFactor()). With f > 1,
+// each line is reduced by averaging blocks of f pixels (aligned on the multiples of f of the pixel
+// coordinates), blurred by the filter of size size/f, then enlarged by linear interpolation: pixel X takes the
+// reduced value at the position of its centre, (X + 0.5)/f - 0.5, along both axes. Outside the source region
+// [rod0, rod1), the nearest pixel is repeated before the reduction (neumann), so that the reduced pixels there
+// have its value, or the pixels are black. origin is the pixel coordinate of the first sample of the lines.
+// Returns false if aborted() returned true.
 template <typename Aborted>
 bool
 erodeBlurAxis(cimg_library::CImg<cimgpix_t>& img,
@@ -2789,7 +2719,7 @@ public:
             const bool reduced = usesQuality(params) && (sx > 0. || sy > 0.) &&
                                  !blurIsSkipped(params.filter, sx, params.orderX, sy, params.orderY, scale);
             const BlurResult blurred = _erodeBlurGaussian ?
-                                       reducedBlur(args, erodeBlurQualityFactor(sx, params.erodeQuality), erodeBlurQualityFactor(sy, params.erodeQuality),
+                                       reducedBlur(args, reducedBlurFactor(sx, params.erodeQuality), reducedBlurFactor(sy, params.erodeQuality),
                                                    true, sx, sy, x1, y1, cimg_blur) :
                                        reduced ?
                                        reducedBlur(args, blurQualityFactor(params, sx * scale), blurQualityFactor(params, sy * scale),
@@ -3125,7 +3055,7 @@ public:
     static int blurQualityFactor(const CImgBlurParams& params,
                                  double s)
     {
-        return usesQuality(params) ? reducedBlurFactor(params.filter, s, params.quality) : 1;
+        return usesQuality(params) ? reducedBlurFactor(s, params.quality) : 1;
     }
 
     // Blur version 5: the pixels that the blur on an image reduced by f (see Quality) reads or writes beyond
@@ -3159,7 +3089,7 @@ public:
         if ( !(s > 0.) ) {
             return 0;
         }
-        const double f = erodeBlurQualityFactor(s, params.erodeQuality);
+        const double f = reducedBlurFactor(s, params.erodeQuality);
         const double margin = (std::max)( 3., std::ceil(s * 1.5) ) + ( (f > 1.) ? 2. * f + 1. : 0. );
 
         // clamped, so that an absurd size cannot overflow the int conversion

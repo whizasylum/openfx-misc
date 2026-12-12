@@ -2002,7 +2002,7 @@ tests=(
     "CImgBlur FIR tile|net.sf.cimg.CImgBlur|filter|float|nonconst+tile||-i Source=checker:8 -i Mask=none size=5,5 expandRoD=0 --frames 0 --window 100,100,300,250"
     "CImgBlur FIR tile derivatives|net.sf.cimg.CImgBlur|filter|float|nonconst+tile||-i Source=checker:8 -i Mask=none size=4,4 orderX=1 orderY=2 expandRoD=0 --frames 0 --window 100,100,300,250"
     # Quality: with a Quality, Box, Triangle and Quadratic (filter=2, 3, 4) are blurred on the image reduced by
-    # an integer factor (5 at size 40, Quality 5; 6, even, at size 24, Quality 4), which reads two reduced pixels
+    # an integer factor (8 at size 40, Quality 5; 6 at size 24, Quality 4), which reads two reduced pixels
     # more than the kernel: a tile must match the full render, also near the edges of an expanded RoD, with the
     # Nearest boundary, and at render scale 1/2
     "CImgBlur Box Quality tile|net.sf.cimg.CImgBlur|filter|float|nonconst+tile||-i Source=checker:8 -i Mask=none size=40,40 filter=2 quality=5 expandRoD=0 --frames 0 --window 100,100,300,250"
