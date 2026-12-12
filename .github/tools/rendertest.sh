@@ -2548,6 +2548,10 @@ tests=(
     # the impulse moves to the pixel above, and its own pixel gets nothing (the weights do not underflow)
     "VectorBlur gaussian of a short far segment|net.sf.openfx.VectorBlur|general|float|tol=1e-6+mean=1,1,1,1||-i Source=file:kimpulse.pfm -i UV=none -i Mask=none uvOffset=0,0.01 shutterOffset=70 motionFalloff=0.08 motionAmount=1,1 --frames 0 --window 32,33,33,34"
     "VectorBlur gaussian of a short far segment, its pixel|net.sf.openfx.VectorBlur|general|float|tol=1e-6+mean=0,0,0,1||-i Source=file:kimpulse.pfm -i UV=none -i Mask=none uvOffset=0,0.01 shutterOffset=70 motionFalloff=0.08 motionAmount=1,1 --frames 0 --window 32,32,33,33"
+    # a gaussian of no width: a segment of 1e-8 pixel (deviation 4e-10 pixel) puts all its weight, 1, on the pixel
+    # at its middle, 2 pixels along x and 1 along y (the slope 0.5), here without Normalize
+    "VectorBlur gaussian of no width|net.sf.openfx.VectorBlur|general|float|tol=1e-6+mean=1,1,1,1||-i Source=file:kimpulse.pfm -i UV=none -i Mask=none uvOffset=1e-8,0.5e-8 shutterOffset=2e8 motionFalloff=0.08 motionAmount=1,1 normalize=0 --frames 0 --window 34,33,35,34"
+    "VectorBlur gaussian of no width, its pixel|net.sf.openfx.VectorBlur|general|float|tol=1e-6+mean=0,0,0,1||-i Source=file:kimpulse.pfm -i UV=none -i Mask=none uvOffset=1e-8,0.5e-8 shutterOffset=2e8 motionFalloff=0.08 motionAmount=1,1 normalize=0 --frames 0 --window 32,32,33,33"
     # FrameBlend Min/Max where no frame is used (FgM > 0 everywhere): 0 (it was +-infinity)
     "FrameBlend Min no frame|net.sf.openfx.FrameBlend|filter|*|mean=0,0,0,0||-i Source=solid:0.5,0.5,0.5,1 -i FgM=solid:1,1,1,1 -i Mask=none operation=Min"
     # Product where no frame is used: the initial value, white (it was almost black on byte and short images, issue #335)

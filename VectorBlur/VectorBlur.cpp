@@ -25,6 +25,7 @@
 #include <cfloat> // DBL_MAX, FLT_MAX
 #include <cstdint>
 #include <algorithm>
+#include <array>
 #include <map>
 #include <memory>
 #include <string>
@@ -333,21 +334,32 @@ struct VectorBlurSettings
     {
     }
 
-    // the axis that the vector (u, v) follows most, and where its segment starts and ends along it (m0 <= m1),
-    // from the pixel
-    void segment(double u,
-                 double v,
-                 double start,
-                 bool* alongX,
-                 double* m0,
-                 double* m1) const
+    // The segment that a vector draws, along the axis the vector follows most: from the pixel, it covers m0 to m1
+    // along that axis (m0 <= m1, both within the reach), and it moves by slope pixels along the other axis per pixel
+    // along the main one (|slope| <= 1).
+    struct Segment
     {
-        *alongX = !(std::abs(u) < std::abs(v));
-        const double along = *alongX ? u : v;
+        bool alongX;
+        double m0, m1;
+        double slope;
+    };
+
+    // the segment of the vector (u, v) (already scaled) that starts at start (in vectors, from the pixel: Shutter
+    // Offset) and is one vector long
+    Segment segment(double u,
+                    double v,
+                    double start) const
+    {
+        Segment seg;
+        seg.alongX = !(std::abs(u) < std::abs(v));
+        const double along = seg.alongX ? u : v;
         const double e0 = start * along;
         const double e1 = (start + 1.) * along;
-        *m0 = (std::max)( (std::min)(e0, e1), (double)-reach );
-        *m1 = (std::min)( (std::max)(e0, e1), (double)reach );
+        seg.m0 = (std::max)( (std::min)(e0, e1), (double)-reach );
+        seg.m1 = (std::min)( (std::max)(e0, e1), (double)reach );
+        seg.slope = (along != 0.) ? (seg.alongX ? v : u) / along : 0.;
+
+        return seg;
     }
 
     // the pixels of the segment of the vector (u, v) (already scaled), with weights that sum to 1
@@ -358,7 +370,9 @@ struct VectorBlurSettings
         tapsFrom(u, v, offset, gaussian, out);
     }
 
-    // the same, for a segment that starts at start (in vectors, from the pixel), with gaussian weights or not
+    // The same, for a segment that starts at start (in vectors, from the pixel), with gaussian weights or not.
+    // Each pixel the segment crosses weighs by the length of the segment in it (see forEachCoveredPixel), times the
+    // gaussian if there is one; the weights then sum to 1. A segment of no length is the pixel itself.
     void tapsFrom(double u,
                   double v,
                   double start,
@@ -366,86 +380,28 @@ struct VectorBlurSettings
                   std::vector<VectorTap>& out) const
     {
         out.clear();
-        // the vector follows the axis alongX most (m0..m1 along it), the other one changes by slope
-        bool alongX;
-        double m0, m1;
-        segment(u, v, start, &alongX, &m0, &m1);
-        const double along = alongX ? u : v;
-        const double slope = (along != 0.) ? (alongX ? v : u) / along : 0.;
-        const double length = m1 - m0;
-        double sum = 0.;
+        const Segment seg = segment(u, v, start);
+        const double length = seg.m1 - seg.m0;
         if (length > 1e-9) {
-            const double c = 0.5 * (m0 + m1);
-            const double cOther = slope * c;
-            const double sigma = falloff * 0.5 * length * std::sqrt(1. + slope * slope);
-            const double g = (gaussian && sigma > 1e-9) ? -0.5 / (sigma * sigma) : 0.;
-            const bool point = gaussian && !(sigma > 1e-9);
-            const int k0 = (int)std::floor(m0 + 0.5);
-            const int k1 = (int)std::ceil(m1 - 0.5);
-            if (point) {
-                // a gaussian of no width: the pixel at the middle of the segment
-                const int k = (int)std::floor(c + 0.5);
-                const int j = (int)std::floor(slope * k + 0.5);
-                const VectorTap t = { alongX ? k : j, alongX ? j : k, 1. };
-                out.push_back(t);
+            const double sigma = falloff * 0.5 * length * std::sqrt(1. + seg.slope * seg.slope);
+            if ( gaussian && !(sigma > 1e-9) ) {
+                // a gaussian of no width (a segment too short for its deviation to be above 1e-9 pixel): its
+                // weight is all on one pixel
+                out.push_back( middleTap(seg) );
 
                 return;
             }
-            for (int k = k0; k <= k1; ++k) {
-                // the length of the segment in the pixel k of the axis
-                const double cover = (std::min)(m1, k + 0.5) - (std::max)(m0, k - 0.5);
-                if ( !(cover > 0.) ) {
-                    continue;
-                }
-                const double other = slope * k;
-                const double j0 = std::floor(other);
-                const double f = other - j0;
-                for (int i = 0; i < 2; ++i) {
-                    double w = cover * (i == 0 ? 1. - f : f);
-                    if ( !(w > 0.) ) {
-                        continue;
-                    }
-                    const double j = j0 + i;
-                    const VectorTap t = { alongX ? k : (int)j, alongX ? (int)j : k, w };
+            forEachCoveredPixel(seg, [&out](int dx, int dy, double w) {
+                if (w > 0.) {
+                    const VectorTap t = {dx, dy, w};
                     out.push_back(t);
                 }
-            }
-            // the gaussian, relative to its largest value on the taps: it does not underflow when the segment is
-            // short and far from the pixel
-            auto exponent = [&](const VectorTap& t) -> double {
-                const double k = alongX ? t.dx : t.dy;
-                const double j = alongX ? t.dy : t.dx;
-
-                return g * ( (k - c) * (k - c) + (j - cOther) * (j - cOther) );
-            };
-            double top = -DBL_MAX;
+            });
             if (gaussian) {
-                for (std::size_t i = 0; i < out.size(); ++i) {
-                    top = (std::max)( top, exponent(out[i]) );
-                }
-            }
-            for (std::size_t i = 0; i < out.size(); ++i) {
-                if (gaussian) {
-                    out[i].w *= std::exp(exponent(out[i]) - top);
-                }
-                sum += out[i].w;
+                weighByGaussian(seg, sigma, out);
             }
         }
-        if ( !(sum > 0.) ) {
-            out.clear();
-            const VectorTap t = {0, 0, 1.};
-            out.push_back(t);
-
-            return;
-        }
-        for (std::size_t i = 0; i < out.size(); ++i) {
-            out[i].w /= sum;
-        }
-        if (gaussian) {
-            // the far tails of the gaussian weigh nothing
-            out.erase( std::remove_if( out.begin(), out.end(), [](const VectorTap& t) { return t.w < kMinGaussianWeight; } ),
-                       out.end() );
-        }
+        normalizeTaps(gaussian, out);
     }
 
     // Blur UV Linear: the pixels of the segment of the vector (u, v) (already scaled) that Shutter Offset gives
@@ -460,15 +416,11 @@ struct VectorBlurSettings
                     std::vector<VectorTap>& out) const
     {
         out.clear();
-        bool alongX;
-        double m0, m1;
-        segment(u, v, offset, &alongX, &m0, &m1);
-        if (m1 - m0 < 1.) {
-            m0 = -0.5;
-            m1 = 0.5;
+        Segment seg = segment(u, v, offset);
+        if (seg.m1 - seg.m0 < 1.) {
+            seg.m0 = -0.5;
+            seg.m1 = 0.5;
         }
-        const double along = alongX ? u : v;
-        const double slope = (along != 0.) ? (alongX ? v : u) / along : 0.;
         // the distance from the pixel to the far end of the segment
         const double reachEnd = (std::max)( std::abs(offset), std::abs(offset + 1.) ) * std::sqrt(u * u + v * v);
         if ( !(reachEnd > 1e-9) ) {
@@ -477,27 +429,99 @@ struct VectorBlurSettings
 
             return;
         }
-        const int k0 = (int)std::floor(m0 + 0.5);
-        const int k1 = (int)std::ceil(m1 - 0.5);
+        forEachCoveredPixel(seg, [&out, reachEnd](int dx, int dy, double w) {
+            const double tent = 1. - std::sqrt( (double)dx * dx + (double)dy * dy ) / reachEnd;
+            const double wTent = w * tent;
+            if (wTent > 0.) {
+                const VectorTap t = {dx, dy, wTent};
+                out.push_back(t);
+            }
+        });
+    }
+
+private:
+    // Calls tap(dx, dy, w) for the pixels that the segment crosses, in order along its main axis. In the pixel k of
+    // that axis, the segment is cover long; on the other axis it is at slope * k, between two pixels, which share
+    // cover by how close each is (w may be 0 for one of them).
+    template <class TapFunction>
+    static void forEachCoveredPixel(const Segment& seg,
+                                    TapFunction tap)
+    {
+        const int k0 = (int)std::floor(seg.m0 + 0.5);
+        const int k1 = (int)std::ceil(seg.m1 - 0.5);
         for (int k = k0; k <= k1; ++k) {
-            const double cover = (std::min)(m1, k + 0.5) - (std::max)(m0, k - 0.5);
+            const double cover = (std::min)(seg.m1, k + 0.5) - (std::max)(seg.m0, k - 0.5);
             if ( !(cover > 0.) ) {
                 continue;
             }
-            const double other = slope * k;
+            const double other = seg.slope * k;
             const double j0 = std::floor(other);
             const double f = other - j0;
             for (int i = 0; i < 2; ++i) {
                 const int j = (int)j0 + i;
-                const int dx = alongX ? k : j;
-                const int dy = alongX ? j : k;
-                const double tent = 1. - std::sqrt( (double)dx * dx + (double)dy * dy ) / reachEnd;
-                const double w = cover * (i == 0 ? 1. - f : f) * tent;
-                if (w > 0.) {
-                    const VectorTap t = {dx, dy, w};
-                    out.push_back(t);
-                }
+                tap(seg.alongX ? k : j, seg.alongX ? j : k, cover * (i == 0 ? 1. - f : f));
             }
+        }
+    }
+
+    // a gaussian of no width: the pixel at the middle of the segment
+    static VectorTap middleTap(const Segment& seg)
+    {
+        const double c = 0.5 * (seg.m0 + seg.m1);
+        const int k = (int)std::floor(c + 0.5);
+        const int j = (int)std::floor(seg.slope * k + 0.5);
+        const VectorTap t = { seg.alongX ? k : j, seg.alongX ? j : k, 1. };
+
+        return t;
+    }
+
+    // Motion Falloff: each tap is multiplied by a gaussian of standard deviation sigma (in pixels along the
+    // segment) centred on the middle of the segment. The gaussian is taken relative to its largest value on the
+    // taps, so that it does not underflow when the segment is short and far from the pixel.
+    static void weighByGaussian(const Segment& seg,
+                                double sigma,
+                                std::vector<VectorTap>& taps)
+    {
+        const double c = 0.5 * (seg.m0 + seg.m1);
+        const double cOther = seg.slope * c;
+        const double g = -0.5 / (sigma * sigma);
+        auto exponent = [&](const VectorTap& t) -> double {
+            const double k = seg.alongX ? t.dx : t.dy;
+            const double j = seg.alongX ? t.dy : t.dx;
+
+            return g * ( (k - c) * (k - c) + (j - cOther) * (j - cOther) );
+        };
+        double top = -DBL_MAX;
+        for (std::size_t i = 0; i < taps.size(); ++i) {
+            top = (std::max)( top, exponent(taps[i]) );
+        }
+        for (std::size_t i = 0; i < taps.size(); ++i) {
+            taps[i].w *= std::exp(exponent(taps[i]) - top);
+        }
+    }
+
+    // The weights are divided by their sum, so that a moving pixel keeps its total weight 1; without any weight,
+    // the pixel stays where it is. The far tails of a gaussian weigh nothing and are left out.
+    static void normalizeTaps(bool gaussian,
+                              std::vector<VectorTap>& taps)
+    {
+        double sum = 0.;
+        for (std::size_t i = 0; i < taps.size(); ++i) {
+            sum += taps[i].w;
+        }
+        if ( !(sum > 0.) ) {
+            taps.clear();
+            const VectorTap t = {0, 0, 1.};
+            taps.push_back(t);
+
+            return;
+        }
+        for (std::size_t i = 0; i < taps.size(); ++i) {
+            taps[i].w /= sum;
+        }
+        if (gaussian) {
+            taps.erase( std::remove_if( taps.begin(), taps.end(), [](const VectorTap& t) { return t.w < kMinGaussianWeight; } ),
+                        taps.end() );
         }
     }
 };
@@ -619,8 +643,9 @@ public:
     }
 
 protected:
-    // how far up and down the segments of the Source go, so that each band of rows (one per thread)
-    // only reads the rows of the Source that may reach it
+    // Runs once per render call, before the threads: Blur UV blurs the vectors of the whole Source (each band of
+    // rows needs the blurred vectors of rows that other bands own), and the blur measures how far up and down the
+    // segments go.
     void preProcess() OVERRIDE FINAL
     {
         _reachDown = _reachUp = 0;
@@ -634,9 +659,22 @@ protected:
         if (_s.blurUV != eBlurUVNone) {
             blurVectors(b);
         }
-        if (_s.outputUVs) {
-            return;
+        if (!_s.outputUVs) {
+            measureRowReach(b);
         }
+    }
+
+    // How far a segment may reach beyond the pixels it covers: one pixel, because the other axis is shared
+    // between two pixels, and one more for the 3 by 3 spread of Soft Lines.
+    int reachMargin() const
+    {
+        return _s.softLines ? 3 : 2;
+    }
+
+    // how far up and down the segments of the pixels of b go, so that each band of rows (one per thread) only
+    // reads the rows of the Source that may reach it
+    void measureRowReach(const OfxRectI& b)
+    {
         const double t0 = _s.offset;
         const double t1 = t0 + 1.;
         double lo = 0., hi = 0.;
@@ -648,8 +686,7 @@ protected:
                 hi = (std::max)( hi, (std::max)(t0 * v, t1 * v) );
             }
         }
-        // one pixel more: the other axis is shared between two pixels (and one more for Soft Lines)
-        const int margin = _s.softLines ? 3 : 2;
+        const int margin = reachMargin();
         _reachDown = (int)std::floor( (std::max)(lo, (double)-_s.reach) ) - margin;
         _reachUp = (int)std::ceil( (std::min)(hi, (double)_s.reach) ) + margin;
     }
@@ -662,8 +699,9 @@ protected:
         return (std::size_t)(y - b.y1) * (std::size_t)(b.x2 - b.x1) + (std::size_t)(x - b.x1);
     }
 
-    // the vector of the pixel (x, y) of the UV input, plus UV Offset, before Motion Amount, divided by its alpha,
-    // or 0 where the alpha is 0 or below. Finite, and within the range of floats.
+    // The vector of the pixel (x, y) of the UV input, plus UV Offset, before Motion Amount, divided by its alpha
+    // (UV Alpha: the vectors are premultiplied by it), or 0 where the alpha is 0 or below. Finite, and within the
+    // range of floats.
     void rawVector(int x,
                    int y,
                    double* u,
@@ -702,10 +740,17 @@ protected:
         rawVector(x, y, u, v);
     }
 
+    // what the pixels of the field receive from the others while Blur UV spreads the vectors: the sums of the
+    // weighted vectors, and of the weights
+    struct FieldSums
+    {
+        std::vector<double> u, v, weight;
+    };
+
     // Blur UV: each pixel of b spreads its vector along the shutter's part of itself, uniform weights that sum to
-    // 1 or linear ones (see linearTaps); each pixel gets the mean of what it
-    // receives. This runs in preProcess, on one thread, over the whole Source within the format, for each render
-    // call: it keeps five doubles per pixel and costs the length of the vectors per pixel.
+    // 1 or linear ones (see linearTaps); each pixel gets the mean of what it receives (its own vector if it
+    // receives nothing). This runs in preProcess, on one thread, over the whole Source within the format, for
+    // each render call: it keeps five doubles per pixel and costs the length of the vectors per pixel.
     void blurVectors(const OfxRectI& b)
     {
         const int width = b.x2 - b.x1;
@@ -714,13 +759,17 @@ protected:
             return;
         }
         const std::size_t n = (std::size_t)width * height;
-        std::vector<double> u(n), v(n), accU(n, 0.), accV(n, 0.), weights(n, 0.);
+        std::vector<double> u(n), v(n);
         for (int y = b.y1; y < b.y2; ++y) {
             for (int x = b.x1; x < b.x2; ++x) {
                 const std::size_t i = indexIn(b, x, y);
                 rawVector(x, y, &u[i], &v[i]);
             }
         }
+        FieldSums sums;
+        sums.u.assign(n, 0.);
+        sums.v.assign(n, 0.);
+        sums.weight.assign(n, 0.);
         std::vector<VectorTap> taps;
         for (int y = b.y1; y < b.y2; ++y) {
             if ( _effect.abort() ) {
@@ -728,44 +777,66 @@ protected:
             }
             for (int x = b.x1; x < b.x2; ++x) {
                 const std::size_t i = indexIn(b, x, y);
-                const double su = u[i] * _s.geomX;
-                const double sv = v[i] * _s.geomY;
-                // (Invert UV: each vector is spread the other way, and keeps its value)
-                const double du = _s.invert ? -su : su;
-                const double dv = _s.invert ? -sv : sv;
-                if (_s.blurUV == eBlurUVLinear) {
-                    _s.linearTaps(du, dv, taps);
-                } else {
-                    _s.tapsFrom(du, dv, _s.offset, false, taps);
-                }
-                // (Soft Lines: each tap is spread over the 3 by 3 pixels around it, as in the blur, the still
-                // pixels too, whatever Blur Inside is: it applies to the colours only)
-                const int soft = _s.softLines ? 1 : 0;
-                for (std::size_t t = 0; t < taps.size(); ++t) {
-                    for (int oy = -soft; oy <= soft; ++oy) {
-                        for (int ox = -soft; ox <= soft; ++ox) {
-                            const int tx = x + taps[t].dx + ox;
-                            const int ty = y + taps[t].dy + oy;
-                            if ( (tx < b.x1) || (b.x2 <= tx) || (ty < b.y1) || (b.y2 <= ty) ) {
-                                continue;
-                            }
-                            const std::size_t j = indexIn(b, tx, ty);
-                            accU[j] += taps[t].w * u[i];
-                            accV[j] += taps[t].w * v[i];
-                            weights[j] += taps[t].w;
-                        }
-                    }
-                }
+                blurUVTaps(u[i], v[i], taps);
+                spreadVector(b, x, y, u[i], v[i], taps, sums);
             }
         }
         _fieldU.resize(n);
         _fieldV.resize(n);
         // (means of values within the range of floats)
         for (std::size_t i = 0; i < n; ++i) {
-            _fieldU[i] = toFloat( (weights[i] > 0.) ? accU[i] / weights[i] : u[i] );
-            _fieldV[i] = toFloat( (weights[i] > 0.) ? accV[i] / weights[i] : v[i] );
+            _fieldU[i] = toFloat( (sums.weight[i] > 0.) ? sums.u[i] / sums.weight[i] : u[i] );
+            _fieldV[i] = toFloat( (sums.weight[i] > 0.) ? sums.v[i] / sums.weight[i] : v[i] );
         }
         _fieldBounds = b;
+    }
+
+    // Blur UV: the pixels over which the vector (u, v) (before Motion Amount) is spread, in pixels of the rendered
+    // image, with U divided by the pixel aspect ratio as in the blur, so that the field follows the same geometry
+    // for the result and the UVs output. Invert UV spreads it the other way along itself; the vector keeps its
+    // value.
+    void blurUVTaps(double u,
+                    double v,
+                    std::vector<VectorTap>& taps) const
+    {
+        const double su = u * _s.geomX;
+        const double sv = v * _s.geomY;
+        const double du = _s.invert ? -su : su;
+        const double dv = _s.invert ? -sv : sv;
+        if (_s.blurUV == eBlurUVLinear) {
+            _s.linearTaps(du, dv, taps);
+        } else {
+            _s.tapsFrom(du, dv, _s.offset, false, taps);
+        }
+    }
+
+    // Blur UV: the pixel (x, y) of b adds its vector (u, v) to the pixels of its taps. With Soft Lines, each tap is
+    // spread over the 3 by 3 pixels around it, as in the blur, the still pixels too, whatever Blur Inside is: Blur
+    // Inside applies to the colours only.
+    void spreadVector(const OfxRectI& b,
+                      int x,
+                      int y,
+                      double u,
+                      double v,
+                      const std::vector<VectorTap>& taps,
+                      FieldSums& sums) const
+    {
+        const int soft = _s.softLines ? 1 : 0;
+        for (std::size_t t = 0; t < taps.size(); ++t) {
+            for (int oy = -soft; oy <= soft; ++oy) {
+                for (int ox = -soft; ox <= soft; ++ox) {
+                    const int tx = x + taps[t].dx + ox;
+                    const int ty = y + taps[t].dy + oy;
+                    if ( (tx < b.x1) || (b.x2 <= tx) || (ty < b.y1) || (b.y2 <= ty) ) {
+                        continue;
+                    }
+                    const std::size_t j = indexIn(b, tx, ty);
+                    sums.u[j] += taps[t].w * u;
+                    sums.v[j] += taps[t].w * v;
+                    sums.weight[j] += taps[t].w;
+                }
+            }
+        }
     }
 
     // the pixels of the Source image that splat, those within the format
@@ -830,7 +901,10 @@ protected:
         EdgeCut e;
         e.factor = 1.;
         e.cut = false;
-        _s.segment(u, v, _s.offset, &e.alongX, &e.m0, &e.m1);
+        const VectorBlurSettings::Segment seg = _s.segment(u, v, _s.offset);
+        e.alongX = seg.alongX;
+        e.m0 = seg.m0;
+        e.m1 = seg.m1;
         e.lo = e.m0;
         e.hi = e.m1;
         if ( !(e.m1 - e.m0 > 1e-9) || taps.empty() ) {
@@ -841,8 +915,7 @@ protected:
         e.lo = -centre;
         e.hi = n - centre;
         // the other axis: the segment moves along it by slope per pixel of the main axis
-        const double along = e.alongX ? u : v;
-        const double slope = (along != 0.) ? (e.alongX ? v : u) / along : 0.;
+        const double slope = seg.slope;
         const int nOther = e.alongX ? (_format.y2 - _format.y1) : (_format.x2 - _format.x1);
         const double centreOther = 0.5 + (e.alongX ? (y - _format.y1) : (x - _format.x1));
         const double loOther = -centreOther;
@@ -900,6 +973,7 @@ private:
         }
     }
 
+    // One band of rows of the output: black without a Source, the vectors for the UVs output, else the blur.
     void multiThreadProcessImages(const OfxRectI& procWindow, const OfxPointD& rs) OVERRIDE FINAL
     {
         unused(rs);
@@ -908,14 +982,7 @@ private:
             bounds = _srcImg->getBounds();
         }
         if ( !_srcImg || (bounds.x2 <= bounds.x1) || (bounds.y2 <= bounds.y1) ) {
-            float black[nComponents];
-            std::fill(black, black + nComponents, 0.f);
-            for (int y = procWindow.y1; y < procWindow.y2; y++) {
-                PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
-                for (int x = procWindow.x1; x < procWindow.x2; x++, dstPix += nComponents) {
-                    ofxsMaskMix<PIX, nComponents, maxValue, true>(black, x, y, _srcImg, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix);
-                }
-            }
+            fillBlack(procWindow);
 
             return;
         }
@@ -923,6 +990,19 @@ private:
             uvs(procWindow);
         } else {
             scatter( procWindow, scatterBounds() );
+        }
+    }
+
+    // without a Source image: black, mixed with the (missing) Source and masked as usual
+    void fillBlack(const OfxRectI& procWindow)
+    {
+        float black[nComponents];
+        std::fill(black, black + nComponents, 0.f);
+        for (int y = procWindow.y1; y < procWindow.y2; y++) {
+            PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
+            for (int x = procWindow.x1; x < procWindow.x2; x++, dstPix += nComponents) {
+                ofxsMaskMix<PIX, nComponents, maxValue, true>(black, x, y, _srcImg, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix);
+            }
         }
     }
 
@@ -950,16 +1030,21 @@ private:
         }
     }
 
+    // The sums that the pixels of the window receive, row by row: nComponents weighted components, then the
+    // sum of the weights.
+    static constexpr int kAccStride = nComponents + 1;
+
+    // The blur: every pixel of the Source (within the format) whose segment may reach the window adds its colour,
+    // weighted, to the pixels of its segment there (splatPixel); then each pixel of the window is the weighted mean
+    // of what it received (writeScatterResult). Only the rows of the Source that may reach the window are read (see
+    // measureRowReach).
     void scatter(const OfxRectI& procWindow,
                  const OfxRectI& bounds)
     {
         const int width = procWindow.x2 - procWindow.x1;
         const int height = procWindow.y2 - procWindow.y1;
-        const int n = nComponents + 1; // the components, the weights
-        std::vector<double> acc( (std::size_t)width * height * n, 0. );
+        std::vector<double> acc( (std::size_t)width * height * kAccStride, 0. );
         std::vector<VectorTap> taps;
-        const double t0 = _s.offset;
-        const double t1 = t0 + 1.;
         const int yStart = (std::max)(bounds.y1, procWindow.y1 - _reachUp);
         const int yEnd = (std::min)(bounds.y2, procWindow.y2 - _reachDown);
         for (int y = yStart; y < yEnd; y++) {
@@ -973,61 +1058,94 @@ private:
             for (int x = bounds.x1; x < bounds.x2; x++, srcPix += nComponents) {
                 double u, v;
                 splatVector(x, y, &u, &v);
-                // does the segment of this pixel reach the window? (one pixel more: the other axis is shared
-                // between two pixels)
-                const double ax = (std::max)( (double)-_s.reach, (std::min)(t0 * u, t1 * u) );
-                const double bx = (std::min)( (double)_s.reach, (std::max)(t0 * u, t1 * u) );
-                const double ay = (std::max)( (double)-_s.reach, (std::min)(t0 * v, t1 * v) );
-                const double by = (std::min)( (double)_s.reach, (std::max)(t0 * v, t1 * v) );
-                const int margin = _s.softLines ? 3 : 2;
-                if ( (x + bx + margin < procWindow.x1) || (x + ax - margin >= procWindow.x2) ||
-                     (y + by + margin < procWindow.y1) || (y + ay - margin >= procWindow.y2) ) {
-                    continue;
-                }
-                _s.taps(u, v, taps);
-                const EdgeCut edge = edgeCut(x, y, u, v, taps);
-                // Soft Lines: each pixel of the segment (or the still pixel itself, with Blur Inside) is spread over
-                // the 3 by 3 pixels around it
-                const int soft = _s.spreads(u, v) ? 1 : 0;
-                const double share = soft ? edge.factor / 9. : edge.factor;
-                for (std::size_t i = 0; i < taps.size(); ++i) {
-                    const double tapWeight = taps[i].w * share *
-                                             ( edge.cut ? edge.within(edge.alongX ? taps[i].dx : taps[i].dy) : 1. );
-                    if ( !(tapWeight > 0.) ) {
-                        continue;
-                    }
-                    for (int oy = -soft; oy <= soft; ++oy) {
-                        for (int ox = -soft; ox <= soft; ++ox) {
-                            const int dx = x + taps[i].dx + ox - procWindow.x1;
-                            const int dy = y + taps[i].dy + oy - procWindow.y1;
-                            if ( (dx < 0) || (width <= dx) || (dy < 0) || (height <= dy) ) {
-                                continue;
-                            }
-                            double* a = &acc[( (std::size_t)dy * width + dx ) * n];
-                            const double w = tapWeight;
-                            for (int c = 0; c < nComponents; ++c) {
-                                a[c] += w * srcPix[c];
-                            }
-                            a[nComponents] += w;
-                        }
-                    }
+                if ( reachesWindow(x, y, u, v, procWindow) ) {
+                    splatPixel(x, y, u, v, srcPix, procWindow, taps, acc);
                 }
             }
         }
+        writeScatterResult(procWindow, acc);
+    }
+
+    // may the segment of the pixel (x, y), of vector (u, v), reach the window? (with the margin of reachMargin)
+    bool reachesWindow(int x,
+                       int y,
+                       double u,
+                       double v,
+                       const OfxRectI& procWindow) const
+    {
+        const double t0 = _s.offset;
+        const double t1 = t0 + 1.;
+        const double ax = (std::max)( (double)-_s.reach, (std::min)(t0 * u, t1 * u) );
+        const double bx = (std::min)( (double)_s.reach, (std::max)(t0 * u, t1 * u) );
+        const double ay = (std::max)( (double)-_s.reach, (std::min)(t0 * v, t1 * v) );
+        const double by = (std::min)( (double)_s.reach, (std::max)(t0 * v, t1 * v) );
+        const int margin = reachMargin();
+
+        return !( (x + bx + margin < procWindow.x1) || (x + ax - margin >= procWindow.x2) ||
+                  (y + by + margin < procWindow.y1) || (y + ay - margin >= procWindow.y2) );
+    }
+
+    // The pixel (x, y) of the Source, of colour srcPix and vector (u, v), adds its colour to the pixels of its
+    // segment within the window, each weighted by its tap. Where the segment leaves the format, the taps beyond
+    // the edge are left out and the others weigh more (edgeCut). Soft Lines spreads each tap over the 3 by 3 pixels
+    // around it, a ninth of its weight each (a still pixel too, with Blur Inside).
+    void splatPixel(int x,
+                    int y,
+                    double u,
+                    double v,
+                    const PIX* srcPix,
+                    const OfxRectI& procWindow,
+                    std::vector<VectorTap>& taps,
+                    std::vector<double>& acc) const
+    {
+        const int width = procWindow.x2 - procWindow.x1;
+        const int height = procWindow.y2 - procWindow.y1;
+        _s.taps(u, v, taps);
+        const EdgeCut edge = edgeCut(x, y, u, v, taps);
+        const int soft = _s.spreads(u, v) ? 1 : 0;
+        const double share = soft ? edge.factor / 9. : edge.factor;
+        for (std::size_t i = 0; i < taps.size(); ++i) {
+            const double tapWeight = taps[i].w * share *
+                                     ( edge.cut ? edge.within(edge.alongX ? taps[i].dx : taps[i].dy) : 1. );
+            if ( !(tapWeight > 0.) ) {
+                continue;
+            }
+            for (int oy = -soft; oy <= soft; ++oy) {
+                for (int ox = -soft; ox <= soft; ++ox) {
+                    const int dx = x + taps[i].dx + ox - procWindow.x1;
+                    const int dy = y + taps[i].dy + oy - procWindow.y1;
+                    if ( (dx < 0) || (width <= dx) || (dy < 0) || (height <= dy) ) {
+                        continue;
+                    }
+                    double* a = &acc[( (std::size_t)dy * width + dx ) * kAccStride];
+                    for (int c = 0; c < nComponents; ++c) {
+                        a[c] += tapWeight * srcPix[c];
+                    }
+                    a[nComponents] += tapWeight;
+                }
+            }
+        }
+    }
+
+    // Each pixel of the window gets what it received. A pixel of the format outside the Source counts as a still
+    // black pixel of weight 1. Normalize divides by the sum of the weights; with it, a hole of the format (a pixel
+    // that no segment reaches) keeps the Source (hole fill). Then the mix and the mask apply.
+    void writeScatterResult(const OfxRectI& procWindow,
+                            const std::vector<double>& acc)
+    {
+        const int width = procWindow.x2 - procWindow.x1;
         float tmpPix[nComponents];
         for (int y = procWindow.y1; y < procWindow.y2; y++) {
             PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
-            const double* a = &acc[(std::size_t)(y - procWindow.y1) * width * n];
+            const double* a = &acc[(std::size_t)(y - procWindow.y1) * width * kAccStride];
             const bool rowOutside = (y < _scatterArea.y1) || (y >= _scatterArea.y2);
             const bool rowInFormat = (_format.y1 <= y) && (y < _format.y2);
-            for (int x = procWindow.x1; x < procWindow.x2; x++, dstPix += nComponents, a += n) {
-                // a pixel of the format outside the Source is a still black pixel of weight 1
-                const bool still = rowInFormat && (_format.x1 <= x) && (x < _format.x2) &&
-                                   ( rowOutside || (x < _scatterArea.x1) || (x >= _scatterArea.x2) );
+            for (int x = procWindow.x1; x < procWindow.x2; x++, dstPix += nComponents, a += kAccStride) {
+                const bool inFormat = rowInFormat && (_format.x1 <= x) && (x < _format.x2);
+                const bool still = inFormat && ( rowOutside || (x < _scatterArea.x1) || (x >= _scatterArea.x2) );
                 const double w = a[nComponents] + (still ? 1. : 0.);
                 const PIX* srcPix = NULL;
-                if ( _s.normalize && !(w > 0.) && rowInFormat && (_format.x1 <= x) && (x < _format.x2) ) {
-                    // a hole of the format (no pixel reaches it) keeps the Source
+                if ( _s.normalize && !(w > 0.) && inFormat ) {
                     srcPix = (const PIX *)_srcImg->getPixelAddress(x, y);
                 }
                 const double div = (_s.normalize && w > 0.) ? 1. / w : 1.;
@@ -1123,6 +1241,32 @@ private:
     /* set up and run a processor */
     void setupAndProcess(VectorBlurProcessorBase &, const RenderArguments &args);
 
+    // the channels of the vectors and their alpha, from the UV input (see setupAndProcess)
+    void fetchVectorChannels(const RenderArguments &args, std::vector<std::unique_ptr<Image> >& images,
+                             std::array<VectorChannel, 3>& channels);
+    void fetchChannelsInPlanes(const RenderArguments &args, std::vector<std::unique_ptr<Image> >& images,
+                               std::array<VectorChannel, 3>& channels);
+    void fetchChannelsRGBA(double time, std::vector<std::unique_ptr<Image> >& images,
+                           std::array<VectorChannel, 3>& channels);
+
+    VectorBlurSettings renderSettings(double time, const OfxPointD& renderScale, double par) const;
+
+    // the regions of the Source, in pixels of the rendered image (empty without a Source)
+    struct PixelRegions
+    {
+        OfxRectI scatterArea; // the Source within the format: the pixels that move
+        OfxRectI format; // the format, where the segments are cut at the edges
+        int reach; // the longest segment, in pixels along an axis (1 without a Source, as in VectorBlurSettings)
+
+        PixelRegions() : reach(1)
+        {
+            scatterArea.x1 = scatterArea.y1 = scatterArea.x2 = scatterArea.y2 = 0;
+            format = scatterArea;
+        }
+    };
+
+    PixelRegions pixelRegions(double time, const OfxPointD& renderScale, double par) const;
+
     // the region of definition of the output (false without a Source), see getRegionOfDefinition
     bool getRoD(double time, OfxRectD* rod) const;
 
@@ -1211,79 +1355,9 @@ VectorBlurPlugin::setupAndProcess(VectorBlurProcessorBase &processor,
         }
     }
 
-    // the two channels of the vectors, and the alpha they are premultiplied by. Without a UV input, the
-    // channel choices are ignored (even the constant 1): the vectors are 0 and the alpha 1, as in isIdentity
-    // and getRegionOfDefinition
-    std::vector<std::unique_ptr<Image> > images; // deleted at the end of the render
-    VectorChannel channels[3];
-    channels[2].constant = 1.;
-    ChoiceParam* const params[3] = {_channelU, _channelV, _alpha};
-    const bool uvConnected = _uvClip && _uvClip->isConnected();
-    const int nChannels = uvConnected ? 3 : 0;
-    if (gIsMultiPlaneV2) {
-        std::map<std::string, Image*> fetched;
-        for (int i = 0; i < nChannels; ++i) {
-            Clip* clip = 0;
-            MultiPlane::ImagePlaneDesc plane;
-            int index = -1;
-            const MultiPlane::MultiPlaneEffect::GetPlaneNeededRetCodeEnum stat = getPlaneNeeded(params[i]->getName(), &clip, &plane, &index);
-            if (stat == MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeFailed) {
-                setPersistentMessage(Message::eMessageError, "", "Cannot find the channels of the vectors in the UV input");
-                throwSuiteStatusException(kOfxStatFailed);
-            }
-            if (stat == MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedConstant0) {
-                channels[i].constant = 0.;
-            } else if (stat == MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedConstant1) {
-                channels[i].constant = 1.;
-            } else if ( (stat == MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedChannelInPlane) &&
-                        (plane.getNumComponents() > 0) && clip && clip->isConnected() ) {
-                Image* img = 0;
-                std::map<std::string, Image*>::iterator found = fetched.find( plane.getPlaneID() );
-                if ( found != fetched.end() ) {
-                    img = found->second;
-                } else {
-#ifdef OFX_EXTENSIONS_NUKE
-                    img = clip->fetchImagePlane( time, args.renderView, plane.getPlaneID().c_str() );
-#else
-                    img = clip->fetchImage(time);
-#endif
-                    if (img) {
-                        fetched[plane.getPlaneID()] = img;
-                        images.emplace_back(img);
-                    }
-                }
-                channels[i].constant = 0.;
-                if ( img && (index >= 0) && ( index < img->getPixelComponentCount() ) ) {
-                    channels[i].img = img;
-                    channels[i].index = index;
-                }
-            }
-        }
-    } else {
-        // R, G, B, A, 0, 1 of the UV input
-        Image* img = uvConnected ? _uvClip->fetchImage(time) : 0;
-        if (img) {
-            images.emplace_back(img);
-        }
-        for (int i = 0; i < nChannels; ++i) {
-            const int option = params[i]->getValueAtTime(time);
-            channels[i].constant = (option == 5) ? 1. : 0.;
-            // the A of an Alpha image is its only component, which R, G and B are not
-            const int nComps = img ? img->getPixelComponentCount() : 0;
-            const int index = (nComps == 1) ? (option == 3 ? 0 : -1) : option;
-            if ( img && (0 <= index) && (index < 4) && (index < nComps) ) {
-                channels[i].img = img;
-                channels[i].index = index;
-            }
-        }
-    }
-# ifndef NDEBUG
-    for (int i = 0; i < 3; ++i) {
-        if (channels[i].img) {
-            checkBadRenderScaleOrField(channels[i].img, args);
-        }
-    }
-# endif
+    std::vector<std::unique_ptr<Image> > images; // the images of the UV input, deleted at the end of the render
+    std::array<VectorChannel, 3> channels;
+    fetchVectorChannels(args, images, channels);
 
     const bool doMasking = ( ( !_maskApply || _maskApply->getValueAtTime(time) ) && _maskClip && _maskClip->isConnected() );
     auto_ptr<const Image> mask(doMasking ? _maskClip->fetchImage(time) : 0);
@@ -1297,42 +1371,12 @@ VectorBlurPlugin::setupAndProcess(VectorBlurProcessorBase &processor,
         processor.setMaskImg( mask.get(), _maskInvert->getValueAtTime(time) );
     }
 
-    VectorBlurSettings s;
-    const OfxPointD scale = _scale->getValueAtTime(time);
     // the vectors are in pixels of the full image, with square pixels
     const double par = (_srcClip && _srcClip->isConnected()) ? Coords::parOrOne( _srcClip->getPixelAspectRatio() ) : 1.;
-    s.scaleX = scale.x * args.renderScale.x / par;
-    s.scaleY = scale.y * args.renderScale.y;
-    const OfxPointD constant = _constant->getValueAtTime(time);
-    s.constantX = constant.x;
-    s.constantY = constant.y;
-    s.offset = _offset->getValueAtTime(time);
-    s.gaussian = (BlurTypeEnum)_blurType->getValueAtTime(time) == eBlurTypeGaussian;
-    s.falloff = (std::max)( 0., _falloff->getValueAtTime(time) );
-    s.normalize = _normalize->getValueAtTime(time);
-    s.outputUVs = (OutputEnum)_output->getValueAtTime(time) == eOutputUVs;
-    // Blur UV spreads the vectors in square pixels, for the result and the UVs output alike
-    s.geomX = args.renderScale.x / par;
-    s.geomY = args.renderScale.y;
-    s.blurUV = (BlurUVEnum)_blurUV->getValueAtTime(time);
-    s.invert = (s.blurUV != eBlurUVNone) && _invertUV->getValueAtTime(time);
-    s.softLines = _softLines->getValueAtTime(time);
-    s.blurInside = _blurInside->getValueAtTime(time);
-    OfxRectI srcRodPixel = {0, 0, 0, 0};
-    OfxRectI scatterArea = srcRodPixel; // the Source within the format
-    OfxRectI formatPixel = srcRodPixel;
-    if ( src.get() ) {
-        const OfxRectD srcRod = _srcClip->getRegionOfDefinition(time);
-        Coords::toPixelEnclosing(srcRod, args.renderScale, par, &srcRodPixel);
-        // a segment longer than the picture adds nothing (in double: an infinite RoD would overflow an int)
-        const double size = ( (double)srcRodPixel.x2 - srcRodPixel.x1 ) + ( (double)srcRodPixel.y2 - srcRodPixel.y1 ) + 2.;
-        s.reach = (int)(std::min)(size, kMaxReachPixels);
-        Coords::toPixelNearest(Coords::clipFormatCanonical(_srcClip, *this), args.renderScale, par, &formatPixel);
-        if ( !Coords::rectIntersection(srcRodPixel, formatPixel, &scatterArea) ) {
-            scatterArea.x1 = scatterArea.y1 = scatterArea.x2 = scatterArea.y2 = 0;
-        }
-    }
-    processor.setRoDs(scatterArea, formatPixel);
+    VectorBlurSettings s = renderSettings(time, args.renderScale, par);
+    const PixelRegions regions = src.get() ? pixelRegions(time, args.renderScale, par) : PixelRegions();
+    s.reach = regions.reach;
+    processor.setRoDs(regions.scatterArea, regions.format);
     processor.setProcess( _processR->getValueAtTime(time), _processG->getValueAtTime(time),
                           _processB->getValueAtTime(time), _processA->getValueAtTime(time) );
     processor.setValues( channels[0], channels[1], channels[2], s, _mix->getValueAtTime(time) );
@@ -1342,6 +1386,156 @@ VectorBlurPlugin::setupAndProcess(VectorBlurProcessorBase &processor,
 
     processor.process();
 } // VectorBlurPlugin::setupAndProcess
+
+// The two channels of the vectors (U Channel, V Channel), and the alpha they are premultiplied by (UV Alpha).
+// Without a UV input, the channel choices are ignored (even the constant 1): the vectors are 0 and the alpha 1,
+// as in isIdentity and getRegionOfDefinition. The images fetched go into images, which owns them.
+void
+VectorBlurPlugin::fetchVectorChannels(const RenderArguments &args,
+                                      std::vector<std::unique_ptr<Image> >& images,
+                                      std::array<VectorChannel, 3>& channels)
+{
+    channels[2].constant = 1.;
+    if ( !_uvClip || !_uvClip->isConnected() ) {
+        return;
+    }
+    if (gIsMultiPlaneV2) {
+        fetchChannelsInPlanes(args, images, channels);
+    } else {
+        fetchChannelsRGBA(args.time, images, channels);
+    }
+# ifndef NDEBUG
+    for (int i = 0; i < 3; ++i) {
+        if (channels[i].img) {
+            checkBadRenderScaleOrField(channels[i].img, args);
+        }
+    }
+# endif
+}
+
+// a host with multiple planes: each channel may be in any plane of the UV input (each plane is fetched once)
+void
+VectorBlurPlugin::fetchChannelsInPlanes(const RenderArguments &args,
+                                        std::vector<std::unique_ptr<Image> >& images,
+                                        std::array<VectorChannel, 3>& channels)
+{
+    const double time = args.time;
+    ChoiceParam* const params[3] = {_channelU, _channelV, _alpha};
+    std::map<std::string, Image*> fetched;
+    for (int i = 0; i < 3; ++i) {
+        Clip* clip = 0;
+        MultiPlane::ImagePlaneDesc plane;
+        int index = -1;
+        const MultiPlane::MultiPlaneEffect::GetPlaneNeededRetCodeEnum stat = getPlaneNeeded(params[i]->getName(), &clip, &plane, &index);
+        if (stat == MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeFailed) {
+            setPersistentMessage(Message::eMessageError, "", "Cannot find the channels of the vectors in the UV input");
+            throwSuiteStatusException(kOfxStatFailed);
+        }
+        if (stat == MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedConstant0) {
+            channels[i].constant = 0.;
+        } else if (stat == MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedConstant1) {
+            channels[i].constant = 1.;
+        } else if ( (stat == MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedChannelInPlane) &&
+                    (plane.getNumComponents() > 0) && clip && clip->isConnected() ) {
+            Image* img = 0;
+            std::map<std::string, Image*>::iterator found = fetched.find( plane.getPlaneID() );
+            if ( found != fetched.end() ) {
+                img = found->second;
+            } else {
+#ifdef OFX_EXTENSIONS_NUKE
+                img = clip->fetchImagePlane( time, args.renderView, plane.getPlaneID().c_str() );
+#else
+                img = clip->fetchImage(time);
+#endif
+                if (img) {
+                    fetched[plane.getPlaneID()] = img;
+                    images.emplace_back(img);
+                }
+            }
+            channels[i].constant = 0.;
+            if ( img && (index >= 0) && ( index < img->getPixelComponentCount() ) ) {
+                channels[i].img = img;
+                channels[i].index = index;
+            }
+        }
+    }
+}
+
+// a host without multiple planes: each channel is R, G, B, A, 0 or 1 of the UV input
+void
+VectorBlurPlugin::fetchChannelsRGBA(double time,
+                                    std::vector<std::unique_ptr<Image> >& images,
+                                    std::array<VectorChannel, 3>& channels)
+{
+    ChoiceParam* const params[3] = {_channelU, _channelV, _alpha};
+    Image* img = _uvClip->fetchImage(time);
+    if (img) {
+        images.emplace_back(img);
+    }
+    for (int i = 0; i < 3; ++i) {
+        const int option = params[i]->getValueAtTime(time);
+        channels[i].constant = (option == 5) ? 1. : 0.;
+        // the A of an Alpha image is its only component, which R, G and B are not
+        const int nComps = img ? img->getPixelComponentCount() : 0;
+        const int index = (nComps == 1) ? (option == 3 ? 0 : -1) : option;
+        if ( img && (0 <= index) && (index < 4) && (index < nComps) ) {
+            channels[i].img = img;
+            channels[i].index = index;
+        }
+    }
+}
+
+// the params at time, as the processor uses them: the vectors are scaled to pixels of the rendered image
+VectorBlurSettings
+VectorBlurPlugin::renderSettings(double time,
+                                 const OfxPointD& renderScale,
+                                 double par) const
+{
+    VectorBlurSettings s;
+    const OfxPointD scale = _scale->getValueAtTime(time);
+    s.scaleX = scale.x * renderScale.x / par;
+    s.scaleY = scale.y * renderScale.y;
+    const OfxPointD constant = _constant->getValueAtTime(time);
+    s.constantX = constant.x;
+    s.constantY = constant.y;
+    s.offset = _offset->getValueAtTime(time);
+    s.gaussian = (BlurTypeEnum)_blurType->getValueAtTime(time) == eBlurTypeGaussian;
+    s.falloff = (std::max)( 0., _falloff->getValueAtTime(time) );
+    s.normalize = _normalize->getValueAtTime(time);
+    s.outputUVs = (OutputEnum)_output->getValueAtTime(time) == eOutputUVs;
+    // Blur UV spreads the vectors in pixels of the rendered image, U divided by the pixel aspect ratio as in the
+    // blur, for the result and the UVs output alike
+    s.geomX = renderScale.x / par;
+    s.geomY = renderScale.y;
+    s.blurUV = (BlurUVEnum)_blurUV->getValueAtTime(time);
+    s.invert = (s.blurUV != eBlurUVNone) && _invertUV->getValueAtTime(time);
+    s.softLines = _softLines->getValueAtTime(time);
+    s.blurInside = _blurInside->getValueAtTime(time);
+
+    return s;
+}
+
+// The Source's regions in pixels of the rendered image: the format, where the segments are cut at the edges,
+// the Source within it (the pixels that move), and the longest segment.
+VectorBlurPlugin::PixelRegions
+VectorBlurPlugin::pixelRegions(double time,
+                               const OfxPointD& renderScale,
+                               double par) const
+{
+    PixelRegions r;
+    OfxRectI srcRodPixel = {0, 0, 0, 0};
+    const OfxRectD srcRod = _srcClip->getRegionOfDefinition(time);
+    Coords::toPixelEnclosing(srcRod, renderScale, par, &srcRodPixel);
+    // a segment longer than the picture adds nothing (in double: an infinite RoD would overflow an int)
+    const double size = ( (double)srcRodPixel.x2 - srcRodPixel.x1 ) + ( (double)srcRodPixel.y2 - srcRodPixel.y1 ) + 2.;
+    r.reach = (int)(std::min)(size, kMaxReachPixels);
+    Coords::toPixelNearest(Coords::clipFormatCanonical(_srcClip, *this), renderScale, par, &r.format);
+    if ( !Coords::rectIntersection(srcRodPixel, r.format, &r.scatterArea) ) {
+        r.scatterArea.x1 = r.scatterArea.y1 = r.scatterArea.x2 = r.scatterArea.y2 = 0;
+    }
+
+    return r;
+}
 
 // the internal render function
 template <int nComponents>
