@@ -614,58 +614,86 @@ private:
         }
     }
 
+    // ---- Quality: the Source made q times smaller, its blur, enlarged
+
+    // Quality q above 1: the image q times smaller over the pixels wanted of it (nComponents floats per pixel, in
+    // *shrunk, over *srcRead): the mean of each box of q by q pixels of the Source, its pixels beyond the Source
+    // being those of its edges; only the boxes of the Source image that the host gave (and one beyond each edge),
+    // so that an infinite Source makes no infinite image: beyond them, the blur reads black, as at Quality 1.
+    // False if there is none (no Source, or none of it wanted).
+    bool shrinkSource(int q,
+                      const OfxRectI& wanted,
+                      OfxRectI* srcRead,
+                      std::vector<float>* shrunk) const
+    {
+        OfxRectI given = {0, 0, 0, 0};
+        shrinkRange(_srcRead.x1, _srcRead.x2, q, &given.x1, &given.x2);
+        shrinkRange(_srcRead.y1, _srcRead.y2, q, &given.y1, &given.y2);
+        const bool haveSrc = _srcData && !Coords::rectIsEmpty(_srcRead) &&
+                             Coords::rectIntersection(wanted, given, srcRead);
+        if (!haveSrc) {
+            return false;
+        }
+        boxMeans(q, *srcRead, shrunk);
+
+        return true;
+    }
+
+    // Quality q above 1: the box means of the pixels srcRead of the image q times smaller, into *small (each box
+    // weighted by the pixels it covers, its pixels beyond the Source counted as its edge pixels: boxAxis())
+    void boxMeans(int q,
+                  const OfxRectI& srcRead,
+                  std::vector<float>* shrunk) const
+    {
+        const std::ptrdiff_t w = (std::ptrdiff_t)srcRead.x2 - srcRead.x1;
+        shrunk->assign( (std::size_t)w * (std::size_t)( (std::ptrdiff_t)srcRead.y2 - srcRead.y1 ) * nComponents, 0.f );
+        std::vector<BoxAxis> columns( (std::size_t)w );
+        for (int i = srcRead.x1; i < srcRead.x2; ++i) {
+            columns[i - srcRead.x1] = boxAxis( (long long)q * i, q, _srcRead.x1, _srcRead.x2 );
+        }
+        const double area = (double)q * q;
+        Acc acc[nComponents];
+        float* out = shrunk->data();
+        for (int j = srcRead.y1; j < srcRead.y2; ++j) {
+            if ( _effect.abort() ) {
+                return;
+            }
+            const BoxAxis rows = boxAxis( (long long)q * j, q, _srcRead.y1, _srcRead.y2 );
+            for (int i = srcRead.x1; i < srcRead.x2; ++i, out += nComponents) {
+                const BoxAxis& cols = columns[i - srcRead.x1];
+                std::fill(acc, acc + nComponents, Acc(0));
+                for (int sy = rows.first; sy <= rows.last; ++sy) {
+                    const double wy = boxWeight(rows, sy);
+                    for (int sx = cols.first; sx <= cols.last; ++sx) {
+                        const double wxy = wy * boxWeight(cols, sx);
+                        const PIX* p = srcAddress(sx, sy);
+                        for (int c = 0; c < nComponents; ++c) {
+                            acc[c] += wxy * (Acc)p[c];
+                        }
+                    }
+                }
+                for (int c = 0; c < nComponents; ++c) {
+                    out[c] = (float)(acc[c] / area);
+                }
+            }
+        }
+    }
+
+    // Quality q above 1: shrinks the Source (shrinkSource()), blurs that over read with the same settings (Length
+    // and the centre are already divided by q), and enlarges it into the render window (enlargeRow())
     void processShrunk(int q,
                        const OfxRectI& smallSrc,
                        const OfxRectI& smallSrcRead,
                        const OfxRectI& read,
                        const OfxRectI& smallFormat) OVERRIDE FINAL
     {
-        // the image q times smaller: the mean of each box of q by q pixels of the Source, its pixels beyond the
-        // Source being those of its edges; only the boxes of the Source image that the host gave (and one beyond
-        // each edge), so that an infinite Source makes no infinite image: beyond them, the blur reads black, as at
-        // Quality 1
-        OfxRectI given = {0, 0, 0, 0};
-        shrinkRange(_srcRead.x1, _srcRead.x2, q, &given.x1, &given.x2);
-        shrinkRange(_srcRead.y1, _srcRead.y2, q, &given.y1, &given.y2);
         OfxRectI srcRead = {0, 0, 0, 0};
         std::vector<float> shrunk;
-        const bool haveSrc = _srcData && !Coords::rectIsEmpty(_srcRead) &&
-                             Coords::rectIntersection(smallSrcRead, given, &srcRead);
-        if (haveSrc) {
-            const std::ptrdiff_t w = (std::ptrdiff_t)srcRead.x2 - srcRead.x1;
-            shrunk.assign( (std::size_t)w * (std::size_t)( (std::ptrdiff_t)srcRead.y2 - srcRead.y1 ) * nComponents, 0.f );
-            std::vector<BoxAxis> columns( (std::size_t)w );
-            for (int i = srcRead.x1; i < srcRead.x2; ++i) {
-                columns[i - srcRead.x1] = boxAxis( (long long)q * i, q, _srcRead.x1, _srcRead.x2 );
-            }
-            const double area = (double)q * q;
-            Acc acc[nComponents];
-            float* out = shrunk.data();
-            for (int j = srcRead.y1; j < srcRead.y2; ++j) {
-                if ( _effect.abort() ) {
-                    return;
-                }
-                const BoxAxis rows = boxAxis( (long long)q * j, q, _srcRead.y1, _srcRead.y2 );
-                for (int i = srcRead.x1; i < srcRead.x2; ++i, out += nComponents) {
-                    const BoxAxis& cols = columns[i - srcRead.x1];
-                    std::fill(acc, acc + nComponents, Acc(0));
-                    for (int sy = rows.first; sy <= rows.last; ++sy) {
-                        const double wy = boxWeight(rows, sy);
-                        for (int sx = cols.first; sx <= cols.last; ++sx) {
-                            const double wxy = wy * boxWeight(cols, sx);
-                            const PIX* p = srcAddress(sx, sy);
-                            for (int c = 0; c < nComponents; ++c) {
-                                acc[c] += wxy * (Acc)p[c];
-                            }
-                        }
-                    }
-                    for (int c = 0; c < nComponents; ++c) {
-                        out[c] = (float)(acc[c] / area);
-                    }
-                }
-            }
+        const bool haveSrc = shrinkSource(q, smallSrcRead, &srcRead, &shrunk);
+        if ( _effect.abort() ) {
+            return;
         }
-        // its blur, with the same settings (Length and the centre are already divided by q)
+        // its blur
         std::vector<float> blurred( (std::size_t)( (std::ptrdiff_t)read.x2 - read.x1 ) *
                                     (std::size_t)( (std::ptrdiff_t)read.y2 - read.y1 ) * nComponents, 0.f );
         {
@@ -684,65 +712,81 @@ private:
         setUp(NULL, read, 1);
     }
 
-    // Zoom: the samples go back towards the centre (away from it with a negative Length). With a holdout, the
-    // samples on held pixels are left out and the walk goes on, until it has the number of samples or is more
-    // than one pixel past the centre, along the ray; away from the centre, until it has the number of samples or
-    // is more than Length away from the pixel.
-    int zoom(int x,
-             int y,
-             int holdout,
-             Acc* acc) const
+    // ---- Zoom: the geometry of the ray, then the walk along it (Pixel Offset and Holdout)
+
+    // Zoom: the ray of the pixel (x, y), from the pixel towards the centre (away from it with a negative Length)
+    struct ZoomRay
     {
-        // the vector from the centre
+        double len = 0.; // the distance to the centre, x times Pixel Aspect (0: the pixel is the centre)
+        double dx = 0., dy = 0.; // the unit step along the ray, from the pixel (x divided by |Pixel Aspect|)
+        int n = 1; // the number of samples, the divisor of their sum
+        double spread = 0.; // the distance between two samples (0: 1 / Samples)
+    };
+
+    // Zoom: the ray of the pixel (x, y). Towards the centre, a pixel closer to it than the length takes only the
+    // samples before the centre: floor(distance * Samples) of them (at least one, the pixel itself), so that no
+    // sample goes past the centre.
+    ZoomRay zoomRay(int x,
+                    int y) const
+    {
+        ZoomRay ray;
+        // the vector from the centre, x times Pixel Aspect (a negative Pixel Aspect mirrors it)
         const double vx = x - _s.zcx;
         const double vy = y - _s.zcy;
         const double vxs = vx * _s.pixelAspect;
         const double len = std::sqrt(vxs * vxs + vy * vy);
 
-        int n = _s.nLinear;
+        ray.len = len;
+        ray.n = _s.nLinear;
         // above kMaxSamples, the samples are spread over the whole length (0: 1 / samples apart)
-        double spread = _s.spread;
-        // the pixel at the centre has no direction: it is its only sample
+        ray.spread = _s.spread;
         if (len == 0.) {
-            add(sourcePixel(x, y), acc);
-
-            return 1;
+            return ray; // no direction
         }
-        // towards the centre, not farther from it than the length: the samples stop before the centre (at the
-        // length exactly, that is floor(length * samples) of them, and at least one, the pixel itself)
         if ( !_s.outward && (len <= _s.length) ) {
             const double steps = len * _s.samples;
-            n = (int)(std::max)( 1., (std::min)( std::floor(steps), (double)kMaxSamples ) );
-            spread = (steps > kMaxSamples) ? len / kMaxSamples : 0.;
+            ray.n = (int)(std::max)( 1., (std::min)( std::floor(steps), (double)kMaxSamples ) );
+            ray.spread = (steps > kMaxSamples) ? len / kMaxSamples : 0.;
         }
-        // the direction in x is computed from vxs (so that a negative Pixel Aspect mirrors it)
-        double dx = vxs / len / _s.pixelAspectSize;
-        double dy = vy / len;
+        ray.dx = vxs / len / _s.pixelAspectSize;
+        ray.dy = vy / len;
         if (_s.outward) {
-            dx = -dx;
-            dy = -dy;
+            ray.dx = -ray.dx;
+            ray.dy = -ray.dy;
         }
-        // A negative Pixel Offset adds as many samples before the pixel (k < 0, on the other side from the centre,
-        // or towards it with a negative Length); they do not change the divisor, so the result may be brighter
-        // than the Source. The holdout does not stop the walk on them. With a holdout, these samples count towards
-        // the number of samples (those on a held pixel do not), which is then n plus their number.
+
+        return ray;
+    }
+
+    // Zoom: the sum of the samples of the pixel (x, y) along its ray, into acc, and their divisor.
+    // - Pixel Offset: a positive one makes the first samples black (they still count); a negative one adds as
+    //   many samples before the pixel (k < 0, on the other side from the centre, or towards it with a negative
+    //   Length), which do not change the divisor, so the result may be brighter than the Source.
+    // - Holdout (the channel `holdout`, or -1): a sample on a held pixel (that channel not 0) is left out and the
+    //   walk goes on, until it has the number of samples or is more than one pixel past the centre along the ray
+    //   (away from the centre: more than the length from the pixel). The samples that a negative Pixel Offset
+    //   adds count towards that number then, and are never left out. The divisor stays ray.n.
+    int zoomWalk(int x,
+                 int y,
+                 const ZoomRay& ray,
+                 int holdout,
+                 Acc* acc) const
+    {
         const bool countBefore = (holdout >= 0) && (_s.skip < 0);
-        const int wanted = countBefore ? n - _s.skip : n;
-        // with a holdout, how far along the ray the walk may go: one pixel past the centre, or Length away from
-        // the pixel
-        const double tMax = _s.outward ? _s.length : len + 1.;
+        const int wanted = countBefore ? ray.n - _s.skip : ray.n;
+        const double tMax = _s.outward ? _s.length : ray.len + 1.;
         int taken = 0;
         for (int k = (std::min)(0, _s.skip); (k < 0 || taken < wanted) && k < kMaxWalk; ++k) {
             if ( (k >= 0) && (k < _s.skip) ) {
                 ++taken; // black
                 continue;
             }
-            const double t = (spread > 0.) ? k * spread : k / _s.samples;
+            const double t = (ray.spread > 0.) ? k * ray.spread : k / _s.samples;
             if ( (holdout >= 0) && (t > tMax) ) {
                 break; // too far along the ray
             }
-            const double px = x - t * dx;
-            const double py = y - t * dy;
+            const double px = x - t * ray.dx;
+            const double py = y - t * ray.dy;
             const PIX* p = sourcePixel(px, py);
             if ( (holdout >= 0) && p && (p[holdout] != 0) ) {
                 continue;
@@ -753,7 +797,70 @@ private:
             add(p, acc);
         }
 
-        return n;
+        return ray.n;
+    }
+
+    // Zoom: the sum of the samples of the pixel (x, y) and their divisor; the pixel at the centre has no
+    // direction and is its only sample
+    int zoom(int x,
+             int y,
+             int holdout,
+             Acc* acc) const
+    {
+        const ZoomRay ray = zoomRay(x, y);
+
+        if (ray.len == 0.) {
+            add(sourcePixel(x, y), acc);
+
+            return 1;
+        }
+
+        return zoomWalk(x, y, ray, holdout, acc);
+    }
+
+    // ---- Radial: the samples on the arc of the pixel around the centre
+
+    // Radial: the polar angle of the vector (vxs, vy) from the centre, x times Pixel Aspect, in (-pi / 2, pi / 2]:
+    // the arc tangent of vy / vxs, up or down on the vertical line through the centre (0 at the centre). Left of
+    // the centre the distance is taken negative instead (radial()).
+    static double radialStartAngle(double vxs,
+                                   double vy)
+    {
+        if (vxs != 0.) {
+            return std::atan(vy / vxs);
+        }
+        if (vy != 0.) {
+            return (vy > 0.) ? OFXS_PI / 2 : -OFXS_PI / 2;
+        }
+
+        return 0.;
+    }
+
+    // Radial: the sum of the samples of the pixel (x, y) and their number. The pixel is turned around the centre
+    // (counter-clockwise, y up, or clockwise with a negative Length), x times Pixel Aspect: sample k is at the
+    // angle k step from the pixel's, at the pixel's distance from the centre (radialSamples()).
+    int radial(int x,
+               int y,
+               Acc* acc) const
+    {
+        const double vy = y - _s.zcy;
+        const double vx = x - _s.zcx;
+        const double vxs = vx * _s.pixelAspect;
+        const double r = std::sqrt(vxs * vxs + vy * vy);
+        const RadialSteps steps = radialSamples(_s.theta, _s.samples, r);
+        const double angle0 = radialStartAngle(vxs, vy);
+        const double rSigned = (vx < 0.) ? -r : r;
+        const double step = (_s.turn < 0.) ? -steps.step : steps.step;
+
+        for (int k = 0; k < steps.n; ++k) {
+            const double angle = angle0 + k * step;
+            // (the centre stays the centre)
+            const double px = _s.zcx + ( (r == 0.) ? 0. : rSigned * std::cos(angle) / _s.pixelAspect );
+            const double py = _s.zcy + rSigned * std::sin(angle);
+            add(sourcePixel(px, py), acc);
+        }
+
+        return steps.n;
     }
 
     // the sum of the samples of the pixel (x, y), and their number: a one-sided mean, that starts at the pixel
@@ -766,35 +873,9 @@ private:
         case eTypeZoom:
 
             return zoom(x, y, holdout, acc);
-        case eTypeRadial: {
-            // the pixel is turned around the centre (counter-clockwise, y up, or clockwise), with x times Pixel
-            // Aspect, in polar coordinates: its angle is the arc tangent of vy / vxs (half a turn more on the left
-            // of the centre, vx < 0: the distance is then negative; up or down on the vertical line through the
-            // centre), and a sample at the angle k step from it is at the distance times its cosine and sine from
-            // the centre.
-            const double vy = y - _s.zcy;
-            const double vx = x - _s.zcx;
-            const double vxs = vx * _s.pixelAspect;
-            const double r = std::sqrt(vxs * vxs + vy * vy);
-            const RadialSteps steps = radialSamples(_s.theta, _s.samples, r);
-            double angle0 = 0.;
-            if (vxs != 0.) {
-                angle0 = std::atan(vy / vxs);
-            } else if (vy != 0.) {
-                angle0 = (vy > 0.) ? OFXS_PI / 2 : -OFXS_PI / 2;
-            }
-            const double rSigned = (vx < 0.) ? -r : r;
-            const double step = (_s.turn < 0.) ? -steps.step : steps.step;
-            for (int k = 0; k < steps.n; ++k) {
-                const double angle = angle0 + k * step;
-                // (the centre stays the centre)
-                const double px = _s.zcx + ( (r == 0.) ? 0. : rSigned * std::cos(angle) / _s.pixelAspect );
-                const double py = _s.zcy + rSigned * std::sin(angle);
-                add(sourcePixel(px, py), acc);
-            }
+        case eTypeRadial:
 
-            return steps.n;
-        }
+            return radial(x, y, acc);
         case eTypeLinear:
             break;
         }
@@ -1029,6 +1110,14 @@ private:
     /* set up and run a processor */
     void setupAndProcess(DirBlur2ProcessorBase &, const RenderArguments &args);
 
+    // the settings of the blur at the render scale renderScale, for a Source of pixel aspect ratio par, and their
+    // stages
+    DirBlur2Settings blurSettings(double time, const OfxPointD& renderScale, double par) const;
+    void sampleSettings(double time, double renderScale, double q, DirBlur2Settings* s) const;
+    void linearGeometry(double time, double par, DirBlur2Settings* s) const;
+    void centreGeometry(double time, const OfxPointD& renderScale, double par, double q, DirBlur2Settings* s) const;
+    void zoomOptions(double time, double renderScale, DirBlur2Settings* s) const;
+
     void updateEnabled()
     {
         const TypeEnum type = (TypeEnum)_type->getValue();
@@ -1156,6 +1245,10 @@ private:
                      const OfxRectD& src,
                      double lq,
                      const OfxPointD& c) const;
+    // its stages, one per type
+    OfxRectD linearRod(double time, double par, const OfxRectD& src, double lq) const;
+    OfxRectD zoomRod(double time, double renderScale, const OfxRectD& src, double lq, const OfxPointD& c) const;
+    static OfxRectD radialRod(const OfxRectD& src, const OfxPointD& c);
 
     // Quality above 1, the pixels of the image Quality times smaller (all at the render scale): its Source (the
     // boxes that cover the Source, one more on each side), the region of definition of its blur, the pixels of
@@ -1263,53 +1356,8 @@ DirBlur2Plugin::setupAndProcess(DirBlur2ProcessorBase &processor,
     // lengths are in pixels of the full image: the horizontal render scale is used, and the pixel aspect ratio
     // of the Source only places the centre and the target (the smear is done on the pixels, with Pixel Aspect)
     const double par = Coords::parOrOne( ( _srcClip && _srcClip->isConnected() ) ? _srcClip->getPixelAspectRatio() : 1. );
-    DirBlur2Settings s;
-    const double length = absLength(time);
-    const bool negative = _length->getValueAtTime(time) < 0.;
     const double q = shrinkFactor(time);
-    const double pa = pixelAspect(time);
-    const OfxPointD center = _center->getValueAtTime(time);
-    // the centre, from the bottom left corner of pixel (0, 0) (pixel x covers x to x + 1, its centre at x + 0.5)
-    const double cx = center.x * args.renderScale.x / par;
-    const double cy = center.y * args.renderScale.y;
-    s.type = (TypeEnum)_type->getValueAtTime(time);
-    s.samples = samples(time);
-    s.pixelAspect = pa;
-    s.pixelAspectSize = std::fabs(pa);
-    // Linear, Zoom: the length in pixels of the image being rendered, and the number of samples
-    const double lengthPixels = length * args.renderScale.x / q;
-    const double count = sampleCount(lengthPixels, s.samples, s.type == eTypeZoom);
-    s.nLinear = clampSamples(count);
-    s.length = lengthPixels;
-    // above kMaxSamples, where length times samples is more
-    if ( (s.type != eTypeRadial) && (lengthPixels * s.samples > kMaxSamples) ) {
-        s.spread = lengthPixels / kMaxSamples;
-    }
-    if (s.type == eTypeLinear) {
-        double dx = 0., dy = 0.;
-        // without a direction, one sample: the pixel itself (isIdentity() gives the Source)
-        if ( !linearDirection(time, par, &dx, &dy) ) {
-            s.nLinear = 1;
-            s.spread = 0.;
-        }
-        s.dx = dx / pa;
-        s.dy = dy;
-    } else {
-        // divided by Quality (the image q times smaller: pixel i covers q i to q i + q), at the indices of the
-        // pixels whose centre it is
-        s.zcx = cx / q - 0.5;
-        s.zcy = cy / q - 0.5;
-    }
-    if (s.type == eTypeZoom) {
-        s.outward = negative;
-        // Length 0: no blur (as isIdentity()), whatever Pixel Offset and Holdout are
-        if (length > 0.) {
-            s.skip = pixelOffsetSamples(time, args.renderScale.x);
-            s.holdout = (HoldoutEnum)_holdout->getValueAtTime(time);
-        }
-    }
-    s.theta = length; // an angle does not depend on the render scale
-    s.turn = negative ? -1. : 1.;
+    const DirBlur2Settings s = blurSettings(time, args.renderScale, par);
     OfxRectI srcRodPixel = {0, 0, 0, 0};
     OfxRectI formatPixel = {0, 0, 0, 0};
     if ( src.get() ) {
@@ -1336,6 +1384,109 @@ DirBlur2Plugin::setupAndProcess(DirBlur2ProcessorBase &processor,
     }
     processor.process();
 } // DirBlur2Plugin::setupAndProcess
+
+// The settings of the blur, shared by all pixels, in pixels of the image being rendered (Quality times smaller
+// when it is above 1): the samples (sampleSettings()), then the geometry of the type (linearGeometry() for Linear,
+// centreGeometry() for Zoom and Radial), then the options of Zoom (zoomOptions()) and of Radial
+DirBlur2Settings
+DirBlur2Plugin::blurSettings(double time,
+                             const OfxPointD& renderScale,
+                             double par) const
+{
+    DirBlur2Settings s;
+    const double length = absLength(time);
+    const bool negative = _length->getValueAtTime(time) < 0.;
+    const double q = shrinkFactor(time);
+
+    s.type = (TypeEnum)_type->getValueAtTime(time);
+    sampleSettings(time, renderScale.x, q, &s);
+    if (s.type == eTypeLinear) {
+        linearGeometry(time, par, &s);
+    } else {
+        centreGeometry(time, renderScale, par, q, &s);
+    }
+    if (s.type == eTypeZoom) {
+        zoomOptions(time, renderScale.x, &s);
+    }
+    s.theta = length; // Radial: an angle does not depend on the render scale
+    s.turn = negative ? -1. : 1.;
+
+    return s;
+}
+
+// Samples, Pixel Aspect, and for Linear and Zoom the length in pixels of the image being rendered (at the render
+// scale renderScale, divided by Quality q) and the number of samples of a pixel; above kMaxSamples, they are
+// spread over the length
+void
+DirBlur2Plugin::sampleSettings(double time,
+                               double renderScale,
+                               double q,
+                               DirBlur2Settings* s) const
+{
+    const double pa = pixelAspect(time);
+    const double lengthPixels = absLength(time) * renderScale / q;
+
+    s->samples = samples(time);
+    s->pixelAspect = pa;
+    s->pixelAspectSize = std::fabs(pa);
+    s->nLinear = clampSamples( sampleCount(lengthPixels, s->samples, s->type == eTypeZoom) );
+    s->length = lengthPixels;
+    if ( (s->type != eTypeRadial) && (lengthPixels * s->samples > kMaxSamples) ) {
+        s->spread = lengthPixels / kMaxSamples;
+    }
+}
+
+// Linear: the step between two samples (one per pixel, against the direction; x divided by Pixel Aspect).
+// Without a direction (Use Target with Target on Center), one sample: the pixel itself (isIdentity() gives the
+// Source).
+void
+DirBlur2Plugin::linearGeometry(double time,
+                               double par,
+                               DirBlur2Settings* s) const
+{
+    double dx = 0., dy = 0.;
+
+    if ( !linearDirection(time, par, &dx, &dy) ) {
+        s->nLinear = 1;
+        s->spread = 0.;
+    }
+    s->dx = dx / s->pixelAspect;
+    s->dy = dy;
+}
+
+// Zoom, Radial: the centre, divided by Quality q (in the image q times smaller, pixel i covers q i to q i + q), at
+// the index of the pixel whose centre it is (pixel x covers x to x + 1, its centre at x + 0.5), so that the
+// blur keeps its place at every Quality
+void
+DirBlur2Plugin::centreGeometry(double time,
+                               const OfxPointD& renderScale,
+                               double par,
+                               double q,
+                               DirBlur2Settings* s) const
+{
+    const OfxPointD center = _center->getValueAtTime(time);
+    // from the bottom left corner of pixel (0, 0)
+    const double cx = center.x * renderScale.x / par;
+    const double cy = center.y * renderScale.y;
+
+    s->zcx = cx / q - 0.5;
+    s->zcy = cy / q - 0.5;
+}
+
+// Zoom: the way (towards the centre, away from it with a negative Length), Pixel Offset (the first samples that
+// count as black, or those added before the pixel) and Holdout; with Length 0, no blur (as isIdentity()),
+// whatever Pixel Offset and Holdout are
+void
+DirBlur2Plugin::zoomOptions(double time,
+                            double renderScale,
+                            DirBlur2Settings* s) const
+{
+    s->outward = _length->getValueAtTime(time) < 0.;
+    if (absLength(time) > 0.) {
+        s->skip = pixelOffsetSamples(time, renderScale);
+        s->holdout = (HoldoutEnum)_holdout->getValueAtTime(time);
+    }
+}
 
 // the internal render function
 template <int nComponents>
@@ -1512,12 +1663,10 @@ DirBlur2Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     rois.setRegionOfInterest(*_srcClip, roi);
 }
 
-// The region of the Source src (pixels of the image the blur is done on, at the render scale renderScale, Length lq
-// and the centre c in those pixels, from the bottom left corner of pixel (0, 0)), grown: Linear by the length of the
-// blur along each axis, rounded down, plus one pixel; Zoom, with
-// the pixels around the centre, by the reach of the samples (see below), the same on every side; Radial to the box
-// of the circle around the centre through the farthest corner of the Source, plus one pixel. Length 0: the region
-// of the Source. A negative Length grows Linear and Radial as the positive one.
+// The region of definition of the blur of the Source region src: src is in pixels of the image the blur is done on
+// (at the render scale renderScale), and so are Length lq and the centre c (from the bottom left corner of pixel
+// (0, 0)). Each type grows src by the reach of its samples (linearRod(), zoomRod(), radialRod()); with Length 0
+// it is src.
 OfxRectD
 DirBlur2Plugin::blurRod(double time,
                         double par,
@@ -1526,67 +1675,104 @@ DirBlur2Plugin::blurRod(double time,
                         double lq,
                         const OfxPointD& c) const
 {
-    OfxRectD r = src;
     if (lq == 0.) {
-        return r;
+        return src;
     }
     switch ( (TypeEnum)_type->getValueAtTime(time) ) {
-    case eTypeLinear: {
-        double dx = 0., dy = 0.;
-        if ( linearDirection(time, par, &dx, &dy) ) {
-            // (plus one pixel: the length along an axis may be a whole number only up to rounding)
-            const double padX = std::floor( std::fabs(lq * dx) ) + 1.;
-            const double padY = std::floor( std::fabs(lq * dy) ) + 1.;
-            r.x1 -= padX;
-            r.x2 += padX;
-            r.y1 -= padY;
-            r.y2 += padY;
-        }
-        break;
+    case eTypeLinear:
+
+        return linearRod(time, par, src, lq);
+    case eTypeZoom:
+
+        return zoomRod(time, renderScale, src, lq, c);
+    case eTypeRadial:
+
+        return radialRod(src, c);
     }
-    case eTypeZoom: {
-        // The samples of a pixel are at most the length away from it, along its ray (the walk of a holdout goes
-        // on only over held pixels, which are in the Source), or the reach of the samples that a negative Pixel
-        // Offset adds; a horizontal step is up to 1 / |Pixel Aspect| pixels wide; plus one pixel for the
-        // rounding to the nearest pixel. The region also covers the centre, with one pixel around it.
-        double reach = lq;
-        const int skip = pixelOffsetSamples(time, renderScale);
-        if (skip < 0) {
-            reach = (std::max)( reach, -skip / samples(time) );
-        }
-        const double padX = std::floor( reach * (std::max)( 1., 1. / std::fabs( pixelAspect(time) ) ) ) + 1.;
-        const double padY = std::floor(reach) + 1.;
-        r.x1 = (std::min)( src.x1, std::floor(c.x) - 1. ) - padX;
-        r.y1 = (std::min)( src.y1, std::floor(c.y) - 1. ) - padY;
-        r.x2 = (std::max)( src.x2, std::floor(c.x) + 2. ) + padX;
-        r.y2 = (std::max)( src.y2, std::floor(c.y) + 2. ) + padY;
-        if (_length->getValueAtTime(time) < 0.) {
-            // with a negative Length, at least the region of the reference: from the Source and the centre
-            // (towards the bottom left, from c - 0.5, the index of the pixel whose centre it is), by the length
-            // plus its whole part f, rounded outwards, one pixel less towards the bottom left and one more
-            // towards the top right
-            const double f = std::floor(lq);
-            r.x1 = (std::min)( r.x1, std::ceil( (std::min)(src.x1, c.x - 0.5) - lq ) + 1. - f );
-            r.y1 = (std::min)( r.y1, std::ceil( (std::min)(src.y1, c.y - 0.5) - lq ) + 1. - f );
-            r.x2 = (std::max)( r.x2, std::floor( (std::max)(src.x2, c.x) + lq ) + f + 1. );
-            r.y2 = (std::max)( r.y2, std::floor( (std::max)(src.y2, c.y) + lq ) + f + 1. );
-        }
-        break;
+
+    return src;
+}
+
+// Linear: the Source grown by the length of the blur along each axis, rounded down, plus one pixel (the length
+// along an axis may be a whole number only up to rounding); without a direction, the Source
+OfxRectD
+DirBlur2Plugin::linearRod(double time,
+                          double par,
+                          const OfxRectD& src,
+                          double lq) const
+{
+    OfxRectD r = src;
+    double dx = 0., dy = 0.;
+
+    if ( linearDirection(time, par, &dx, &dy) ) {
+        const double padX = std::floor( std::fabs(lq * dx) ) + 1.;
+        const double padY = std::floor( std::fabs(lq * dy) ) + 1.;
+        r.x1 -= padX;
+        r.x2 += padX;
+        r.y1 -= padY;
+        r.y2 += padY;
     }
-    case eTypeRadial: {
-        double radius = 0.;
-        for (int j = 0; j < 4; ++j) {
-            const double vx = ( (j & 1) ? src.x2 : src.x1 ) - c.x;
-            const double vy = ( (j >> 1) ? src.y2 : src.y1 ) - c.y;
-            radius = (std::max)( radius, std::sqrt(vx * vx + vy * vy) );
-        }
-        r.x1 = (std::min)(src.x1, std::ceil(c.x - radius) - 1.);
-        r.y1 = (std::min)(src.y1, std::ceil(c.y - radius) - 1.);
-        r.x2 = (std::max)(src.x2, std::floor(c.x + radius) + 1.);
-        r.y2 = (std::max)(src.y2, std::floor(c.y + radius) + 1.);
-        break;
+
+    return r;
+}
+
+// Zoom: the samples of a pixel are at most the length away from it, along its ray (the walk of a holdout goes on
+// only over held pixels, which are in the Source), or the reach of the samples that a negative Pixel Offset adds;
+// a horizontal step is up to 1 / |Pixel Aspect| pixels wide; plus one pixel for the rounding to the nearest pixel.
+// The region also covers the centre, with one pixel around it, the same on every side.
+OfxRectD
+DirBlur2Plugin::zoomRod(double time,
+                        double renderScale,
+                        const OfxRectD& src,
+                        double lq,
+                        const OfxPointD& c) const
+{
+    OfxRectD r;
+    double reach = lq;
+    const int skip = pixelOffsetSamples(time, renderScale);
+
+    if (skip < 0) {
+        reach = (std::max)( reach, -skip / samples(time) );
     }
+    const double padX = std::floor( reach * (std::max)( 1., 1. / std::fabs( pixelAspect(time) ) ) ) + 1.;
+    const double padY = std::floor(reach) + 1.;
+    r.x1 = (std::min)( src.x1, std::floor(c.x) - 1. ) - padX;
+    r.y1 = (std::min)( src.y1, std::floor(c.y) - 1. ) - padY;
+    r.x2 = (std::max)( src.x2, std::floor(c.x) + 2. ) + padX;
+    r.y2 = (std::max)( src.y2, std::floor(c.y) + 2. ) + padY;
+    if (_length->getValueAtTime(time) < 0.) {
+        // with a negative Length, at least the region of the reference: from the Source and the centre
+        // (towards the bottom left, from c - 0.5, the index of the pixel whose centre it is), by the length
+        // plus its whole part f, rounded outwards, one pixel less towards the bottom left and one more
+        // towards the top right
+        const double f = std::floor(lq);
+        r.x1 = (std::min)( r.x1, std::ceil( (std::min)(src.x1, c.x - 0.5) - lq ) + 1. - f );
+        r.y1 = (std::min)( r.y1, std::ceil( (std::min)(src.y1, c.y - 0.5) - lq ) + 1. - f );
+        r.x2 = (std::max)( r.x2, std::floor( (std::max)(src.x2, c.x) + lq ) + f + 1. );
+        r.y2 = (std::max)( r.y2, std::floor( (std::max)(src.y2, c.y) + lq ) + f + 1. );
     }
+
+    return r;
+}
+
+// Radial: the box of the circle around the centre through the farthest corner of the Source, plus one pixel (a
+// negative Length turns the other way, on the same circle)
+OfxRectD
+DirBlur2Plugin::radialRod(const OfxRectD& src,
+                          const OfxPointD& c)
+{
+    OfxRectD r;
+    double radius = 0.;
+
+    for (int j = 0; j < 4; ++j) {
+        const double vx = ( (j & 1) ? src.x2 : src.x1 ) - c.x;
+        const double vy = ( (j >> 1) ? src.y2 : src.y1 ) - c.y;
+        radius = (std::max)( radius, std::sqrt(vx * vx + vy * vy) );
+    }
+    r.x1 = (std::min)(src.x1, std::ceil(c.x - radius) - 1.);
+    r.y1 = (std::min)(src.y1, std::ceil(c.y - radius) - 1.);
+    r.x2 = (std::max)(src.x2, std::floor(c.x + radius) + 1.);
+    r.y2 = (std::max)(src.y2, std::floor(c.y + radius) + 1.);
 
     return r;
 }
