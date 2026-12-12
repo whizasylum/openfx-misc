@@ -1728,25 +1728,24 @@ struct ErodeBlurThresholds
 // The thresholds for an erosion (or a dilation) of radius r (the geometric mean of the x and y radii, in
 // pixels, > 0), and the Blur parameter.
 // For a dilation, the low threshold is c - kLow/r (at least 0), and the high one, at Blur 0, is c + kHigh/r
-// (r > 1) or (1 + r - r^2)/(1 + 3r) (r <= 1). The two branches do not meet at r = 1 (0.2435 and 0.25): the
-// output jumps by about 0.003 next to the edge, as in the tests/nuke reference. Blur moves the high threshold
-// linearly: to 0.5 at Blur 1 for r > 1, by r^2/(1 + 3r) per unit of Blur for r <= 1, up to 1 at most (with
-// a negative Blur, it is not limited, and may cross the low one). An erosion uses 1 minus these thresholds, in
-// reverse order. The constants are fitted to the tests/nuke reference images (within 1e-6, sizes up to 7.5 pixels).
-// As the size goes to 0, the blur (of width 1) still moves the edge pixels by about 0.056: only size 0 is an
-// identity.
+// (r > 1) or (1 + r - r^2)/(1 + 3r) - d r^2 (r <= 1), where d = 1/4 - c - kHigh makes the two branches meet at
+// r = 1. Blur moves the high threshold linearly: to 0.5 at Blur 1 for r > 1, by r^2/(1 + 3r) + d r^2 per unit
+// of Blur for r <= 1 (the two steps meet at r = 1 too), up to 1 at most (with a negative Blur, it is not
+// limited, and may cross the low one). An erosion uses 1 minus these thresholds, in reverse order. As the size
+// goes to 0, the blur (of width 1) still moves the edge pixels by about 0.056: only size 0 is an identity.
 inline ErodeBlurThresholds
 erodeBlurThresholds(double r,
                     double blur,
                     bool erode)
 {
-    constexpr double c = 0.1192628;
-    constexpr double kLow = 0.1094728;
-    constexpr double kHigh = 0.1242772;
+    constexpr double c = 0.119263;
+    constexpr double kLow = 0.109473;
+    constexpr double kHigh = 0.124277;
+    constexpr double d = 0.25 - c - kHigh;
     const double low = (std::max)(0., c - kLow / r);
     const bool partial = (r <= 1.);
-    const double high0 = partial ? (1. + r - r * r) / (1. + 3. * r) : c + kHigh / r;
-    const double step = partial ? r * r / (1. + 3. * r) : 0.5 - high0;
+    const double high0 = partial ? (1. + r - r * r) / (1. + 3. * r) - d * r * r : c + kHigh / r;
+    const double step = partial ? r * r / (1. + 3. * r) + d * r * r : 0.5 - high0;
     const double high = (std::min)(high0 + blur * step, 1.);
     if (erode) {
         return {1. - high, 1. - low};

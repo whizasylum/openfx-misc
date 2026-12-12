@@ -1960,11 +1960,11 @@ tests=(
     "ErodeBlur 4 equal thresholds erode|eu.cimg.ErodeBlur|filter|float|mean=0.5,0.5,0.5,1||-m 4 -i Source=solid:0.5,0.5,0.5,1 -i Mask=none size=0.25 blur=3"
     # ErodeBlur 5 (#433): on a uniform image the blur does nothing (the edge pixels are repeated), so
     # the alpha is remapped by the thresholds of the radius r = sqrt(|size|/PAR * |size|) (PAR 16/15):
-    # defaults (dilate, size 1, r = 0.968): thresholds 0.1192628 - 0.1094728/r and (1+r-r^2)/(1+3r),
-    # 0.1 -> 0.3639; erode, size 3 (r = 2.905), Blur 0.5: 1 - (0.1192628 + 0.1242772/r), moved
-    # halfway to 0.5, and 1 - (0.1192628 - 0.1094728/r), 0.8 -> 0.5253; size 0.25 (r = 0.242,
+    # defaults (dilate, size 1, r = 0.968): thresholds 0.119263 - 0.109473/r and (1+r-r^2)/(1+3r) - d r^2
+    # (d = 1/4 - 0.119263 - 0.124277), 0.1 -> 0.3726; erode, size 3 (r = 2.905), Blur 0.5: 1 - (0.119263 +
+    # 0.124277/r), moved halfway to 0.5, and 1 - (0.119263 - 0.109473/r), 0.8 -> 0.5253; size 0.25 (r = 0.242,
     # the low threshold clamped to 0): 0.6 -> 0.4166. Size 0 is an identity.
-    "ErodeBlur defaults|eu.cimg.ErodeBlur|filter|float|notidentity+mean=0.5,0.5,0.5,0.3639+tol=0.001||-i Source=solid:0.5,0.5,0.5,0.1 -i Mask=none"
+    "ErodeBlur defaults|eu.cimg.ErodeBlur|filter|float|notidentity+mean=0.5,0.5,0.5,0.3726+tol=0.001||-i Source=solid:0.5,0.5,0.5,0.1 -i Mask=none"
     "ErodeBlur size 3 blur 0.5|eu.cimg.ErodeBlur|filter|float|mean=0.5,0.5,0.5,0.5253+tol=0.001||-i Source=solid:0.5,0.5,0.5,0.8 -i Mask=none size=3,3 blur=0.5"
     "ErodeBlur size 0.25|eu.cimg.ErodeBlur|filter|float|mean=0.5,0.5,0.5,0.4166+tol=0.001||-i Source=solid:0.5,0.5,0.5,0.6 -i Mask=none size=0.25,0.25"
     "ErodeBlur size 0|eu.cimg.ErodeBlur|filter|float|identity+mean=0.5,0.5,0.5,0.6||-i Source=solid:0.5,0.5,0.5,0.6 -i Mask=none size=0,0"

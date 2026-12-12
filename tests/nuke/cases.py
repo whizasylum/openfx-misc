@@ -9233,6 +9233,24 @@ KNOWN = {
         ("Erode (blur) size 4,-0.5, square", twin(194, 0.59)),
         ("Erode (blur) size -3,3, square (y is larger in pixels)",
          twin(223, 0.55)),
+        # ErodeBlur's thresholds at radii up to 1 pixel (#543). Ours meets
+        # the r > 1 branch at r = 1: the high threshold of r <= 1 is
+        # (1 + r - r^2)/(1 + 3r) - d r^2 and its Blur step r^2/(1 + 3r) +
+        # d r^2, with d = 1/4 - c - kHigh = 0.00646. Reference (in the
+        # first version of this PR): no d r^2 term, so at r = 1 the high
+        # threshold jumps from 0.25 (r <= 1) to c + kHigh = 0.2435 (r > 1),
+        # and its step from 0.25 to 0.2565: the output jumps by about 0.003
+        # next to the edge; c = 0.1192628, kLow = 0.1094728 and
+        # kHigh = 0.1242772, fitted to the reference within 1e-6 (sizes up
+        # to 7.5 pixels; ours: 0.119263, 0.109473, 0.124277). Measured at
+        # the fix: defaults (size -1, r = 0.968): 160 of 1024 pixels, up to
+        # 0.023; size 0.5: 60 pixels, up to 0.002; sizes 0.05 and -0.05: 68
+        # pixels, up to 0.0017. Their twins allow those pixels, each within
+        # a bound.
+        ("Erode (blur) defaults (ErodeBlur)", twin(162, 0.023)),
+        ("Erode (blur) size 0.5, square (ErodeBlur 0.5)", twin(62, 0.0021)),
+        ("Erode (blur) size 0.05, square", twin(70, 0.0019)),
+        ("Erode (blur) size -0.05, square", twin(70, 0.0019)),
     ],
 }
 _BY_NAME = {_c["name"]: _c for _c in CASES}
