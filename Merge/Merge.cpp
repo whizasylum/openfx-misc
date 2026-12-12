@@ -143,10 +143,10 @@ enum MergePluginEnum
 // History:
 // 1.0: Original version
 // 2.0: After fixing https://github.com/NatronGitHub/Natron/issues/647
-// 1.1 and 2.1 (every Merge plug-in, kept for backward compatibility): a merge result beyond the float range
-//      gives +-FLT_MAX, not +-inf, and a huge masked alpha (a + b - ab) no longer gives NaN (SupportExt #80);
-//      infinite A and B values are made finite (+-FLT_MAX) before the operator, instead of giving NaN
-//      (inf - inf, inf * 0) (SupportExt #82);
+// 1.1 and 2.1 (every Merge plug-in, kept for backward compatibility): a huge masked alpha (a + b - ab) no longer
+//      gives NaN (SupportExt #80); an infinite A, B or alpha is kept, and an operator whose formula would make a
+//      NaN from it (inf - inf, inf * 0) gives the limit of that formula instead (SupportExt #82 and #395); a merge
+//      result beyond the float range is +-inf;
 //      MergeRoto also renders on hosts without the plane suite v2 (e.g. OFX 1.4 hosts), with no roto mask and
 //      the Mask clip image as the mask (render failed before);
 //      MergeRoto: a NaN or infinite RotoMask sample gives a finite result (NaN is 0, +-inf is +-FLT_MAX, as in

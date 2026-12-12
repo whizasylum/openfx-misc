@@ -66,8 +66,9 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              (version 2 aligned them on the last frame and dropped the lower bound, e.g. only frame 2 for range 0..2 with interval 2)
 // version 3.1: Min and Max give 0 where no frame has a source pixel (they gave an infinite value, and NaN
 //              with a mask or Mix), and Decay is clamped to [0,1], its range, on hosts that do not enforce it
-//              (NaN audit); a merge result (Product, Over...) beyond the float range gives +-FLT_MAX, not +-inf (SupportExt #80),
-//              and infinite inputs of the merge operators are made finite (+-FLT_MAX) instead of giving NaN (SupportExt #82);
+//              (NaN audit); infinite inputs of the merge operators (Sum, Product, Over...) are kept, and an operator
+//              gives the limit of its formula where it would make a NaN (inf - inf, inf * 0), instead of the NaN
+//              (SupportExt #82 and #395); a result beyond the float range is +-inf;
 //              a NaN Foreground Matte sample is 0, as in the mask mix (the frame was skipped, as under a matte) (issue #220)
 //              Not an identity (pass-through of the only frame blended) where Mix, the mask, unprocessed channels or
 //              the operator change it, and the unprocessed channels are the source ones with Mix 1 and no mask (they were 0);
@@ -1131,15 +1132,15 @@ FrameBlendPlugin::isIdentity(const IsIdentityArguments &args,
         case eOperationAverage:
         case eOperationSum:
         case eOperationOver:
-            // on float images, the merge operators make the infinite values finite (+-FLT_MAX,
-            // SupportExt #82), and -0 gives +0 (0 + -0 = +0); on byte and short images, they copy
-            // the pixel (0 + A, A / 1, A over 0)
+            // on float images, -0 gives +0 (0 + -0 = +0); on byte and short images, the merge
+            // operators copy the pixel (0 + A, A / 1, A over 0)
             copiesFrame = ( _srcClip->getPixelDepth() != eBitDepthFloat );
             break;
         case eOperationProduct:
             // the initial value maxValue is multiplied by 1 - Decay, then by the pixel divided by
             // maxValue (issue #335): with Decay 0, a copy on byte and short images (maxValue * A /
-            // maxValue is exact); on float images, the merge operators make the infinite values finite
+            // maxValue is exact); on float images, not taken as a copy: 1 * A is exact there too, but,
+            // conservatively, isIdentity is left as it was
             copiesFrame = ( _srcClip->getPixelDepth() != eBitDepthFloat ) && (getDecay(time) <= 0.);
             break;
         default:
