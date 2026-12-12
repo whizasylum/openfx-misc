@@ -2990,7 +2990,8 @@ combined matte|general|float||show=6 $_pik_masks $_pik_clip
 status|general|float||show=7 $_pik_masks $_pik_clip
 intermediate|general|float||show=8 $_pik_masks
 unpremultiplied|general|float||show=10 $_pik_masks $_pik_clip
-composite|general|float||show=11 $_pik_masks
+composite|general|float|mean=0.298,0.219,0.174,1+tol=0.002|show=11 $_pik_masks
+composite Bg alpha|general|float|mean=0.371,0.223,0.134,0.582+tol=0.002|show=11 -i Bg=file:pikbg.pfm+pikfg.alpha.pfm
 composite Bg luminance|general|float|mean=0.372,0.223,0.134,1+tol=0.002|show=11 ubl=1
 green screen|general|float||screenType=0 redWeight=0.8 blueGreenWeight=0.2
 pick|general|float||screenType=2 color=0.1,0.25,0.75

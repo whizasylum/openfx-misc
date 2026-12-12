@@ -182,6 +182,8 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              inputs is unchanged where its computation did not overflow.
 // versions 1.1 and 2.0: the opaque alpha of the Source and Clean Plate outputs of an RGB input, and of the
 //              Source Alpha, Inside Mask and Outside Mask outputs, is 1 in 16-bit images too (it was 1/65535)
+// versions 1.1 and 2.0: the Composite output is over Bg (it was over opaque black unless Use Bg Luminance or
+//              Use Bg Chroma was checked: Bg was not read)
 // versions 1.1 and 2.0: Clean Plate output with C disconnected (and a screen type other than Pick) is not a
 //              pass-through of the disconnected C (which 1.0, in Natron 2.5, was): it is transparent black (issue #328)
 // version 2.0: Luminance Match (with Screen Range), Autolevels (with the Yellow, Cyan and Magenta overrides) and
@@ -216,7 +218,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 #define kClipC "C"
 #define kClipCHint "(optional) A clean plate if available, or the output of PIKColor to generate the clean plate at each frame."
 #define kClipBg "Bg"
-#define kClipBgHint "(optional) The background image. This is used in calculating fine edge detail when the 'Use Bg Luminance' or 'Use Bg Chroma' options are checked."
+#define kClipBgHint "(optional) The background image. This is used in calculating fine edge detail when the 'Use Bg Luminance' or 'Use Bg Chroma' options are checked, and it is the background that the Composite output composites over."
 #define kClipInsideMask "InM"
 #define kClipInsideMaskHint "The Inside Mask, or holdout matte, or core matte, used to confirm areas that are definitely foreground."
 #define kClipOutsidemask "OutM"
@@ -420,7 +422,7 @@ enum ColorspaceEnum
 #define kParamOutputModeOptionIntermediate "Intermediate", "Color is the source color. Alpha is the foreground key. Use for multi-pass keying.", "intermediate"
 #define kParamOutputModeOptionPremultiplied "Premultiplied", "Color is the Source color after key color suppression, multiplied by alpha. Alpha is the foreground key.", "premultiplied"
 #define kParamOutputModeOptionUnpremultiplied "Unpremultiplied", "Color is the Source color after key color suppression. Alpha is the foreground key.", "unpremultiplied"
-#define kParamOutputModeOptionComposite "Composite", "Color is the composite of Source and Bg. Alpha is the foreground key.", "composite"
+#define kParamOutputModeOptionComposite "Composite", "Color is the composite of Source over Bg. Alpha is the alpha of that composite: the foreground key over the Bg alpha (opaque if Bg has no alpha).", "composite"
 
 enum OutputModeEnum
 {
@@ -1676,7 +1678,7 @@ private:
                 if (cPix && !_useColor) {
                     readPixel(cPix, cComponents, true, c);
                 }
-                if ( bgPix && (_ubc || _ubl) ) {
+                if (bgPix) {
                     readPixel(bgPix, bgComponents, false, bg);
                 }
 
@@ -2238,7 +2240,8 @@ PIKPlugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     inputClips.push_back(_cClip);
     bool ubl = _ubl->getValueAtTime(time);
     bool ubc = _ubc->getValueAtTime(time);
-    if (!ubl && !ubc) {
+    OutputModeEnum outputMode = (OutputModeEnum)_outputMode->getValueAtTime(time);
+    if ( !ubl && !ubc && (outputMode != eOutputModeComposite) ) {
         rois.setRegionOfInterest(*_bgClip, emptyRoD);
     } else {
         inputClips.push_back(_bgClip);
