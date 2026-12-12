@@ -5353,7 +5353,7 @@ IMAGES["zdepth_split_far1"] = _split_depth(.5, .75)
 
 
 def zdefocus_param_case(name, nuke_params, ofx_params, depth,
-                        image="impulse", filter=None, **kwargs):
+                        image="impulse", filter=None, mask=None, **kwargs):
     """ZDefocus2 against ZDefocusCImg with these params, Size 20, Maximum 40.
 
     Args:
@@ -5363,6 +5363,8 @@ def zdefocus_param_case(name, nuke_params, ofx_params, depth,
         depth: the Depth image (its red, in depth.Z for the reference).
         image: the Source input.
         filter: the Filter input, if any.
+        mask: the Mask input, if any (the reference's mask input is its
+            third).
         **kwargs: more case() arguments (channels, tolerance).
 
     Returns:
@@ -5376,9 +5378,11 @@ def zdefocus_param_case(name, nuke_params, ofx_params, depth,
                 (CIMG + "CImgZDefocus", dict({"size": 20., "maxSize": 40.,
                                               "useFocusPoint": 0},
                                              **ofx_params)),
-                nuke_inputs=[image] + ([filter] if filter else []),
+                nuke_inputs=([image, filter] if filter or mask else [image])
+                + ([mask] if mask else []),
                 clips=dict({"Source": image, "Depth": depth},
-                           **({"Filter": filter} if filter else {})),
+                           **({"Filter": filter} if filter else {}),
+                           **({"Mask": mask} if mask else {})),
                 nuke_post=("d = nuke.nodes.Expression("
                            "inputs=[images['%s']], expr0=%r)\n"
                            "d['channel0'].fromScript('depth.Z')\n"
@@ -5642,6 +5646,17 @@ CASES += [
                         dict(_DEPTH1[1], filterType="Image",
                              filterChannel="R"),
                         "depth2", filter="bokeh_kernel"),
+    # The red of the Filter goes from -0.5 to 1.44: Clamp Image Filter
+    # clamps it to [0, 1].
+    zdefocus_param_case("image, filter channel red, clamp (ZDefocusCImg "
+                        "Clamp Image Filter)",
+                        dict(_DEPTH1[0], filter_type="image",
+                             legacy_resize_mode=False,
+                             filter_channel=Script("rgba.red"),
+                             clamp_image_filter=True),
+                        dict(_DEPTH1[1], filterType="Image",
+                             filterChannel="R", clampImageFilter=1),
+                        "depth2", filter="bokeh_kernel"),
     zdefocus_param_case("image, use input channels (ZDefocusCImg Use Input "
                         "Channels)",
                         dict(_DEPTH1[0], filter_type="image",
@@ -5739,6 +5754,17 @@ CASES += [
     zdefocus_param_case("mix 0.5 (ZDefocusCImg Mix)",
                         dict(_DEPTH1[0], mix=.5),
                         dict(_DEPTH1[1], mix=.5), "depth2", image="ramp"),
+    # The Mask (0 on the left, 1 on the right, a ramp between), and with
+    # Invert Mask and Fringe.
+    zdefocus_param_case("mask (ZDefocusCImg Mask)", dict(_DEPTH1[0], **MASKED),
+                        dict(_DEPTH1[1]), "depth2", image="ramp",
+                        mask="mask"),
+    zdefocus_param_case("mask, inverted, fringe (ZDefocusCImg Invert Mask, "
+                        "Fringe)",
+                        dict(_DEPTH1[0], invert_mask=True, fringe=True,
+                             **MASKED),
+                        dict(_DEPTH1[1], maskInvert=1, maskFringe=1),
+                        "depth2", image="ramp", mask="mask"),
     zdefocus_param_case("channels rgb (ZDefocusCImg Process A off)",
                         dict(_DEPTH1[0], channels=Script("rgb")),
                         dict(_DEPTH1[1], NatronOfxParamProcessA=0), "depth2",
@@ -7534,6 +7560,11 @@ KNOWN = {
          twin(186, 0.007)),
         ("ZDefocus2 image, use input channels (ZDefocusCImg Use Input "
          "Channels)", twin(234, 0.007)),
+        # Clamp Image Filter on the red of the Filter (-0.5 to 1.44): the
+        # same kernel offset and size as above, on 184 of the 1024 pixels,
+        # by up to 5.95e-3, as with Filter Channel red alone.
+        ("ZDefocus2 image, filter channel red, clamp (ZDefocusCImg Clamp "
+         "Image Filter)", twin(186, 0.007)),
         # With Blur Inside, the reference softens only the pixels whose blur
         # is exactly 0 (within the depth of field, or at the focus) with a
         # kernel of about 0.5 pixel (see the in-focus case below), and
@@ -7655,6 +7686,18 @@ KNOWN = {
         ("ZDefocus2 depth of field 0.4 (ZDefocusCImg Depth of Field)",
          twin(6, 0.0027)),
         ("ZDefocus2 mix 0.5 (ZDefocusCImg Mix)", twin(324, 0.0026)),
+        # The Mask: the Disc's coverage differs where the mask lets the blur
+        # through, on 224 of the 1024 pixels, by up to 3.0e-3, in the
+        # columns near the image edges.
+        ("ZDefocus2 mask (ZDefocusCImg Mask)", twin(227, 0.004)),
+        # With Invert Mask and Fringe, the reference's weight is 1 - 4m(1-m)
+        # below a mask of 1 and 0 from 1 on, a hard line one pixel inside
+        # the mask edge (a defect); ofxsMaskFringe's is 1 - 4c(1-c) for
+        # every m (c the mask clamped to [0, 1]), so inside the mask the
+        # effect applies fully. 480 of the 1024 pixels differ, by up to
+        # 0.24 (the Disc's coverage as above, and the mask's inside).
+        ("ZDefocus2 mask, inverted, fringe (ZDefocusCImg Invert Mask, "
+         "Fringe)", twin(485, 0.24)),
         ("ZDefocus2 channels rgb (ZDefocusCImg Process A off)",
          twin(245, 0.0043))],
 }
