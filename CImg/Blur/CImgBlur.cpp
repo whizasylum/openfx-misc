@@ -189,7 +189,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 // version 5 (#433)
 #define kPluginDescriptionErodeBlur \
 "Erodes (positive Size) or dilates (negative Size) a mask by blurring it, then remapping the blurred values linearly from two thresholds to 0 and 1, and clamping them to [0,1].\n" \
-"The blur is a Gaussian whose full width at half maximum, along each axis, is r+max(r,1) pixels, where r is the size along that axis in pixels (x: the size divided by the pixel aspect ratio), so twice the size from 1 pixel on; outside the image, the nearest pixel is repeated. Above a width of about Quality pixels, the blur is computed on a reduced image (see Quality). When the x and y sizes have different signs, only the larger one is applied. The two thresholds depend on the geometric mean of the x and y sizes, and on Blur: a size below 1 pixel gives a partial erosion or dilation of the edge pixels, and with a Blur of 1 the blurred value of the original edge (0.5) is mapped to 0 (erosion) or 1 (dilation) from a size of 1 pixel on. A size of 0 leaves the image unchanged.\n" \
+"The blur is a Gaussian whose full width at half maximum, along each axis, is r+max(r,1) pixels, where r is the size along that axis in pixels (x: the size divided by the pixel aspect ratio), so twice the size from 1 pixel on; outside the image, the nearest pixel is repeated. Above a width of about Quality pixels, the blur is computed on a reduced image (see Quality). When the x and y sizes have different signs, only the larger one (in pixels; x if they are equal) is applied. An axis of size 0 is not blurred. The two thresholds depend on the geometric mean of the x and y sizes (on the other size alone when one of them is 0), and on Blur: a size below 1 pixel gives a partial erosion or dilation of the edge pixels, and with a Blur of 1 the blurred value of the original edge (0.5) is mapped to 0 (erosion) or 1 (dilation) from a size of 1 pixel on. Sizes of 0, 0 leave the image unchanged.\n" \
 "This works best on mask images (with values 0 or 1). On images with intermediate values, ErodeCImg or FilterErodeCImg may be better.\n" \
 "CImg is a free, open-source library distributed under the CeCILL-C " \
 "(close to the GNU LGPL) or CeCILL (compatible with the GNU GPL) licenses. " \
@@ -333,7 +333,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 #define kParamErodeSize "size"
 #define kParamErodeSizeLabel "Size"
 #define kParamErodeSizeHintV4 "How much to shrink the black and white mask, in pixels (can be negative to dilate)."
-#define kParamErodeSizeHint "How much to shrink the black and white mask (positive) or to grow it (negative), in pixels, along x and y (x: divided by the pixel aspect ratio). When the two sizes have different signs, only the larger one (in pixels; x if they are equal) is applied, the other one being taken as 0. A size below 1 pixel erodes or dilates the edge pixels partially; even a tiny size blurs the edge pixels slightly. 0, 0 leaves the image unchanged."
+#define kParamErodeSizeHint "How much to shrink the black and white mask (positive) or to grow it (negative), in pixels, along x and y (x: divided by the pixel aspect ratio). When the two sizes have different signs, only the larger one (in pixels; x if they are equal) is applied, the other one being taken as 0. A size of 0 leaves that axis unblurred, and the thresholds then depend on the other size alone, instead of the geometric mean of the two: the result changes abruptly as one size reaches 0. A size below 1 pixel erodes or dilates the edge pixels partially; even a tiny size blurs the edge pixels slightly. 0, 0 leaves the image unchanged."
 
 #define kParamErodeQuality "quality"
 #define kParamErodeQualityLabel "Quality"
@@ -1456,17 +1456,22 @@ hasSharpenMinMax(BlurPluginEnum blurPlugin,
 // sizes of the FIR Gaussian blur (makeFirKernel) along x and y, and erosion or dilation
 struct ErodeBlurGeometry
 {
-    double rx = 0.; // the erosion radii
+    double rx = 0.; // the erosion radii (0: the axis is not blurred)
     double ry = 0.;
-    double sx = 0.; // the blur sizes: r + max(r, 1)
+    double sx = 0.; // the blur sizes: r + max(r, 1), or 0
     double sy = 0.;
     bool erode = false; // else a dilation
+
+    // the radius that the thresholds of a single pass use: the geometric mean of the radii of the blurred axes
+    double radius() const
+    {
+        return (rx > 0. && ry > 0.) ? std::sqrt(rx * ry) : (std::max)(rx, ry);
+    }
 };
 
 // sizeX and sizeY are the signed sizes in pixels (positive: erode). When their signs differ, only the larger
-// one (x if they are equal) is applied, and the other one is taken as 0. When one of them is 0 (or tiny), it
-// is raised to the other one, or to 0.2 if the other one is larger: both axes are always blurred, unless both
-// are 0 (no change).
+// one (x if they are equal) is applied, and the other one is taken as 0. An axis of size 0 is not blurred.
+// Both 0: no change.
 inline ErodeBlurGeometry
 erodeBlurGeometry(double sizeX,
                   double sizeY)
@@ -1480,9 +1485,6 @@ erodeBlurGeometry(double sizeX,
     if ( !(ry > 0.) ) {
         ry = 0.;
     }
-    if (rx == 0. && ry == 0.) {
-        return g; // no change
-    }
     if ( (sizeX > 0. && sizeY < 0.) || (sizeX < 0. && sizeY > 0.) ) {
         if (rx >= ry) {
             ry = 0.;
@@ -1494,12 +1496,14 @@ erodeBlurGeometry(double sizeX,
     } else {
         g.erode = (sizeX > 0. || sizeY > 0.);
     }
-    constexpr double kMinRadius = 0.2;
-    const double rmin = (std::min)( kMinRadius, (std::max)(rx, ry) );
-    g.rx = (std::max)(rx, rmin);
-    g.ry = (std::max)(ry, rmin);
-    g.sx = g.rx + (std::max)(g.rx, 1.);
-    g.sy = g.ry + (std::max)(g.ry, 1.);
+    if (rx > 0.) {
+        g.rx = rx;
+        g.sx = rx + (std::max)(rx, 1.);
+    }
+    if (ry > 0.) {
+        g.ry = ry;
+        g.sy = ry + (std::max)(ry, 1.);
+    }
 
     return g;
 }
@@ -2587,8 +2591,9 @@ public:
         double t1 = 0.;
         if (_erodeBlurGaussian) {
             const ErodeBlurGeometry g = erodeGeometry(params, args.renderScale);
-            if (g.rx > 0.) { // else size 0: the render returns before the remap (an identity)
-                const ErodeBlurThresholds t = erodeBlurThresholds(std::sqrt(g.rx * g.ry), params.erodeBlur, g.erode);
+            const double r = g.radius();
+            if (r > 0.) { // else size 0: the render returns before the remap (an identity)
+                const ErodeBlurThresholds t = erodeBlurThresholds(r, params.erodeBlur, g.erode);
                 t0 = t.t0;
                 t1 = t.t1;
             }
@@ -2936,7 +2941,7 @@ public:
             // the blur does nothing (issue #324). Even with erodeSize = 0 (thresholds 0 and 1), the
             // clamp changes the float images (the only depth supported) that are not in [0,1].
             // Version 5 leaves the image unchanged at size 0 (render() returns before the remap), and
-            // always blurs otherwise (erodeBlurGeometry()).
+            // blurs otherwise (erodeBlurGeometry()).
             return _erodeBlurGaussian && params.erodeSizeX == 0. && params.erodeSizeY == 0.;
         }
         // Sharpen and Soften: no change if the Amount is 0, or (version 5) if the Maximum is 0 (the reduced

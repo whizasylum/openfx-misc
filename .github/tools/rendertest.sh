@@ -1981,6 +1981,11 @@ tests=(
     "ErodeBlur tile quality bottom right corner|eu.cimg.ErodeBlur|filter|float|nonconst+tile+mean=0.0820,0.0820,0.0820,0.0820+tol=0.001||-i Source=checker:64 -i Mask=none size=12,8 quality=10 NatronOfxParamProcessR=1 NatronOfxParamProcessG=1 NatronOfxParamProcessB=1 --frames 0 --window 640,0,720,80"
     "ErodeBlur tile quality scale 0.5|eu.cimg.ErodeBlur|filter|float|nonconst+tile+mean=0.6671,0.6671,0.6671,0.6671+tol=0.001||-i Source=checker:64 -i Mask=none size=-6,-6 quality=4 --scale 0.5 NatronOfxParamProcessR=1 NatronOfxParamProcessG=1 NatronOfxParamProcessB=1 --frames 0 --window 51,49,151,125"
     "ErodeBlur tile signs differ|eu.cimg.ErodeBlur|filter|float|nonconst+tile||-i Source=checker:16 -i Mask=none size=3,-2 NatronOfxParamProcessR=1 NatronOfxParamProcessG=1 NatronOfxParamProcessB=1 --frames 0 --window 100,100,300,250"
+    # ErodeBlur 5: an axis of size 0 is not blurred. With size 4,0, the edges between rows are kept as they are
+    # (a window across one, far from the edges between columns, keeps a mean of 0.5), and the edges between
+    # columns are eroded
+    "ErodeBlur size 4,0 keeps the y edges|eu.cimg.ErodeBlur|filter|float|mean=0.5,0.5,0.5,0.5+tol=1e-6||-i Source=checker:64 -i Mask=none size=4,0 NatronOfxParamProcessR=1 NatronOfxParamProcessG=1 NatronOfxParamProcessB=1 --frames 0 --window 20,56,44,72"
+    "ErodeBlur size 4,0 erodes the x edges|eu.cimg.ErodeBlur|filter|float|mean=0.2676,0.2676,0.2676,0.2676+tol=0.001||-i Source=checker:64 -i Mask=none size=4,0 NatronOfxParamProcessR=1 NatronOfxParamProcessG=1 NatronOfxParamProcessB=1 --frames 0 --window 56,20,72,44"
     "ErodeBlur tile scale 0.5|eu.cimg.ErodeBlur|filter|float|nonconst+tile||-i Source=checker:8 -i Mask=none size=1.5,1.5 --scale 0.5 NatronOfxParamProcessR=1 NatronOfxParamProcessG=1 NatronOfxParamProcessB=1 --frames 0 --window 50,50,150,125"
     # The default channels (alpha only, #503): the tile check compares the filtered alpha. An Alpha
     # input gives an Alpha output (one-channel files), an RGB input an RGB output (no alpha file).

@@ -9214,6 +9214,25 @@ KNOWN = {
         ("Blur size 12, Quality 4, triangle", value_twin(0.063)),
         ("Blur size 12, Quality 4, quadratic", value_twin(0.064)),
         ("Blur size 30, default Quality, box", value_twin(0.063)),
+        # ErodeBlur's per-axis sizes (#543). Both apply only the larger
+        # size in pixels (x if they are equal) when the signs differ, the
+        # other taken as 0, and one pass with the thresholds of the radius
+        # sqrt(rx ry) when both axes are blurred. Ours does not blur an axis
+        # of size 0, and its thresholds then use the other radius alone.
+        # Reference rule (in the first version of this PR): an axis below
+        # 0.2 pixel (also 0, or the axis dropped for its sign) is raised to
+        # min(0.2, the other radius), so that both axes are always blurred
+        # and the thresholds use sqrt(r 0.2): size 0,4 erodes as 4,0.2.
+        # Measured at the fix: size 0,4 (on the mask): 160 of 1024 pixels,
+        # up to 0.37; on the square, size -2,1: 212 pixels, 2,-3 with Blur
+        # 0.5: 320, 4,-0.5: 192, -3,3: 220, up to 0.52, 0.25, 0.59 and 0.54.
+        # Their twins allow those pixels, each within a bound.
+        ("Erode (blur) size 0,4", twin(162, 0.37)),
+        ("Erode (blur) size -2,1, square", twin(215, 0.53)),
+        ("Erode (blur) size 2,-3, blur 0.5, square", twin(324, 0.26)),
+        ("Erode (blur) size 4,-0.5, square", twin(194, 0.59)),
+        ("Erode (blur) size -3,3, square (y is larger in pixels)",
+         twin(223, 0.55)),
     ],
 }
 _BY_NAME = {_c["name"]: _c for _c in CASES}
