@@ -2988,8 +2988,11 @@ tests=(
     # An infinite input (openfx-misc#601): pixel (0,0) of infsrc.pfm unpremultiplies to (inf, 0.5, 0.25) at alpha
     # 1e-3. HistEQCImg (which renders the whole image, ignoring --window) leaves it out of the range and unchanged,
     # and premultiplies it back to (inf, 5e-4, 2.5e-4), so that the mean of red is infinite; green and blue
-    # equalize as histeq.pfm (the infinity gave FLT_MAX, which squashed every other pixel into the first level)
+    # equalize as histeq.pfm (the infinity gave FLT_MAX, which squashed every other pixel into the first level, and
+    # Input Range gave a NaN pixel)
+    "CImgHistEQ Input Range, infinity|net.sf.cimg.CImgHistEQ|filter|float|tol=1e-3+mean=inf,0.625,0.625,1+max=inf,0.75,0.75,1||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none mode=0 premult=1 --frames 0"
     "CImgHistEQ Fraction, infinity|net.sf.cimg.CImgHistEQ|filter|float|tol=1e-3+mean=inf,0.75,0.75,1+max=inf,1,1,1||-i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 --frames 0"
+    "CImgHistEQ v2 infinity|net.sf.cimg.CImgHistEQ|filter|float|tol=1e-3+mean=inf,0.625,0.625,1+max=inf,0.75,0.75,1||-m 2 -i Source=file:infsrc.pfm+infsrc.alpha.pfm -i Mask=none premult=1 --frames 0"
     # The colour plug-ins keep the infinity, and give no NaN where their formula meets it: a zero matrix
     # coefficient (ColorMatrix, WhiteBalance with XYZ Scaling in XYZ), Multiply by 0, Saturation 2 ((1 - s) l + s v
     # is -inf + inf in red: the limit is +inf, and -inf in green and blue), a suppression of the infinite channel

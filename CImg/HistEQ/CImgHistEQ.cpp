@@ -72,7 +72,8 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 // version 1.0: initial version
 // version 2.0: use kNatronOfxParamProcess* parameters
 // version 2.1 (kept for backward compatibility): NaN/inf-safe premultiply (SupportExt #73, #79); the range of
-//              the brightness is that of its finite values (a NaN or infinite one gave a NaN or infinite range)
+//              the brightness is that of its finite values (a NaN or infinite one gave a NaN or infinite range),
+//              and a pixel with a NaN or infinite R, G or B is left unchanged (its HSV round trip gave NaN)
 // version 3.0: when only some of the R, G, B channels are processed, compute the HSV decomposition
 //              from R, G and B anyway, and only write the processed channels (version 2 used the
 //              processed channels as if they were R, G, B);
@@ -80,6 +81,8 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              Mode: Fraction (the default) makes the brightness the fraction of the pixels at or below its
 //              level, counting only the pixels where the mask is above 0; Input Range is the equalization of
 //              version 2, over the range of the finite brightness values (as 2.1)
+// versions 2.1 and 3.0: with Premult, an infinite unpremultiplied value stays infinite, and is left out of the
+//              range, instead of becoming FLT_MAX, which squashed every other pixel into the first level (issue #601)
 // #271, in the current minor versions: a Fringe checkbox on the mask of the plug-ins with a Mask input
 //      (off by default) applies the effect only at the edge of the mask
 // #271, in the current minor versions: an Invert checkbox next to (Un)premult, where there is one
@@ -119,7 +122,8 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
     "then blend the result with the input, in both modes."
 #define kParamModeOptionInputRange "Input Range", \
     "The histogram covers the brightness range of the image, from its minimum to its maximum, and the equalized " \
-    "brightness spans that same range. The histogram counts every pixel, whatever the mask.", "inputRange"
+    "brightness spans that same range. The histogram counts every pixel, whatever the mask. Pixels with a NaN or " \
+    "infinite R, G or B are left unchanged.", "inputRange"
 #define kParamModeOptionFraction "Fraction", \
     "The brightness of a pixel becomes the fraction of the counted pixels whose brightness is at or below its " \
     "level, between 0 (excluded) and 1: the brightest level gives 1, and a uniform image gives 1. The levels cover " \
@@ -212,6 +216,19 @@ public:
             assert(cimg.spectrum() == 1); // Alpha image
             equalizeInputRange(params.nb_levels, cimg);
         } else {
+            // a pixel with a NaN or infinite R, G or B is left unchanged (its HSV is NaN): kept here, and
+            // restored after the conversion back to RGB
+            struct KeptPixel
+            {
+                int x, y;
+                cimgpix_t rgb[3];
+            };
+            std::vector<KeptPixel> kept;
+            cimg_forXY(cimg, x, y) {
+                if ( !isFiniteRGB(cimg, x, y) ) {
+                    kept.push_back( { x, y, { cimg(x, y, 0, 0), cimg(x, y, 0, 1), cimg(x, y, 0, 2) } } );
+                }
+            }
             cimg_pragma_openmp(parallel for if (cimg.size()>=1048576))
             cimg_forXY(cimg, x, y) {
                 float h, s, v;
@@ -231,7 +248,20 @@ public:
                 cimg(x, y, 0, 1) = g;
                 cimg(x, y, 0, 2) = b;
             }
+            for (const KeptPixel& p : kept) {
+                for (int c = 0; c < 3; ++c) {
+                    cimg(p.x, p.y, 0, c) = p.rgb[c];
+                }
+            }
         }
+    }
+
+    // whether R, G and B (the first three channels) of pixel (x, y) are finite
+    static bool isFiniteRGB(const cimg_library::CImg<cimgpix_t>& img,
+                            int x,
+                            int y)
+    {
+        return std::isfinite( img(x, y, 0, 0) ) && std::isfinite( img(x, y, 0, 1) ) && std::isfinite( img(x, y, 0, 2) );
     }
 
     // CImg's equalize over [vmin, vmax] of the finite values (Mode Input Range): NaN and infinite values are not
@@ -345,6 +375,9 @@ public:
             }
             equalizeInputRange(params.nb_levels, v);
             cimg_forXY(cimg, x, y) {
+                if ( !isFiniteRGB(cimg, x, y) ) {
+                    continue; // left unchanged (its HSV is NaN), as in Mode Fraction
+                }
                 float rgb[3];
                 Color::hsv_to_rgb(h(x, y), s(x, y), v(x, y), &rgb[0], &rgb[1], &rgb[2]);
                 // only write the processed channels, the others keep the source values
