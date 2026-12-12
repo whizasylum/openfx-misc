@@ -229,7 +229,10 @@ its `CIMG_PATCHES` and `POCKETFFT_PATCHES` are both empty. The `FFT` choices
 The tests use openfx's `hostDemo`: configure with `-DOFX_BUILD_HOSTDEMO=ON`
 (and `-DBUILD_TESTING=ON` for the Test bundle), then `cmake --install` into a
 prefix. Run the tests that cover your change locally; the CI of each pull
-request runs the full suites.
+request runs the full suites, except for a pull request that changes only
+files that CI doesn't read (such as `tests/nuke` or the documentation), which
+starts no CI run, and for one labelled `ci:skip`, tested locally, which runs
+only the jobs that its changes need.
 
 - `.github/tools/loadtest.sh <prefix>`: loads every bundle and lists its
   plug-ins (identifier and version), checking for duplicates and missing
