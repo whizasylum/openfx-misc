@@ -69,8 +69,8 @@ constexpr double kFFTCost = 100.; // measured with pocketfft on 1920x1080 frames
 constexpr double kGaussianSigmaPerRadius = 0.35355339059327376; // 1/sqrt(8)
 
 // Number of pixels read on each side of a pixel to blur it with a kernel of radius radiusPixels,
-// for all the apertures. Used for the render window padding, which must be the same in render()
-// and getRegionsOfInterest(), and for the slice bounding boxes.
+// for all the apertures. Used for the render window padding, which the caller's render and
+// getRegionsOfInterest() must share, and for the bounding boxes of what gets blurred.
 inline int
 blurPadding(double radiusPixels)
 {
@@ -97,8 +97,9 @@ pixelRadius(double radius,
 }
 
 // The render window padding, in pixels at the render scale, for the maximum blur radius (Maximum
-// Size), on pixels of aspect ratio par. render() and getRegionsOfInterest() must use the same
-// padding. Along x, it covers the radius in pixels of the Image filter too (which ignores par).
+// Size), on pixels of aspect ratio par. The caller's render and getRegionsOfInterest() must use the
+// same padding. Along x, it covers the radius in pixels of the Image filter too (which ignores
+// par).
 inline OfxPointI
 renderPadding(double maxRadius,
               const OfxPointD& renderScale,
@@ -303,72 +304,97 @@ discWeight(int dx,
 // Below this, the difference between the weights of two kernel pixels is a rounding error.
 constexpr double kWeightEpsilon = 1e-9;
 
-// In-place disc blur of all channels of a planar image, by the disc whose antialiased edge is the
-// ellipse of radii ex, ey (in pixels): each kernel pixel has the weight discWeight(), normalized.
-// Pixels outside of the image are zero, as with the other apertures (see render()).
-// Each kernel row is symmetric and its weights decrease away from its center, so it is a sum of
-// nested centered boxes: a box of half-width j with the weight w(j) - w(j + 1). A box costs one
-// prefix-sum difference, and the inside of the ellipse is a single box per row, so a pixel costs
-// about one lookup per row and per edge pixel of the ellipse: O(width*height*(ex + ey)) per
-// channel. Large discs use the FFT of the same kernel, whose cost does not depend on its size.
-inline void
-discBlur(CImg<cimgpix_t>& img,
-         double ex,
-         double ey,
-         const ImageEffect& effect)
+// A kernel whose rows are sums of nested centered boxes (see boxRowKernel()): the kernel of
+// (2*Rx + 1) x (2*Ry + 1) pixels whose pixel (dx, dy) has the weight half(|dx|, dy + Ry), not
+// normalized (the weights sum to total).
+struct BoxRowKernel
 {
-    const int W = img.width();
-    const int H = img.height();
-    if ( (W <= 0) || (H <= 0) || !(ex > 0.) || !(ey > 0.) ) {
-        return;
+    struct Box
+    {
+        int half; // the pixels |dx| <= half of the row
+        double weight; // get this weight
+    };
+
+    int Rx = 0;
+    int Ry = 0;
+    std::vector<std::vector<Box> > rows; // the boxes of each row dy, at index dy + Ry
+    CImg<double> half; // the weights of the pixels dx >= 0
+    double total = 0.; // the sum of the kernel weights
+
+    // the number of boxes of all the rows
+    double boxCount() const
+    {
+        double n = 0.;
+        for (const std::vector<Box>& r : rows) {
+            n += r.size();
+        }
+
+        return n;
     }
-    // the kernel rows |dy| <= Ry and columns |dx| <= Rx: the pixels that the ellipse covers
-    const int Ry = static_cast<int>( std::floor(ey + 0.5) );
-    const int Rx = static_cast<int>( std::floor(ex + 0.5) );
-    struct Box { int half; double weight; }; // the pixels |dx| <= half, with this weight
-    std::vector<std::vector<Box> > rows(2 * Ry + 1);
-    CImg<double> half(Rx + 1, 2 * Ry + 1); // the weights of the pixels dx >= 0, computed once
-    double total = 0.; // sum of the kernel weights
+
+    // the kernel as an image, not normalized
+    CImg<cimgpix_t> image() const
+    {
+        CImg<cimgpix_t> k(2 * Rx + 1, 2 * Ry + 1);
+        cimg_forXY(k, x, y) {
+            k(x, y) = static_cast<cimgpix_t>( half(std::abs(x - Rx), y) );
+        }
+
+        return k;
+    }
+};
+
+// The disc kernel of (2*Rx + 1) x (2*Ry + 1) pixels whose pixel (dx, dy) has the weight
+// discWeight(dx, dy, ex, ey), as nested boxes. The weights of each row decrease away from its
+// center (each row is symmetric), so that the row is a sum of nested centered boxes: a box of
+// half-width j with the weight w(j) - w(j + 1). The pixels well inside the disc have the weight 1
+// up to rounding errors, so its inside is a single box per row.
+inline BoxRowKernel
+boxRowKernel(int Rx,
+             int Ry,
+             double ex,
+             double ey)
+{
+    BoxRowKernel k;
+    k.Rx = Rx;
+    k.Ry = Ry;
+    k.rows.resize(2 * Ry + 1);
+    k.half.assign(Rx + 1, 2 * Ry + 1);
     for (int dy = -Ry; dy <= Ry; ++dy) {
-        std::vector<Box>& boxes = rows[dy + Ry];
+        std::vector<BoxRowKernel::Box>& boxes = k.rows[dy + Ry];
         double next = 0.; // the weight of pixel j + 1: the sum of the boxes so far
         for (int j = Rx; j >= 0; --j) {
             const double w = discWeight(j, dy, ex, ey);
-            half(j, dy + Ry) = w;
-            total += (j == 0) ? w : 2 * w;
-            // the pixels well inside the ellipse have the weight 1 up to rounding errors: one box
+            k.half(j, dy + Ry) = w;
+            k.total += (j == 0) ? w : 2 * w;
             if (w - next > kWeightEpsilon) {
                 boxes.push_back( {j, w - next} );
                 next = w;
             }
         }
     }
-    if ( !(total > 0.) ) {
-        return;
-    }
-    const double norm = 1. / total;
-    // the direct convolution costs about two taps per box and pixel (its two prefix sums), the
-    // FFT the same whatever the kernel size: use the FFT of the same kernel for large discs
-    double boxes = 0.;
-    for (const std::vector<Box>& r : rows) {
-        boxes += r.size();
-    }
-    const ConvolutionCost cost = convolutionCost(img, 2. * boxes, W + 2 * Rx, H + 2 * Ry);
-    if (cost.direct > cost.fft) {
-        CImg<cimgpix_t> k(2 * Rx + 1, 2 * Ry + 1);
-        cimg_forXY(k, x, y) {
-            k(x, y) = static_cast<cimgpix_t>( half(std::abs(x - Rx), y) );
-        }
-        convolveAllChannelsFFT(img, k, norm, effect);
 
-        return;
-    }
+    return k;
+}
+
+// In-place direct convolution of all channels of img by the box-row kernel k, times norm. Each
+// box costs one difference of the prefix sums of its row, so a pixel costs one lookup per box.
+// Pixels outside of the image are zero.
+inline void
+boxRowConvolve(CImg<cimgpix_t>& img,
+               const BoxRowKernel& k,
+               double norm,
+               const ImageEffect& effect)
+{
+    const int W = img.width();
+    const int H = img.height();
     CImg<double> prefix(W + 1, H);
     CImg<cimgpix_t> res(W, H);
     for (int c = 0; c < img.spectrum(); ++c) {
         if ( effect.abort() ) {
             return;
         }
+        // prefix(x, y): the sum of the pixels of row y left of x
         cimg_forY(img, y) {
             double sum = 0.;
             prefix(0, y) = 0.;
@@ -379,12 +405,12 @@ discBlur(CImg<cimgpix_t>& img,
         }
         cimg_forXY(res, x, y) {
             double sum = 0.;
-            for (int dy = -Ry; dy <= Ry; ++dy) {
+            for (int dy = -k.Ry; dy <= k.Ry; ++dy) {
                 const int yy = y + dy;
                 if ( (yy < 0) || (yy >= H) ) {
                     continue;
                 }
-                for (const Box& b : rows[dy + Ry]) {
+                for (const BoxRowKernel::Box& b : k.rows[dy + k.Ry]) {
                     sum += b.weight * ( prefix( (std::min)(x + b.half + 1, W), yy ) - prefix( (std::max)(x - b.half, 0), yy ) );
                 }
             }
@@ -392,7 +418,57 @@ discBlur(CImg<cimgpix_t>& img,
         }
         img.get_shared_channel(c) = res;
     }
-} // discBlur
+}
+
+// In-place blur of all channels of a planar image by the disc kernel of (2*Rx + 1) x (2*Ry + 1)
+// pixels of edge radii ex, ey (see boxRowKernel()), normalized. Pixels outside of the image are
+// zero, as with the other apertures. The direct convolution costs about two taps per box and
+// pixel (its two prefix sums): O(width*height*(Rx + Ry)) per channel. Large kernels use the FFT of
+// the same kernel, whose cost does not depend on its size.
+inline void
+boxRowBlur(CImg<cimgpix_t>& img,
+           int Rx,
+           int Ry,
+           double ex,
+           double ey,
+           const ImageEffect& effect)
+{
+    const int W = img.width();
+    const int H = img.height();
+    if ( (W <= 0) || (H <= 0) || (Rx < 0) || (Ry < 0) ) {
+        return;
+    }
+    const BoxRowKernel k = boxRowKernel(Rx, Ry, ex, ey);
+    if ( !(k.total > 0.) ) {
+        return;
+    }
+    const double norm = 1. / k.total;
+    const ConvolutionCost cost = convolutionCost(img, 2. * k.boxCount(), W + 2 * Rx, H + 2 * Ry);
+    if (cost.direct > cost.fft) {
+        convolveAllChannelsFFT(img, k.image(), norm, effect);
+
+        return;
+    }
+    boxRowConvolve(img, k, norm, effect);
+}
+
+// In-place disc blur of all channels of a planar image, by the disc whose antialiased edge is the
+// ellipse of radii ex, ey (in pixels): each kernel pixel has the weight discWeight(), the
+// fraction of its area inside the ellipse, normalized (see boxRowBlur()).
+inline void
+discBlur(CImg<cimgpix_t>& img,
+         double ex,
+         double ey,
+         const ImageEffect& effect)
+{
+    if ( !(ex > 0.) || !(ey > 0.) ) {
+        return;
+    }
+    // the kernel rows |dy| <= Ry and columns |dx| <= Rx: the pixels that the ellipse covers
+    const int Ry = static_cast<int>( std::floor(ey + 0.5) );
+    const int Rx = static_cast<int>( std::floor(ex + 0.5) );
+    boxRowBlur(img, Rx, Ry, ex, ey, effect);
+}
 
 // In-place blur of all channels of img by the centered kernel k (of odd sizes), normalized. Pixels
 // outside of the image are zero.
@@ -425,7 +501,7 @@ kernelBlur(CImg<cimgpix_t>& img,
 struct ImageFilter
 {
     std::vector<CImg<cimgpix_t> > kernels; // [0]: the Filter Channel; then the kernel of each Source channel, if any
-    int nComps = 0; // the number of Source channels (the layer channels, see LayerChannels)
+    int nComps = 0; // the number of Source channels (the colors of each group, see imageBlur())
     bool perChannel = false; // Use Input Channels: the color channel c of a layer uses kernels[1 + c]
     FilterEnum filter = eFilterCubic;
     bool clamp = false;
@@ -538,8 +614,10 @@ resizeImageKernel(const CImg<cimgpix_t>& k,
     return out;
 }
 
-// In-place blur of all channels of a planar image of LayerChannels layout by the Image filter, with
-// the blur radii (rx, ry) in pixels. Pixels outside of the image are zero.
+// In-place blur of all channels of a planar image by the Image filter, with the blur radii (rx, ry)
+// in pixels. Pixels outside of the image are zero. With Use Input Channels, the channels are
+// groups of nComps + 1: nComps colors, each blurred by its own kernel, then a mask, blurred by
+// the Filter Channel kernel.
 inline void
 imageBlur(CImg<cimgpix_t>& img,
           const ImageFilter& f,
@@ -561,7 +639,7 @@ imageBlur(CImg<cimgpix_t>& img,
         kc.push_back( resizeImageKernel(f.kernels[1 + c], rx, ry, f) );
     }
     for (int c = 0; c < img.spectrum() && !effect.abort(); ++c) {
-        const int comp = c % (f.nComps + 1); // nComps is the mask (see LayerChannels)
+        const int comp = c % (f.nComps + 1); // nComps is the mask of the group
         CImg<cimgpix_t> channel = img.get_shared_channel(c);
         kernelBlur(channel, (comp < f.nComps) ? kc[comp] : k0, effect);
     }
@@ -963,10 +1041,49 @@ mixPixel(float* d,
     }
 }
 
-// Write the merged result (which covers procRect, see render()), divided by its coverage, with
-// the inverse of the Gamma Correction, and unpremultiplied if the Source is (srcPremult), to dst
-// within outRect, mixed with the Source src. An unpremultiplied pixel whose alpha is below
-// kMinWeight has no colour.
+// The merged pixel (x, y) of result (its premultiplied colour channels, then the coverage of the
+// merged slices) divided by its coverage, into d (nComps components): where the slices cover the
+// pixel only partly (where a nearer slice was cut out of a farther one), this fills its holes
+// with the colours around. A pixel with no coverage (below kMinWeight) is 0.
+inline void
+normalizeByCoverage(const CImg<cimgpix_t>& result,
+                    int x,
+                    int y,
+                    int nComps,
+                    float* d)
+{
+    const float coverage = result(x, y, 0, nComps);
+    const float norm = (coverage > kMinWeight) ? (1.f / coverage) : 0.f;
+    for (int c = 0; c < nComps; ++c) {
+        d[c] = result(x, y, 0, c) * norm;
+    }
+}
+
+// The inverse of the Gamma Correction, on the RGB values of the pixel d, in place.
+inline void
+inverseGammaCorrect(float* d)
+{
+    for (int c = 0; c < 3; ++c) {
+        d[c] = gammaCorrect(d[c], 1. / kBloomGamma);
+    }
+}
+
+// Unpremultiply the RGBA pixel d, in place. Below kMinWeight, the alpha cannot be told from the
+// FFT's round-off (which scales with the image values), and neither can the colours: dividing
+// them would give arbitrary colours, so they are set to 0 (also for a real alpha below it, as a
+// very bright pixel blurred over a large disc).
+inline void
+unpremultiplyPixel(float* d)
+{
+    const float a = d[3];
+    for (int c = 0; c < 3; ++c) {
+        d[c] = (a > kMinWeight) ? (d[c] / a) : 0.f;
+    }
+}
+
+// Write the merged result (which covers the processed region procRect), divided by its coverage,
+// with the inverse of the Gamma Correction, and unpremultiplied if the Source is (srcPremult), to
+// dst within outRect, mixed with the Source src.
 inline void
 writeOutput(const CImg<cimgpix_t>& result,
             const OfxRectI& procRect,
@@ -987,27 +1104,12 @@ writeOutput(const CImg<cimgpix_t>& result,
             continue;
         }
         for (int x = outRect.x1; x < outRect.x2; ++x, d += nComps) {
-            const int ix = x - procRect.x1;
-            const int iy = y - procRect.y1;
-            const float coverage = result(ix, iy, 0, nComps);
-            const float norm = (coverage > kMinWeight) ? (1.f / coverage) : 0.f;
-            for (int c = 0; c < nComps; ++c) {
-                d[c] = result(ix, iy, 0, c) * norm;
-            }
+            normalizeByCoverage(result, x - procRect.x1, y - procRect.y1, nComps, d);
             if (ungamma) {
-                for (int c = 0; c < 3; ++c) {
-                    d[c] = gammaCorrect(d[c], 1. / kBloomGamma);
-                }
+                inverseGammaCorrect(d);
             }
             if (unpremultiplied) {
-                // below kMinWeight, the alpha cannot be told from the FFT's round-off (which
-                // scales with the image values), and neither can the colours: dividing them would
-                // give arbitrary colours, so they are set to 0 (also for a real alpha below it, as
-                // a very bright pixel blurred over a large disc)
-                const float a = d[3];
-                for (int c = 0; c < 3; ++c) {
-                    d[c] = (a > kMinWeight) ? (d[c] / a) : 0.f;
-                }
+                unpremultiplyPixel(d);
             }
             mixPixel( d, static_cast<const float*>( src.getPixelAddress(x, y) ), x, y, nComps, mix );
         }

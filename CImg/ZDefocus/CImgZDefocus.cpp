@@ -684,8 +684,8 @@ addPixel(OfxRectI& b,
     b.y2 = (std::max)(b.y2, y + 1);
 }
 
-// The channels of a slice layer (see render()): the premultiplied slice image [0, nComps), the
-// slice mask, and, with the background fill, the premultiplied background behind the slice
+// The channels of a slice layer (see setSliceLayer()): the premultiplied slice image [0, nComps),
+// the slice mask, and, with the background fill, the premultiplied background behind the slice
 // [behind(), behind() + nComps) and its mask.
 struct LayerChannels
 {
@@ -702,13 +702,13 @@ struct LayerChannels
 // the slice hides: where the slice covers result (its blurred mask a is above minMask), the part
 // of result that is not covered yet (1 - coverage: the holes of the farther slices, behind the
 // slice and the nearer ones) gets the blurred background behind the slice, normalized by its
-// blurred weight (the layer channels after the slice mask, see render()). The fill is partial
-// where the background around is only partly known: its fraction is the blurred background
-// weight over 1 - a, the part of the kernel that is not the slice. This fraction also keeps the
-// estimate bounded where its weight is small (e.g. FFT rounding).
+// blurred weight (the layer channels after the slice mask, see setSliceLayer()). The fill is
+// partial where the background around is only partly known: its fraction is the blurred
+// background weight over 1 - a, the part of the kernel that is not the slice. This fraction also
+// keeps the estimate bounded where its weight is small (e.g. FFT rounding).
 // Without the fill, the final division by the coverage would show the slice color alone where its
 // blurred mask is partial: a hard inner edge on a blurred foreground over a sharp background
-// (ZDefocus.md, "Partial occlusion").
+// (ZDefocus.md, section 8.5).
 void
 fillHiddenBackground(CImg<cimgpix_t>& result,
                      const CImg<cimgpix_t>& layer,
@@ -737,8 +737,8 @@ fillHiddenBackground(CImg<cimgpix_t>& result,
     }
 }
 
-// Merge the blurred slice layer (the premultiplied slice color and the slice mask, see render())
-// over result, at the offset (crop.x1, crop.y1).
+// Merge the blurred slice layer (the premultiplied slice color and the slice mask, see
+// setSliceLayer()) over result, at the offset (crop.x1, crop.y1).
 void
 mergeOver(CImg<cimgpix_t>& result,
           const CImg<cimgpix_t>& layer,
@@ -795,25 +795,14 @@ sliceBoxes(const CImg<float>& sliceCoord,
     return sliceBox;
 }
 
-// The Gamma Correction and the Bloom of the RGB channels of the premultiplied image img, in place,
-// before the blur (see kParamBloomGammaHint and kParamBloomHint). The Bloom boosts the
-// out-of-focus pixels (not isInFocus() of their slice coordinate in sliceCoord) by
-// 1 + (gain - 1)*R/Rmax, with R the blur radius of the pixel's slice (levelBlurRadius()) and Rmax
-// that of the last level: a boost that grows with the blur, the full gain on the last level, and
-// none on an unblurred level 0.
-void
-gammaAndBloom(CImg<cimgpix_t>& img,
-              const CImg<float>& sliceCoord,
-              const KernelLevels& levels,
-              bool gamma,
-              bool bloom,
-              double threshold,
-              double gain)
+// The Bloom factor of each kernel level k in [0, levels.count()]: 1 + (gain - 1)*R(k)/Rmax, with
+// R(k) the blur radius of level k (levelBlurRadius()) and Rmax that of the last level, so that the
+// boost grows with the blur, is the full gain on the last level, and is 1 on an unblurred level 0.
+// All the factors are 1 if no level is blurred.
+std::vector<double>
+bloomFactors(const KernelLevels& levels,
+             double gain)
 {
-    if ( !hasRGB( img.spectrum() ) || (!gamma && !bloom) ) {
-        return;
-    }
-    // the factor of each kernel level
     std::vector<double> factor(levels.count() + 1, 1.);
     const double maxRadius = levelBlurRadius( levels, levels.count() );
     if (maxRadius > 0.) {
@@ -821,28 +810,61 @@ gammaAndBloom(CImg<cimgpix_t>& img,
             factor[k] = 1. + (gain - 1.) * levelBlurRadius( levels, static_cast<int>(k) ) / maxRadius;
         }
     }
-    cimg_forXY(img, x, y) {
-        float rgb[3];
-        for (int c = 0; c < 3; ++c) {
+
+    return factor;
+}
+
+// The Gamma Correction of the RGB channels of the premultiplied image img, in place, before the
+// blur (see kParamBloomGammaHint): the values in (0, 1) are raised to the power kBloomGamma, and
+// the negative values, which have no light, are 0 in this linear space. writeOutput() inverts it.
+void
+applyGammaCorrection(CImg<cimgpix_t>& img)
+{
+    if ( !hasRGB( img.spectrum() ) ) {
+        return;
+    }
+    for (int c = 0; c < 3; ++c) {
+        cimg_forXY(img, x, y) {
             const float v = img(x, y, 0, c);
-            // the negative values have no light: 0 in the linear space
-            rgb[c] = gamma ? ( (v <= 0.f) ? 0.f : gammaCorrect(v, kBloomGamma) ) : v;
-        }
-        // the Rec. 709 luminance, as the Luminance options of Depth Channel and Filter Channel
-        const float q = sliceCoord(x, y);
-        if ( bloom && !isInFocus(q) && (cimgKernelValue(rgb, 3, eCImgKernelLuminance) > threshold) ) {
-            const std::size_t k = (std::min)( static_cast<std::size_t>( std::abs( sliceOf(q) ) ), factor.size() - 1 );
-            for (int c = 0; c < 3; ++c) {
-                rgb[c] = static_cast<float>(rgb[c] * factor[k]);
-            }
-        }
-        for (int c = 0; c < 3; ++c) {
-            img(x, y, 0, c) = rgb[c];
+            img(x, y, 0, c) = (v <= 0.f) ? 0.f : gammaCorrect(v, kBloomGamma);
         }
     }
 }
 
-// What the blurs of the slices of a render share (see render()).
+// The Bloom of the RGB channels of the premultiplied image img, in place, before the blur (see
+// kParamBloomHint): the out-of-focus pixels (not isInFocus() of their slice coordinate in
+// sliceCoord) whose Rec. 709 luminance (as the Luminance options of Depth Channel and Filter
+// Channel) is above threshold are multiplied by the factor of their kernel level (see
+// bloomFactors()).
+void
+applyBloom(CImg<cimgpix_t>& img,
+           const CImg<float>& sliceCoord,
+           const std::vector<double>& factor,
+           double threshold)
+{
+    if ( !hasRGB( img.spectrum() ) ) {
+        return;
+    }
+    cimg_forXY(img, x, y) {
+        const float q = sliceCoord(x, y);
+        if ( isInFocus(q) ) {
+            continue;
+        }
+        float rgb[3];
+        for (int c = 0; c < 3; ++c) {
+            rgb[c] = img(x, y, 0, c);
+        }
+        if ( !(cimgKernelValue(rgb, 3, eCImgKernelLuminance) > threshold) ) {
+            continue;
+        }
+        const std::size_t k = (std::min)( static_cast<std::size_t>( std::abs( sliceOf(q) ) ), factor.size() - 1 );
+        for (int c = 0; c < 3; ++c) {
+            img(x, y, 0, c) = static_cast<float>(rgb[c] * factor[k]);
+        }
+    }
+}
+
+// What the blurs of the slices of a render share (see renderResult() and defocusSlices()).
 struct SliceContext
 {
     const CImg<cimgpix_t>& img; // the premultiplied Source, within the processed region
@@ -858,8 +880,63 @@ struct SliceContext
     bool blurInside;
 };
 
-// Blur slice k, whose pixels are within box, with the blur radii (in pixels) radius, and merge
-// it over result (see render()). layer is a work buffer. Returns false if the effect was aborted.
+// The box b grown by (hx, hy) on each side, within the processed region.
+OfxRectI
+growWithinProcessed(const OfxRectI& b,
+                    int hx,
+                    int hy,
+                    const SliceContext& ctx)
+{
+    OfxRectI crop = {b.x1 - hx, b.y1 - hy, b.x2 + hx, b.y2 + hy};
+    Coords::rectIntersection(crop, ctx.procBox, &crop);
+
+    return crop;
+}
+
+// Merge the pixels of img within crop that the defocus does not blur, those of weight
+// weight(q) > 0 (q is the slice coordinate of the pixel), over result: they get the Blur Inside
+// kernel with Blur Inside, and are left as they are without it. layer is a work buffer.
+template <class WeightFunction>
+void
+mergeUnblurredPixels(const SliceContext& ctx,
+                     const OfxRectI& crop,
+                     WeightFunction weight,
+                     CImg<cimgpix_t>& layer,
+                     CImg<cimgpix_t>& result,
+                     const ImageEffect& effect)
+{
+    layer.assign(crop.x2 - crop.x1, crop.y2 - crop.y1, 1, ctx.channels.sliceCount(), 0.f);
+    setWeightedImage(layer, 0, ctx.img, ctx.sliceCoord, crop, weight);
+    if (ctx.blurInside) {
+        insideBlur(layer, ctx.renderScale, effect);
+    }
+    mergeOver(result, layer, crop, ctx.channels);
+}
+
+// Fill the layer of slice k within crop (see LayerChannels): the premultiplied slice image and
+// its mask, and, with the background fill, the premultiplied background behind the slice and its
+// mask, so that they are blurred together. The in-focus pixels are left out of slice 0 (see
+// blurAndMergeSlice()).
+void
+setSliceLayer(const SliceContext& ctx,
+              int k,
+              const OfxRectI& crop,
+              bool fill,
+              CImg<cimgpix_t>& layer)
+{
+    const LayerChannels& channels = ctx.channels;
+    const bool focus = (k == 0);
+    layer.assign(crop.x2 - crop.x1, crop.y2 - crop.y1, 1, fill ? channels.fillCount() : channels.sliceCount(), 0.f);
+    setWeightedImage(layer, 0, ctx.img, ctx.sliceCoord, crop,
+                     [k, focus](float q) { return (focus && isInFocus(q)) ? 0.f : sliceWeight(q, k); });
+    if (fill) {
+        setWeightedImage(layer, channels.behind(), ctx.img, ctx.sliceCoord, crop, [k](float q) { return behindWeight(q, k); });
+    }
+}
+
+// Blur slice k, whose pixels are within box, with the blur radii (in pixels) radius, and merge it
+// over result (see defocusSlices()). layer is a work buffer. Returns false if the effect was
+// aborted.
 bool
 blurAndMergeSlice(const SliceContext& ctx,
                   int k,
@@ -869,63 +946,48 @@ blurAndMergeSlice(const SliceContext& ctx,
                   CImg<cimgpix_t>& result,
                   const ImageEffect& effect)
 {
-    const LayerChannels& channels = ctx.channels;
-    const bool fill = ctx.fillBackground && (k > 0);
-    // The pixels that the defocus does not blur get the inside kernel with Blur Inside, and are
-    // left as they are without it: the in-focus pixels (isInFocus()), which are in slice 0 but
-    // never get its kernel, and all of slice 0 when level 0 is not blurred (a radius of 0).
+    // The pixels that the defocus does not blur: all of slice 0 when level 0 is not blurred (a
+    // radius of 0), within the reach of the Blur Inside kernel.
     if ( (k == 0) && (radius.x <= 0.) && (radius.y <= 0.) ) {
-        OfxRectI crop = {box.x1 - 1, box.y1 - 1, box.x2 + 1, box.y2 + 1};
-        Coords::rectIntersection(crop, ctx.procBox, &crop);
-        layer.assign(crop.x2 - crop.x1, crop.y2 - crop.y1, 1, channels.sliceCount(), 0.f);
-        setWeightedImage(layer, 0, ctx.img, ctx.sliceCoord, crop, [](float q) { return sliceWeight(q, 0); });
-        if (ctx.blurInside) {
-            insideBlur(layer, ctx.renderScale, effect);
-        }
-        mergeOver(result, layer, crop, channels);
+        mergeUnblurredPixels(ctx, growWithinProcessed(box, 1, 1, ctx), [](float q) { return sliceWeight(q, 0); },
+                             layer, result, effect);
 
         return true;
     }
-    const bool focus = (k == 0);
     // Only process the slice bounding box, grown by the kernel radius (where the blurred slice is
     // non-zero), so that small slices are cheap. The background behind the slice is used there
     // too, and is blurred from the pixels around: with the fill, grow the box by the kernel
     // radius again.
+    const bool fill = ctx.fillBackground && (k > 0);
     const int grow = fill ? 2 : 1;
-    const int hx = grow * blurPadding(radius.x);
-    const int hy = grow * blurPadding(radius.y);
-    OfxRectI crop = {box.x1 - hx, box.y1 - hy, box.x2 + hx, box.y2 + hy};
-    Coords::rectIntersection(crop, ctx.procBox, &crop);
-    // The layer channels: the premultiplied slice image, the slice mask, and, to fill the
-    // background hidden by the slices in front of the focal plane, the premultiplied background
-    // behind the slice and its mask. They are blurred together.
-    // The in-focus pixels are left out of slice 0, and merged below.
-    layer.assign(crop.x2 - crop.x1, crop.y2 - crop.y1, 1, fill ? channels.fillCount() : channels.sliceCount(), 0.f);
-    setWeightedImage(layer, 0, ctx.img, ctx.sliceCoord, crop,
-                     [k, focus](float q) { return (focus && isInFocus(q)) ? 0.f : sliceWeight(q, k); });
-    if (fill) {
-        setWeightedImage(layer, channels.behind(), ctx.img, ctx.sliceCoord, crop, [k](float q) { return behindWeight(q, k); });
-    }
+    const OfxRectI crop = growWithinProcessed(box, grow * blurPadding(radius.x), grow * blurPadding(radius.y), ctx);
+    setSliceLayer(ctx, k, crop, fill, layer);
     if ( !apertureBlur(layer, ctx.aperture, ctx.image, ctx.shape, ctx.bladed, radius.x, radius.y, effect) ) {
         return false;
     }
     if (fill) {
         // a fraction of the mask of a single pixel, whose blurred mask is 1/(kernel area)
         const double kernelArea = (std::max)(1., OFXS_PI * radius.x * radius.y);
-        fillHiddenBackground( result, layer, crop, channels, static_cast<float>(kFillMinPixelMask / kernelArea) );
+        fillHiddenBackground( result, layer, crop, ctx.channels,
+                              static_cast<float>(kFillMinPixelMask / kernelArea) );
     }
-    mergeOver(result, layer, crop, channels);
-    if (focus) {
-        layer.assign(crop.x2 - crop.x1, crop.y2 - crop.y1, 1, channels.sliceCount(), 0.f);
-        setWeightedImage(layer, 0, ctx.img, ctx.sliceCoord, crop, [](float q) { return isInFocus(q) ? 1.f : 0.f; });
-        if (ctx.blurInside) {
-            insideBlur(layer, ctx.renderScale, effect);
-        }
-        mergeOver(result, layer, crop, channels);
+    mergeOver(result, layer, crop, ctx.channels);
+    // The in-focus pixels (isInFocus()) are in slice 0 but never get its kernel: merge them over
+    // the blurred slice 0.
+    if (k == 0) {
+        mergeUnblurredPixels(ctx, crop, [](float q) { return isInFocus(q) ? 1.f : 0.f; }, layer, result, effect);
     }
 
     return true;
 }
+
+// The aperture of a render (see ZDefocusPlugin::getAperture()), and the Image filter that
+// eApertureImage uses.
+struct ApertureChoice
+{
+    ApertureEnum aperture;
+    ImageFilter image;
+};
 
 ////////////////////////////////////////////////////////////////////////////////
 /** @brief The plugin that does our work */
@@ -1024,8 +1086,21 @@ private:
     // the kernel levels at the given time (see KernelLevels)
     KernelLevels getLevels(double time) const;
 
+    // the blur model at the given time, with the kernel levels levels (see BlurModel)
+    BlurModel getBlurModel(double time, const OfxPointD& renderScale, const Image* depth, CImgKernelChannelEnum depthChannel,
+                           const KernelLevels& levels) const;
+
     // the Disc filter of the Filter Shape shape
     static ApertureEnum discAperture(double shape);
+
+    // the aperture of the Result output (nComps Source channels)
+    ApertureChoice getAperture(const RenderArguments &args, int nComps);
+
+    // the mix of the output with the Source, with the Mask image mask (nullptr if not applied)
+    OutputMix getOutputMix(double time, const Image* mask) const;
+
+    // the Result output: the defocused image
+    void renderResult(const RenderArguments &args, const Image& src, const Image* depth, Image& dst);
 
     // the Focal Plane Setup and Layer Setup outputs
     void renderSetup(const RenderArguments &args, OutputEnum output, const Image& src, const Image* depth, Image& dst);
@@ -1180,6 +1255,20 @@ ZDefocusPlugin::getLevels(double time) const
                          _layerCurve->getValueAtTime(time) );
 }
 
+BlurModel
+ZDefocusPlugin::getBlurModel(double time,
+                             const OfxPointD& renderScale,
+                             const Image* depth,
+                             CImgKernelChannelEnum depthChannel,
+                             const KernelLevels& levels) const
+{
+    return BlurModel( static_cast<MathEnum>( _math->getValueAtTime(time) ),
+                      getFocusValue(time, renderScale, depth, depthChannel),
+                      (std::max)( 0., _depthOfFocus->getValueAtTime(time) ),
+                      _size->getValueAtTime(time),
+                      levels );
+}
+
 ApertureEnum
 ZDefocusPlugin::discAperture(double shape)
 {
@@ -1215,11 +1304,7 @@ ZDefocusPlugin::renderSetup(const RenderArguments &args,
     const double size = _size->getValueAtTime(time);
     const double maxRadius = _maxSize->getValueAtTime(time);
     const KernelLevels levels = getLevels(time);
-    const BlurModel blurModel( static_cast<MathEnum>( _math->getValueAtTime(time) ),
-                               getFocusValue(time, args.renderScale, depth, depthChannel),
-                               (std::max)( 0., _depthOfFocus->getValueAtTime(time) ),
-                               size,
-                               levels );
+    const BlurModel blurModel = getBlurModel(time, args.renderScale, depth, depthChannel, levels);
     const bool showImage = (output == eOutputFocalPlane) && _showImage->getValueAtTime(time);
     const int nComps = dst.getPixelComponentCount();
     const OfxRectI srcEdges = sourceEdges(src);
@@ -1355,6 +1440,91 @@ ZDefocusPlugin::renderFilterShape(const RenderArguments &args,
     }
 }
 
+// The blur radii (in pixels) of the kernel of slice k (see levelBlurRadius()), with the aperture
+// aperture, on pixels of aspect ratio par, for a filter of aspect ratio aspect (see
+// aspectRadius()). The Image filter keeps the shape of the Filter in pixels (which have the same
+// aspect ratio as the Source's), so its radius is the same number of pixels along x and y.
+OfxPointD
+slicePixelRadius(const KernelLevels& levels,
+                 int k,
+                 ApertureEnum aperture,
+                 const OfxPointD& renderScale,
+                 double par,
+                 double aspect)
+{
+    const double rk = levelBlurRadius(levels, k);
+
+    return (aperture == eApertureImage) ? pixelRadius(rk, renderScale, 1.) : aspectRadius(pixelRadius(rk, renderScale, par), aspect);
+}
+
+// Blur each non-empty slice (sliceBox, see sliceBoxes()) and merge it over result, from far (most
+// negative) to near, so that the nearer slices occlude the farther ones. The last channel of
+// result accumulates the slice masks (merged over), which writeOutput() divides by: this fills
+// the holes left in the far slices by the near slices, which would otherwise produce dark halos
+// around in-focus foreground objects. Returns false if the effect was aborted.
+bool
+defocusSlices(const SliceContext& ctx,
+              const KernelLevels& levels,
+              const std::vector<OfxRectI>& sliceBox,
+              double par,
+              double aspect,
+              CImg<cimgpix_t>& result,
+              const ImageEffect& effect)
+{
+    const int slices = levels.count();
+    CImg<cimgpix_t> layer; // the work buffer of the slices
+    for (int k = -slices; k <= slices; ++k) {
+        const OfxRectI& box = sliceBox[k + slices];
+        if (box.x1 >= box.x2) {
+            continue; // empty slice
+        }
+        if ( effect.abort() ) {
+            return false;
+        }
+        const OfxPointD radius = slicePixelRadius(levels, k, ctx.aperture, ctx.renderScale, par, aspect);
+        if ( !blurAndMergeSlice(ctx, k, radius, box, layer, result, effect) ) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+ApertureChoice
+ZDefocusPlugin::getAperture(const RenderArguments &args,
+                            int nComps)
+{
+    const double time = args.time;
+    // in draft mode or proxy mode, always use the Gaussian aperture
+    const bool draft = args.renderQualityDraft || isProxyScale(args.renderScale);
+    ApertureChoice choice{ draft ? eApertureGaussian : discAperture( _filterShape->getValueAtTime(time) ), ImageFilter() };
+
+    if (draft) {
+        return choice;
+    }
+    const FilterTypeEnum filterType = static_cast<FilterTypeEnum>( _filterType->getValueAtTime(time) );
+    if (filterType == eFilterTypeImage) {
+        // without a usable Filter image, the Disc filter
+        choice.image = getImageFilter(args, nComps);
+        if ( !choice.image.empty() ) {
+            choice.aperture = eApertureImage;
+        }
+    } else if (filterType == eFilterTypeBladed) {
+        choice.aperture = eApertureBladed;
+    }
+
+    return choice;
+}
+
+OutputMix
+ZDefocusPlugin::getOutputMix(double time,
+                             const Image* mask) const
+{
+    return OutputMix{ _mix->getValueAtTime(time), mask, _maskInvert->getValueAtTime(time), _maskFringe->getValueAtTime(time),
+                      { _processR->getValueAtTime(time), _processG->getValueAtTime(time), _processB->getValueAtTime(time),
+                        _processA->getValueAtTime(time) } };
+}
+
 void
 ZDefocusPlugin::render(const RenderArguments &args)
 {
@@ -1407,57 +1577,39 @@ ZDefocusPlugin::render(const RenderArguments &args)
     if ( !src.get() ) {
         return;
     }
-    if (output != eOutputResult) {
+    if (output == eOutputResult) {
+        renderResult(args, *src, depth.get(), *dst);
+    } else {
         renderSetup(args, output, *src, depth.get(), *dst);
-
-        return;
     }
+} // ZDefocusPlugin::render
 
-    // get the parameters
+// The stages of the Result output (ZDefocus.md describes each one): load the Source, give each
+// pixel its slice coordinate from the Depth, apply the Gamma Correction and the Bloom, blur and
+// merge the slices from far to near, and write the merged result, normalized by its coverage.
+void
+ZDefocusPlugin::renderResult(const RenderArguments &args,
+                             const Image& src,
+                             const Image* depth,
+                             Image& dst)
+{
+    const double time = args.time;
+    const int nComps = dst.getPixelComponentCount();
     const CImgKernelChannelEnum depthChannel = static_cast<CImgKernelChannelEnum>( _depthChannel->getValueAtTime(time) );
-    const MathEnum math = static_cast<MathEnum>( _math->getValueAtTime(time) );
-    const double maxRadius = _maxSize->getValueAtTime(time);
     const KernelLevels levels = getLevels(time);
-    const int slices = levels.count();
-    const bool fillForeground = _fillForeground->getValueAtTime(time);
-    const bool blurInside = _blurInside->getValueAtTime(time);
-    const FilterTypeEnum filterType = static_cast<FilterTypeEnum>( _filterType->getValueAtTime(time) );
-    const double shape = _filterShape->getValueAtTime(time);
-    const double aspect = _aspectRatio->getValueAtTime(time);
-    const bool gamma = _bloomGamma->getValueAtTime(time);
-    // in draft mode or proxy mode, always use the Gaussian aperture
-    const bool draft = args.renderQualityDraft || isProxyScale(args.renderScale);
-    ApertureEnum aperture = draft ? eApertureGaussian : discAperture(shape);
-    ImageFilter image;
-    if ( !draft && (filterType == eFilterTypeImage) ) {
-        image = getImageFilter(args, nComps);
-        if ( !image.empty() ) {
-            aperture = eApertureImage;
-        }
-    }
+    const ApertureChoice aperture = getAperture(args, nComps);
     const BladedFilter bladed = getBladedFilter(time);
-    if ( !draft && (filterType == eFilterTypeBladed) ) {
-        aperture = eApertureBladed;
-    }
-    const BlurModel blurModel( math,
-                               getFocusValue(time, args.renderScale, depth.get(), depthChannel),
-                               (std::max)( 0., _depthOfFocus->getValueAtTime(time) ),
-                               _size->getValueAtTime(time),
-                               levels );
-    // the mask and the mix
+    const BlurModel blurModel = getBlurModel(time, args.renderScale, depth, depthChannel, levels);
     auto_ptr<const Image> mask( ( ( !_maskApply || _maskApply->getValueAtTime(time) ) && _maskClip->isConnected() ) ?
                                 _maskClip->fetchImage(time) : nullptr );
     if ( mask.get() ) {
         checkBadRenderScaleOrField(mask, args);
     }
-    OutputMix mix{ _mix->getValueAtTime(time), mask.get(), _maskInvert->getValueAtTime(time), _maskFringe->getValueAtTime(time),
-                   { _processR->getValueAtTime(time), _processG->getValueAtTime(time), _processB->getValueAtTime(time),
-                     _processA->getValueAtTime(time) } };
+    const OutputMix mix = getOutputMix( time, mask.get() );
 
     // the rendered pixels: the render window within the Source (outside of it, black)
-    const OfxRectI& srcBounds = src->getBounds();
     OfxRectI outRect;
-    if ( !Coords::rectIntersection(renderWindow, srcBounds, &outRect) ) {
+    if ( !Coords::rectIntersection(args.renderWindow, src.getBounds(), &outRect) ) {
         return;
     }
     // The region to process: the rendered pixels, padded by the maximum blur size, so that it
@@ -1466,27 +1618,29 @@ ZDefocusPlugin::render(const RenderArguments &args)
     // darkened nor brightened, and the masks of the near slices do not fall below 1 there (the
     // far slices would show through).
     const double par = clipPAR(_srcClip);
-    const OfxPointI pad = renderPadding(maxRadius, args.renderScale, par);
+    const OfxPointI pad = renderPadding(_maxSize->getValueAtTime(time), args.renderScale, par);
     const OfxRectI procRect = { outRect.x1 - pad.x, outRect.y1 - pad.y, outRect.x2 + pad.x, outRect.y2 + pad.y };
     const int W = procRect.x2 - procRect.x1;
     const int H = procRect.y2 - procRect.y1;
 
-    const OfxRectI srcEdges = sourceEdges(*src);
-    CImg<cimgpix_t> img = loadPremultiplied(*src, procRect, srcEdges);
-    const CImg<float> sliceCoord = sliceCoordinates(depth.get(), procRect, srcEdges, depthChannel, blurModel);
-    gammaAndBloom( img, sliceCoord, levels, gamma, _bloom->getValueAtTime(time), _bloomThreshold->getValueAtTime(time), _bloomGain->getValueAtTime(time) );
-    const std::vector<OfxRectI> sliceBox = sliceBoxes(sliceCoord, slices);
-
-    // Blur each slice and merge it over the result, from far (most negative) to near.
-    // The last channel of result accumulates the slice masks (merged over), and is used to
-    // normalize the result: this fills the holes left in the far slices by the near slices,
-    // which would otherwise produce dark halos around in-focus foreground objects.
-    // Pixels outside of the processed region are zero for all apertures: only the processed
-    // pixels that are not rendered read them.
-    const SliceContext context{ img, sliceCoord, {0, 0, W, H}, LayerChannels{nComps}, aperture, image, shape,
-                                &bladed, args.renderScale, fillForeground, blurInside };
+    // 1. the premultiplied Source and the slice coordinate of each pixel
+    const OfxRectI srcEdges = sourceEdges(src);
+    CImg<cimgpix_t> img = loadPremultiplied(src, procRect, srcEdges);
+    const CImg<float> sliceCoord = sliceCoordinates(depth, procRect, srcEdges, depthChannel, blurModel);
+    // 2. the Gamma Correction and the Bloom, before the blur
+    const bool gamma = _bloomGamma->getValueAtTime(time);
+    if (gamma) {
+        applyGammaCorrection(img);
+    }
+    if ( _bloom->getValueAtTime(time) ) {
+        applyBloom( img, sliceCoord, bloomFactors( levels, _bloomGain->getValueAtTime(time) ), _bloomThreshold->getValueAtTime(time) );
+    }
+    // 3. blur and merge the slices. Pixels outside of the processed region are zero for all
+    // apertures: only the processed pixels that are not rendered read them.
+    const SliceContext context{ img, sliceCoord, {0, 0, W, H}, LayerChannels{nComps}, aperture.aperture, aperture.image,
+                                _filterShape->getValueAtTime(time), &bladed, args.renderScale,
+                                _fillForeground->getValueAtTime(time), _blurInside->getValueAtTime(time) };
     CImg<cimgpix_t> result(W, H, 1, nComps + 1, 0.f);
-    CImg<cimgpix_t> layer;
     try {
         // Register this effect so that CImg's abort test (cimg_abort_test, see CImgFilter.h)
         // can stop the long convolutions when the host aborts the render.
@@ -1494,29 +1648,16 @@ ZDefocusPlugin::render(const RenderArguments &args)
         // which does the same thing around its render() call. The scope ends with the try block,
         // also on any exception.
         const CImgAbortScope abortScope(this);
-        for (int k = -slices; k <= slices; ++k) {
-            const OfxRectI& box = sliceBox[k + slices];
-            if (box.x1 >= box.x2) {
-                continue; // empty slice
-            }
-            if ( abort() ) {
-                return;
-            }
-            // the Image filter keeps the shape of the Filter in pixels (which have the same aspect
-            // ratio as the Source's), so its radius is the same number of pixels along x and y
-            const double rk = levelBlurRadius(levels, k);
-            const OfxPointD radius = (aperture == eApertureImage) ? pixelRadius(rk, args.renderScale, 1.) :
-                                     aspectRadius(pixelRadius(rk, args.renderScale, par), aspect);
-            if ( !blurAndMergeSlice(context, k, radius, box, layer, result, *this) ) {
-                return;
-            }
+        if ( !defocusSlices(context, levels, sliceBoxes( sliceCoord, levels.count() ), par, _aspectRatio->getValueAtTime(time),
+                            result, *this) ) {
+            return;
         }
     } catch (CImgAbortException&) {
         return;
     }
-
-    writeOutput(result, procRect, outRect, src->getPreMultiplication(), gamma, *src, mix, *dst);
-} // ZDefocusPlugin::render
+    // 4. the output, normalized by the coverage
+    writeOutput(result, procRect, outRect, src.getPreMultiplication(), gamma, src, mix, dst);
+} // ZDefocusPlugin::renderResult
 
 bool
 ZDefocusPlugin::isIdentity(const IsIdentityArguments &args,
@@ -1576,7 +1717,7 @@ ZDefocusPlugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     const OutputEnum output = static_cast<OutputEnum>( _output->getValueAtTime(time) );
     const bool image = static_cast<FilterTypeEnum>( _filterType->getValueAtTime(time) ) == eFilterTypeImage;
     // the setup outputs read the pixel itself; the result reads the blur padding around it, the
-    // same padding as in render(), converted from pixels to canonical coordinates
+    // same padding as in renderResult(), converted from pixels to canonical coordinates
     const double par = clipPAR(_srcClip);
     const OfxPointI pad = (output == eOutputResult) ? renderPadding(_maxSize->getValueAtTime(time), args.renderScale, par) : OfxPointI{0, 0};
     const double padX = pad.x * par / args.renderScale.x;
