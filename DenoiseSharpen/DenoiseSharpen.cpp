@@ -150,6 +150,13 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              NaN/inf-safe premultiply (SupportExt #73, #79);
 //              a NaN Mask sample is outside the analysis mask, as a 0 sample (#220);
 //              with the R'G'B' or RGB color model and R unchecked, the blue channel is denoised (#323)
+//              with an Alpha image, the Noise and Sharpen outputs show the difference if A is checked
+//              (they followed R)
+//              the finest computed level is sharpened too (level 0, or the level of the render scale: the
+//              sharpening depended on the render scale, and the finest level, which has the largest
+//              weight, was not sharpened)
+//              with the B3 spline and an Adaptive Radius of 1, the border read around a tile covers the
+//              adaptive window of the coarsest level (it was 15 pixels short, so tiles differed from the full render)
 // #271, in the current minor versions: a Fringe checkbox on the mask (off by default) applies the
 //      effect only at the edge of the mask
 // #271, in the current minor versions: an Invert checkbox next to (Un)premult (off by default)
@@ -1094,6 +1101,26 @@ private:
                    float a, //!< progress amount at start
                    float b); //!< progress increment
 
+    // the stages of wavelet_denoise() and sigma_mad() that run over a whole image (OpenMP or multithread suite)
+    void smoothRows(float* fimg_hpass, float* fimg_lpass, unsigned int iwidth, unsigned int iheight, bool b3, int sc);
+    double smoothColumns(float* fimg_hpass, float* fimg_lpass, unsigned int iwidth, unsigned int iheight, bool b3, int sc);
+    void shrinkAndAddDetails(float* fimg_hpass, float* fimg_0, unsigned int size, float thold, double denoise_amount, double beta);
+    void sumSquaresTable(const float* fimg_hpass, float* fimg_sat, unsigned int iwidth, unsigned int iheight);
+    void shrinkAndAddDetailsAdaptive(float* fimg_hpass, float* fimg_0, const float* fimg_sat, unsigned int iwidth, unsigned int iheight,
+                                     int adaptiveRadiusPixel, double sigma_n_i_sq, double denoise_amount, double beta);
+    void addLowPass(float* fimg_0, float* fimg_lpass, unsigned int size);
+
+    // the stages of the render around wavelet_denoise(): the colour model conversion, and the output
+    template <class PIX, int nComponents, int maxValue>
+    void extractChannels(const Image& src, const Params& p, float* const fimgcolor[3], float* fimgalpha, unsigned int iwidth);
+    template <class PIX, int nComponents, int maxValue>
+    void writeOutput(const OfxRectI& procWindow, const Image& src, Image& dst, const Image* mask, const Params& p,
+                     float* const fimgcolor[3], const float* fimgalpha, unsigned int iwidth);
+
+    // the parameters of the render: the thresholds and amounts of each channel, and the channels that change
+    void fetchThresholdsAndAmounts(double time, Params& p);
+    static void selectProcessedChannels(Params& p);
+
     void setAnalysisWarning(const std::string& warning);
 
     void syncAnalysisWarningVisibility(const std::string& warning);
@@ -1181,6 +1208,16 @@ private:
             }
             srcWindow.x1 = srcWindow.x2 = srcWindow.y1 = srcWindow.y2 = 0;
         }
+
+        // true if channel c (0 to 2: the channels of the colour model, 3: alpha) is changed: it has a
+        // positive threshold at some frequency and a positive denoise amount, or it is sharpened
+        bool changesChannel(int c) const
+        {
+            return ( (noiseLevel[c][0] > 0 ||
+                      noiseLevel[c][1] > 0 ||
+                      noiseLevel[c][2] > 0 ||
+                      noiseLevel[c][3] > 0) && denoise_amount[c] > 0. ) || sharpen_amount[c] > 0.;
+        }
     };
 
     const Color::Lut* _lut;
@@ -1226,7 +1263,83 @@ private:
     BooleanParam* _b3;
 };
 
-// compute the maximum level used in wavelet_denoise (not the number of levels)
+////////////////////////////////////////////////////////////////////////////////
+// The algorithm, one function per stage, in the order of the render (DenoiseSharpen.md describes
+// each stage): the colour model conversion, the wavelet decomposition (one level at a time), the noise
+// thresholds of each level, the shrinkage of the detail coefficients (with the global or the adaptive
+// signal level), the sharpening, and the reconstruction; then the output (back to RGB, mask and mix),
+// and the noise analysis. Each computation is a function named after what it computes, written once
+// and called both by the multithread-suite processors and by the OpenMP loops.
+
+// The R'G'B' and RGB colour models process the three channels separately (each one may be unchecked);
+// Y'CbCr and L*a*b* mix them, so that all three are processed if any is.
+static inline bool
+isRGBColorModel(ColorModelEnum colorModel)
+{
+    return (colorModel == eColorModelRGB) || (colorModel == eColorModelLinearRGB);
+}
+
+// Stage 1, colour model conversion: converts the unpremultiplied colour pix[0..2] (linear RGB; for
+// byte images, the samples are taken as already gamma-compressed) in place to the channels of the
+// colour model, where the noise is removed: Y'CbCr (Rec. 709 transfer function and primaries),
+// L*a*b* (from linear Rec. 709 RGB), R'G'B' (Rec. 709 transfer function) or linear RGB (unchanged).
+static inline void
+toColorModel(const Color::Lut* lut,
+             ColorModelEnum colorModel,
+             bool byteImage,
+             float pix[3])
+{
+    if (colorModel == eColorModelLab) {
+        if (byteImage) {
+            // convert to linear
+            for (int c = 0; c < 3; ++c) {
+                pix[c] = lut->fromColorSpaceFloatToLinearFloat(pix[c]);
+            }
+        }
+        Color::rgb709_to_lab(pix[0], pix[1], pix[2], &pix[0], &pix[1], &pix[2]);
+    } else {
+        if ( (colorModel != eColorModelLinearRGB) && !byteImage ) {
+            // convert to rec709
+            for (int c = 0; c < 3; ++c) {
+                pix[c] = lut->toColorSpaceFloatFromLinearFloat(pix[c]);
+            }
+        }
+        if (colorModel == eColorModelYCbCr) {
+            Color::rgb_to_ypbpr709(pix[0], pix[1], pix[2], &pix[0], &pix[1], &pix[2]);
+        }
+    }
+}
+
+// The inverse of toColorModel(), back to the RGB of the image (the output stage).
+static inline void
+fromColorModel(const Color::Lut* lut,
+               ColorModelEnum colorModel,
+               bool byteImage,
+               float pix[3])
+{
+    if (colorModel == eColorModelLab) {
+        Color::lab_to_rgb709(pix[0], pix[1], pix[2], &pix[0], &pix[1], &pix[2]);
+        if (byteImage) {
+            // convert from linear
+            for (int c = 0; c < 3; ++c) {
+                pix[c] = lut->toColorSpaceFloatFromLinearFloat(pix[c]);
+            }
+        }
+    } else {
+        if (colorModel == eColorModelYCbCr) {
+            Color::ypbpr_to_rgb709(pix[0], pix[1], pix[2], &pix[0], &pix[1], &pix[2]);
+        }
+        if ( (colorModel != eColorModelLinearRGB) && !byteImage ) {
+            // convert from rec709
+            for (int c = 0; c < 3; ++c) {
+                pix[c] = lut->fromColorSpaceFloatToLinearFloat(pix[c]);
+            }
+        }
+    }
+}
+
+// The level of the render scale: wavelet level 0 at this render scale is level startLevel at full
+// resolution (each level halves the resolution of the details).
 inline
 int
 startLevelFromRenderScale(const OfxPointD& renderScale)
@@ -1240,7 +1353,11 @@ startLevelFromRenderScale(const OfxPointD& renderScale)
     return retval;
 }
 
-// functions hat_transform and wavelet_denoise are from LibRaw 0.17.2 (LGPL 2.1) with local modifications.
+// Stage 2, wavelet decomposition: the "a trous" (with holes) algorithm. At level lev, the image is
+// smoothed by the separable filter h, whose taps are sc = 2^lev pixels apart, and the detail
+// coefficients of the level are the image minus its smoothed version; the next level decomposes the
+// smoothed image. hat_transform and wavelet_denoise are from LibRaw 0.17.2 (LGPL 2.1), with local
+// modifications.
 
 // h = (0.25,0.5,0.25) linear Lagrange interpolation, with mirroring at the edges.
 // could be made edge-aware, maybe?
@@ -1314,9 +1431,336 @@ hat_transform (float *temp, //!< output vector
     }
 }
 
+// The last level of the decomposition (the levels go from 0 to the returned value), or -1 if the
+// image is not processed: kLevelMax at full resolution, one level less for each halving of the render
+// scale (startLevel), and fewer if the image is too small for the filter at the coarsest scale
+// (hat_transform requires size >= 2*sc for the linear filter, size >= 4*sc for the B3 filter).
+static int
+lastWaveletLevel(unsigned int iwidth,
+                 unsigned int iheight,
+                 bool b3,
+                 int startLevel)
+{
+    int maxLevel = kLevelMax - startLevel;
+
+    if (maxLevel < 0) {
+        return -1;
+    }
+    const unsigned int minSize = (std::min)(iwidth, iheight);
+    const unsigned int k = b3 ? 4 : 2;
+    while ( maxLevel >= 0 && (k << maxLevel) > minSize ) {
+        --maxLevel;
+    }
+
+    return maxLevel; // -1 if the image is too small to be processed: it is left unchanged
+}
+
+// Stage 2a, the row pass of a level: row `row` of `smoothed` is that row of `image` filtered by h at
+// scale sc (temp: a buffer of iwidth floats).
+static inline void
+smoothRow(const float* image,
+          float* smoothed,
+          float* temp,
+          unsigned int iwidth,
+          unsigned int row,
+          bool b3,
+          int sc)
+{
+    hat_transform (temp, image + row * iwidth, 1, iwidth, b3, sc);
+    for (unsigned int col = 0; col < iwidth; ++col) {
+        unsigned int i = row * iwidth + col;
+        smoothed[i] = temp[col];
+    }
+}
+
+// Stage 2b, the column pass of a level, on column `col`: `smoothed` holds the rows smoothed by
+// smoothRow(), and becomes the image smoothed at this level (filtered by h along the columns too), and
+// `image` becomes the detail coefficients of the level, image - smoothed (it can be rebuilt as their
+// sum). Returns the sum of the squares of these coefficients (temp: a buffer of iheight floats).
+static inline double
+smoothColumnAndExtractDetail(float* image,
+                             float* smoothed,
+                             float* temp,
+                             unsigned int iwidth,
+                             unsigned int iheight,
+                             unsigned int col,
+                             bool b3,
+                             int sc)
+{
+    hat_transform (temp, smoothed + col, iwidth, iheight, b3, sc);
+    double sumsq = 0.;
+    for (unsigned int row = 0; row < iheight; ++row) {
+        unsigned int i = row * iwidth + col;
+        smoothed[i] = temp[row];
+        // compute band-pass image as: (smoothed at this lev)-(smoothed at next lev)
+        image[i] -= smoothed[i];
+        sumsq += image[i] * image[i];
+    }
+
+    return sumsq;
+}
+
+// Stage 3, the noise thresholds of a level. The noise levels of the four frequency bands (high,
+// medium, low, very low) are the standard deviations of independent noises, measured at full
+// resolution: the noise of band f (0 to 3) appears in the detail coefficients of the levels f and
+// above, scaled by the response noise[level] of the wavelet to a unit Gaussian noise. Returns the
+// variance of the noise in the detail coefficients of `level` (a level at full resolution).
+static double
+noiseVarianceAtLevel(const double noiselevels[4],
+                     int level,
+                     bool b3)
+{
+    // The following corresponds to <https://jo.dreggn.org/home/2011_atrous.pdf>:
+    //double sigma_n_i = ( noiselevel * noise[0] / ( 1 << (lev + startLevel) ) );
+    // The following uses levels obtained by filtering an actual Gaussian noise:
+    double sigma_n_i_sq = 0;
+    // sum up the noise from different frequencies
+    for (unsigned f = 0; f < 4; ++f) {
+        if (level >= (int)f) {
+            double k = b3 ? noise_b3[level] : noise[level];
+            double sigma_n_i = noiselevels[f] * k;
+            sigma_n_i_sq += sigma_n_i * sigma_n_i;
+        }
+    }
+
+    return sigma_n_i_sq;
+}
+
+// The BayesShrink soft threshold (Chang, Yu and Vetterli, 2000) for a noise variance sigma_n^2 and a
+// variance of the noisy detail coefficients sigma_y^2 (the mean of their squares):
+// T = sigma_n^2 / sqrt(max(0, sigma_y^2 - sigma_n^2)), the noise variance over the estimated standard
+// deviation of the signal (1e-30 instead of 0: where there is only noise, T is huge and removes it all).
+static inline double
+bayesShrinkThreshold(double noiseVariance,
+                     double noisyVariance)
+{
+    return noiseVariance / std::sqrt( (std::max)(1e-30, noisyVariance - noiseVariance) );
+}
+
+// Stage 5, sharpening: the gain beta of the details of `level` (a level at full resolution), as in
+// GIMP's wavelet sharpen, beta = amount * exp(-(level - radius)^2 / 1.5): largest at the level of the
+// Sharpen Size (sharpen_radius), and 0 if the amount is not positive.
+static inline double
+sharpenWeight(double sharpen_amount,
+              int level,
+              double sharpen_radius)
+{
+    if ( !(sharpen_amount > 0.) ) {
+        return 0.;
+    }
+
+    return sharpen_amount * exp (-( level - sharpen_radius ) * ( level - sharpen_radius ) / 1.5);
+}
+
+// Stage 4, shrinkage, and stage 6, reconstruction, for one detail coefficient detail[i]: soft
+// thresholding (towards 0 by thold, partially if denoise_amount is below 1), then the shrunk coefficient
+// plus beta times the strictly thresholded one (the sharpening) is added to `result`. The finest computed
+// level has no `result`: its coefficients are shrunk and sharpened in place, in the image of the result.
+static inline void
+shrinkAndAddDetail(float* detail,
+                   float* result,
+                   unsigned int i,
+                   float thold,
+                   double denoise_amount,
+                   double beta)
+{
+    float fimg_denoised = detail[i];
+
+    // apply smooth threshold
+    if (detail[i] < -thold) {
+        detail[i] += thold * denoise_amount;
+        fimg_denoised += thold;
+    } else if (detail[i] >  thold) {
+        detail[i] -= thold * denoise_amount;
+        fimg_denoised -= thold;
+    } else {
+        detail[i] *= 1. - denoise_amount;
+        fimg_denoised = 0.;
+    }
+    // add the denoised band to the final image, and its sharpening
+    if (result) { // if (hpass != 0)
+        result[i] += detail[i] + beta * fimg_denoised;
+    } else {
+        // the finest computed level is shrunk and sharpened in place, in the final image
+        detail[i] += beta * fimg_denoised;
+    }
+}
+
+// Stage 4, adaptive signal level (Adaptive Radius > 0): the detail coefficients have their own
+// variance in a window around each pixel, computed in constant time from a summed-area table of their
+// squares. First pass, on row `row`: the prefix sums of the squares along the row.
+static inline void
+sumSquaresAlongRow(const float* detail,
+                   float* sat,
+                   unsigned int iwidth,
+                   unsigned int row)
+{
+    //float prev = 0.;
+    float prevsq = 0.;
+    for (unsigned int col = 0; col < iwidth; ++col) {
+        unsigned int i = row * iwidth + col;
+        //prev += detail[i];
+        //sumrow[i] = prev;
+        prevsq += detail[i] * detail[i];
+        sat[i] = prevsq;
+    }
+}
+
+// Second pass, on column `col`: the prefix sums of the row sums along the column, which makes `sat` the
+// summed-area table (the sum of the squares of the coefficients below and left of each pixel, included).
+static inline void
+sumAlongColumn(float* sat,
+               unsigned int iwidth,
+               unsigned int iheight,
+               unsigned int col)
+{
+    float prev = 0.;
+    for (unsigned int row = 0; row < iheight; ++row) {
+        unsigned int i = row * iwidth + col;
+        prev += sat[i];
+        sat[i] = prev;
+    }
+}
+
+// The mean of the squares of the detail coefficients in the square window of radius `radius` around
+// pixel (col, row), clipped to the image, from the summed-area table `sat`.
+static inline double
+localMeanSquare(const float* sat,
+                unsigned int iwidth,
+                unsigned int iheight,
+                int row,
+                int col,
+                int radius)
+{
+    // summed area table (sat) rows and columns: the window is (row_sat_up, row_sat_down] x (col_sat_left, col_sat_right]
+    int row_sat_up = (std::max)(row - 1 - radius, -1);
+    int row_sat_down = (std::min)(row + radius, (int)iheight - 1);
+    int row_sat_size = row_sat_down - row_sat_up;
+    int col_sat_left = (std::max)(col - 1 - radius, -1);
+    int col_sat_right = (std::min)(col + radius, (int)iwidth - 1);
+    int col_sat_size = col_sat_right - col_sat_left;
+    double sumsq = ( sat[row_sat_down * iwidth + col_sat_right]
+                     - (row_sat_up >= 0 ? sat[row_sat_up * iwidth + col_sat_right] : 0.)
+                     - (col_sat_left >= 0 ? sat[row_sat_down * iwidth + col_sat_left] : 0.)
+                     + ( (row_sat_up >= 0 && col_sat_left >= 0) ? sat[row_sat_up * iwidth + col_sat_left] : 0. ) );
+    int sumsqsize = row_sat_size * col_sat_size;
+
+    return sumsq / sumsqsize;
+}
+
+// Stage 4 with the adaptive signal level, on row `row`: each coefficient is shrunk with the BayesShrink
+// threshold of the variance of the coefficients in its window (see shrinkAndAddDetail()).
+static inline void
+shrinkAndAddDetailsAdaptiveRow(float* detail,
+                               float* result,
+                               const float* sat,
+                               unsigned int iwidth,
+                               unsigned int iheight,
+                               unsigned int row,
+                               int adaptiveRadiusPixel,
+                               double sigma_n_i_sq,
+                               double denoise_amount,
+                               double beta)
+{
+    for (unsigned int col = 0; col < iwidth; ++col) {
+        unsigned int i = row * iwidth + col;
+        float thold = bayesShrinkThreshold( sigma_n_i_sq, localMeanSquare(sat, iwidth, iheight, (int)row, (int)col, adaptiveRadiusPixel) );
+        shrinkAndAddDetail(detail, result, i, thold, denoise_amount, beta);
+    }
+}
+
+// Stage 8 of the analysis (Analyze Noise Levels): the MAD (median absolute deviation) estimator of the
+// noise. The absolute values of the detail coefficients of the analyzed pixels (those of the
+// AnalysisMask, if there is one) are copied to `work`, which is partially sorted so that work[n / 2]
+// is their median. Returns their number n.
+static unsigned int
+absoluteDetailsMedian(const float* detail,
+                      const bool* mask,
+                      unsigned int size,
+                      float* work)
+{
+    // take the absolute value to compute MAD, and extract points within the mask
+    unsigned int n;
+    if (mask) {
+        n = 0;
+        for (unsigned int i = 0; i < size; ++i) {
+            if (mask[i]) {
+                work[n] = std::abs(detail[i]);
+                ++n;
+            }
+        }
+    } else {
+        for (unsigned int i = 0; i < size; ++i) {
+            work[i] = std::abs(detail[i]);
+        }
+        n = size;
+    }
+    if (n != 0) {
+        std::nth_element(&work[0], &work[n / 2], &work[n]);
+    }
+
+    return n;
+}
+
+// The standard deviation of a Gaussian noise from the median of the absolute values of its samples
+// (absoluteDetailsMedian()): sigma = median / 0.6745.
+static inline double
+madSigma(const float* work,
+         unsigned int n)
+{
+    return (n == 0) ? 0. : work[n / 2] / 0.6745;
+}
+
+// Check that the detail coefficients look like Gaussian noise (see kAnalysisDetailRatioMax): their
+// 90% quantile is less than kAnalysisDetailRatioMax times their median. `work` is the output of
+// absoluteDetailsMedian(): this only reorders the values above the median, and does not change the
+// noise estimate.
+static bool
+detailsAreNotGaussian(float* work,
+                      unsigned int n)
+{
+    const unsigned int median = n / 2;
+    const unsigned int q = (unsigned int)(n * kAnalysisDetailQuantile);
+    if ( (q > median) && (q < n) ) {
+        std::nth_element(&work[median + 1], &work[q], &work[n]);
+        const float q50 = work[median];
+        const float qq = work[q];
+        // q50 > 0: a zero noise estimate cannot be overestimated. No division (robust with -Ofast).
+        return (q50 > 0.f) && (qq > kAnalysisDetailRatioMax * q50);
+    }
+
+    return false;
+}
+
+// The noise level of the frequency band of a level, from sigma_fullres, the noise of its detail
+// coefficients brought to full resolution (madSigma() / noise[level]): the noises of the bands are
+// independent, so the band adds sqrt(sigma_fullres^2 - cumulated^2) to the noise of the finer bands
+// (cumulated), or nothing if sigma_fullres is not larger. Updates cumulated.
+static double
+bandNoiseLevel(double sigma_fullres,
+               double& cumulated)
+{
+    if (cumulated <= 0.) {
+        cumulated = sigma_fullres;
+
+        return sigma_fullres;
+    }
+    if (sigma_fullres > cumulated) {
+        // subtract the contribution from previous levels
+        const double noiselevel = std::sqrt(sigma_fullres * sigma_fullres - cumulated * cumulated);
+        cumulated = sigma_fullres;
+
+        return noiselevel;
+    }
+
+    // cumulated noiselevel is unchanged
+    return 0.;
+}
+
 #ifdef kUseMultithread
 
-// multithread processing classes for various stages of the algorithm
+// The multithread-suite processors of the stages that run over a whole image (without OpenMP): each
+// one calls the function of its stage on a range of rows, columns or pixels.
 template<bool rows>
 class ProcessRowsColsBase
     : public MultiThread::Processor
@@ -1363,6 +1807,7 @@ protected:
     int const _sc;
 };
 
+// stage 2a on all rows (smoothRow)
 class SmoothRows
     : public ProcessRowsColsBase<true>
 {
@@ -1395,27 +1840,24 @@ private:
             if ( _effect.abort() ) {
                 return;
             }
-            hat_transform (&temp[0], _fimg_hpass + row * _iwidth, 1, _iwidth, _b3, _sc);
-            for (unsigned int col = 0; col < _iwidth; ++col) {
-                unsigned int i = row * _iwidth + col;
-                _fimg_lpass[i] = temp[col];
-            }
+            smoothRow(_fimg_hpass, _fimg_lpass, &temp[0], _iwidth, row, _b3, _sc);
         }
     }
 };
 
-class SmoothColsSumSq
+// stage 2b on all columns (smoothColumnAndExtractDetail), with the sum of the squares of the details
+class SmoothColumns
     : public ProcessRowsColsBase<false>
 {
 public:
-    SmoothColsSumSq(ImageEffect &instance,
-                    float* fimg_hpass,
-                    float* fimg_lpass,
-                    unsigned int iwidth,
-                    unsigned int iheight,
-                    bool b3,
-                    int sc, // 1 << lev
-                    double* sumsq)
+    SmoothColumns(ImageEffect &instance,
+                  float* fimg_hpass,
+                  float* fimg_lpass,
+                  unsigned int iwidth,
+                  unsigned int iheight,
+                  bool b3,
+                  int sc, // 1 << lev
+                  double* sumsq)
         : ProcessRowsColsBase<false>(instance, fimg_hpass, fimg_lpass, iwidth, iheight, b3, sc)
         , _sumsq(sumsq)
     {
@@ -1438,15 +1880,7 @@ private:
             if ( _effect.abort() ) {
                 return;
             }
-            hat_transform (&temp[0], _fimg_lpass + col, _iwidth, _iheight, _b3, _sc);
-            double sumsqrow = 0.;
-            for (unsigned int row = 0; row < _iheight; ++row) {
-                unsigned int i = row * _iwidth + col;
-                _fimg_lpass[i] = temp[row];
-                // compute band-pass image as: (smoothed at this lev)-(smoothed at next lev)
-                _fimg_hpass[i] -= _fimg_lpass[i];
-                sumsqrow += _fimg_hpass[i] * _fimg_hpass[i];
-            }
+            double sumsqrow = smoothColumnAndExtractDetail(_fimg_hpass, _fimg_lpass, &temp[0], _iwidth, _iheight, col, _b3, _sc);
             {
                 std::lock_guard<std::mutex> l(_sumsq_mutex);
                 *_sumsq += sumsqrow;
@@ -1458,61 +1892,18 @@ private:
     double *_sumsq;
 };
 
-
-class SmoothCols
-    : public ProcessRowsColsBase<false>
-{
-public:
-    SmoothCols(ImageEffect &instance,
-               float* fimg_hpass,
-               float* fimg_lpass,
-               unsigned int iwidth,
-               unsigned int iheight,
-               bool b3,
-               int sc) // 1 << lev
-        : ProcessRowsColsBase<false>(instance, fimg_hpass, fimg_lpass, iwidth, iheight, b3, sc)
-    {
-    }
-
-private:
-    /** @brief function that will be called in each thread. ID is from 0..nThreads-1 nThreads are the number of threads it is being run over */
-    virtual void multiThreadFunction(unsigned int threadID,
-                                     unsigned int nThreads) OVERRIDE FINAL
-    {
-        int col_begin = 0;
-        int col_end = 0;
-
-        MultiThread::getThreadRange(threadID, nThreads, 0, _iwidth, &col_begin, &col_end);
-        if (col_end <= col_begin) {
-            return;
-        }
-        std::vector<float> temp(_iheight);
-        for (int col = col_begin; col < col_end; ++col) {
-            if ( _effect.abort() ) {
-                return;
-            }
-            hat_transform (&temp[0], _fimg_lpass + col, _iwidth, _iheight, _b3, _sc);
-            for (unsigned int row = 0; row < _iheight; ++row) {
-                unsigned int i = row * _iwidth + col;
-                _fimg_lpass[i] = temp[row];
-                // compute band-pass image as: (smoothed at this lev)-(smoothed at next lev)
-                _fimg_hpass[i] -= _fimg_lpass[i];
-            }
-        }
-    }
-};
-
-class ApplyThreshold
+// stages 4 and 6 on all pixels, with a global threshold (shrinkAndAddDetail)
+class ShrinkAndAddDetails
     : public MultiThread::Processor
 {
 public:
-    ApplyThreshold(ImageEffect &instance,
-                   float* fimg_hpass,
-                   float* fimg_0,
-                   unsigned int size,
-                   float thold,
-                   double denoise_amount,
-                   double beta)
+    ShrinkAndAddDetails(ImageEffect &instance,
+                        float* fimg_hpass,
+                        float* fimg_0,
+                        unsigned int size,
+                        float thold,
+                        double denoise_amount,
+                        double beta)
         : _effect(instance)
         , _fimg_hpass(fimg_hpass)
         , _fimg_0(fimg_0)
@@ -1553,26 +1944,7 @@ private:
             return;
         }
         for (int i = i_begin; i < i_end; ++i) {
-            float fimg_denoised = _fimg_hpass[i];
-
-            // apply smooth threshold
-            if (_fimg_hpass[i] < -_thold) {
-                _fimg_hpass[i] += _thold * _denoise_amount;
-                fimg_denoised += _thold;
-            } else if (_fimg_hpass[i] >  _thold) {
-                _fimg_hpass[i] -= _thold * _denoise_amount;
-                fimg_denoised -= _thold;
-            } else {
-                _fimg_hpass[i] *= 1. - _denoise_amount;
-                fimg_denoised = 0.;
-            }
-            // add the denoised band to the final image
-            if (_fimg_0) { // if (hpass != 0)
-                // note: local contrast boost could be applied here, by multiplying fimg[hpass][i] by a factor beta
-                // GIMP's wavelet sharpen uses beta = amount * exp (-(lev - radius) * (lev - radius) / 1.5)
-
-                _fimg_0[i] += _fimg_hpass[i] + _beta * fimg_denoised;
-            }
+            shrinkAndAddDetail(_fimg_hpass, _fimg_0, i, _thold, _denoise_amount, _beta);
         }
     }
 
@@ -1586,7 +1958,7 @@ private:
     double const _beta;
 };
 
-
+// stage 6, the end of the reconstruction: the last smoothed image is added to the result
 class AddLowPass
     : public MultiThread::Processor
 {
@@ -1643,27 +2015,23 @@ private:
     unsigned int const _size;
 };
 
-
-// integral images computation
-
-class IntegralRows
+// stage 4 with the adaptive signal level, first pass of the summed-area table on all rows (sumSquaresAlongRow)
+class SumSquaresAlongRows
     : public MultiThread::Processor
 {
 public:
-    IntegralRows(ImageEffect &instance,
-                 float const* fimg, // img
-                 //float* fimgsumrow, // sum along rows
-                 float* fimgsumsqrow, // sum along rows
-                 unsigned int iwidth,
-                 unsigned int iheight) // 1 << lev
+    SumSquaresAlongRows(ImageEffect &instance,
+                        float const* fimg, // img
+                        float* fimgsumsqrow, // sum along rows
+                        unsigned int iwidth,
+                        unsigned int iheight) // 1 << lev
         : _effect(instance)
         , _fimg(fimg)
-        //, _fimgsumrow(fimgsumrow)
         , _fimgsumsqrow(fimgsumsqrow)
         , _iwidth(iwidth)
         , _iheight(iheight)
     {
-        assert(_fimg && /*_fimgsumrow &&*/ _fimgsumsqrow && _iwidth > 0 && _iheight > 0);
+        assert(_fimg && _fimgsumsqrow && _iwidth > 0 && _iheight > 0);
     }
 
     /** @brief called to process everything */
@@ -1695,43 +2063,33 @@ private:
             if ( _effect.abort() ) {
                 return;
             }
-            //float prev = 0.;
-            float prevsq = 0.;
-            for (unsigned int col = 0; col < _iwidth; ++col) {
-                unsigned int i = row * _iwidth + col;
-                //prev += _fimg[i];
-                //_fimgsumrow[i] = prev;
-                prevsq += _fimg[i] * _fimg[i];
-                _fimgsumsqrow[i] = prevsq;
-            }
+            sumSquaresAlongRow(_fimg, _fimgsumsqrow, _iwidth, row);
         }
     }
 
 private:
     ImageEffect &_effect;      /**< @brief effect to render with */
     float const * const _fimg;
-    //float * const _fimgsumrow;
     float * const _fimgsumsqrow;
     unsigned int const _iwidth;
     unsigned int const _iheight;
 };
 
-class IntegralCols
+// second pass of the summed-area table on all columns (sumAlongColumn), in place
+class SumAlongColumns
     : public MultiThread::Processor
 {
 public:
-    IntegralCols(ImageEffect &instance,
-                 float const* fimgsumrow, // sum along rows
-                 float* fimgsum, // integral image
-                 unsigned int iwidth,
-                 unsigned int iheight) // 1 << lev
+    SumAlongColumns(ImageEffect &instance,
+                    float* fimgsum, // sums along rows, then the summed-area table
+                    unsigned int iwidth,
+                    unsigned int iheight) // 1 << lev
         : _effect(instance)
-        , _fimgsumrow(fimgsumrow)
         , _fimgsum(fimgsum)
         , _iwidth(iwidth)
         , _iheight(iheight)
     {
-        assert(_fimgsumrow && _fimgsum && _iwidth > 0 && _iheight > 0);
+        assert(_fimgsum && _iwidth > 0 && _iheight > 0);
     }
 
     /** @brief called to process everything */
@@ -1763,37 +2121,32 @@ private:
             if ( _effect.abort() ) {
                 return;
             }
-            float prev = 0.;
-            for (unsigned int row = 0; row < _iheight; ++row) {
-                unsigned int i = row * _iwidth + col;
-                prev += _fimgsumrow[i];
-                _fimgsum[i] = prev;
-            }
+            sumAlongColumn(_fimgsum, _iwidth, _iheight, col);
         }
     }
 
 private:
     ImageEffect &_effect;      /**< @brief effect to render with */
-    float const * const _fimgsumrow;
     float * const _fimgsum;
     unsigned int const _iwidth;
     unsigned int const _iheight;
 };
 
-class ApplyThresholdAdaptive
+// stages 4 and 6 on all rows, with the adaptive signal level (shrinkAndAddDetailsAdaptiveRow)
+class ShrinkAndAddDetailsAdaptive
     : public MultiThread::Processor
 {
 public:
-    ApplyThresholdAdaptive(ImageEffect &instance,
-                           float* fimg_hpass,
-                           float* fimg_0,
-                           float* fimg_sat, // summed area table of squared values
-                           unsigned int iwidth,
-                           unsigned int iheight,
-                           int adaptiveRadiusPixel,
-                           double sigma_n_i_sq,
-                           double denoise_amount,
-                           double beta)
+    ShrinkAndAddDetailsAdaptive(ImageEffect &instance,
+                                float* fimg_hpass,
+                                float* fimg_0,
+                                const float* fimg_sat, // summed area table of squared values
+                                unsigned int iwidth,
+                                unsigned int iheight,
+                                int adaptiveRadiusPixel,
+                                double sigma_n_i_sq,
+                                double denoise_amount,
+                                double beta)
         : _effect(instance)
         , _fimg_hpass(fimg_hpass)
         , _fimg_0(fimg_0)
@@ -1837,43 +2190,7 @@ private:
             if ( _effect.abort() ) {
                 return;
             }
-            // summed area table (sat) rows
-            int row_sat_up = (std::max)(row - 1 - _adaptiveRadiusPixel, -1);
-            int row_sat_down = (std::min)(row + _adaptiveRadiusPixel, (int)_iheight - 1);
-            int row_sat_size = row_sat_down - row_sat_up;
-            for (unsigned int col = 0; col < _iwidth; ++col) {
-                int col_sat_left = (std::max)( (int)col - 1 - _adaptiveRadiusPixel, -1 );
-                int col_sat_right = (std::min)( (int)col + _adaptiveRadiusPixel, (int)_iwidth - 1 );
-                int col_sat_size = col_sat_right - col_sat_left;
-                double sumsq = ( _fimg_sat[row_sat_down * _iwidth + col_sat_right]
-                                 - (row_sat_up >= 0 ? _fimg_sat[row_sat_up * _iwidth + col_sat_right] : 0.)
-                                 - (col_sat_left >= 0 ? _fimg_sat[row_sat_down * _iwidth + col_sat_left] : 0.)
-                                 + ( (row_sat_up >= 0 && col_sat_left >= 0) ? _fimg_sat[row_sat_up * _iwidth + col_sat_left] : 0. ) );
-                int sumsqsize = row_sat_size * col_sat_size;
-                unsigned int i = row * _iwidth + col;
-                float fimg_denoised = _fimg_hpass[i];
-
-                // apply smooth threshold
-                float thold = _sigma_n_i_sq / std::sqrt( (std::max)(1e-30, sumsq / sumsqsize - _sigma_n_i_sq) );
-
-                if (_fimg_hpass[i] < -thold) {
-                    _fimg_hpass[i] += thold * _denoise_amount;
-                    fimg_denoised += thold;
-                } else if (_fimg_hpass[i] >  thold) {
-                    _fimg_hpass[i] -= thold * _denoise_amount;
-                    fimg_denoised -= thold;
-                } else {
-                    _fimg_hpass[i] *= 1. - _denoise_amount;
-                    fimg_denoised = 0.;
-                }
-                // add the denoised band to the final image
-                if (_fimg_0) { // if (hpass != 0)
-                    // note: local contrast boost could be applied here, by multiplying fimg[hpass][i] by a factor beta
-                    // GIMP's wavelet sharpen uses beta = amount * exp (-(lev - radius) * (lev - radius) / 1.5)
-
-                    _fimg_0[i] += _fimg_hpass[i] + _beta * fimg_denoised;
-                }
-            }
+            shrinkAndAddDetailsAdaptiveRow(_fimg_hpass, _fimg_0, _fimg_sat, _iwidth, _iheight, row, _adaptiveRadiusPixel, _sigma_n_i_sq, _denoise_amount, _beta);
         }
     } // multiThreadFunction
 
@@ -1881,7 +2198,7 @@ private:
     ImageEffect &_effect;      /**< @brief effect to render with */
     float * const _fimg_hpass;
     float * const _fimg_0;
-    float * const _fimg_sat;
+    const float * const _fimg_sat;
     unsigned int const _iwidth;
     unsigned int const _iheight;
     int _adaptiveRadiusPixel;
@@ -1893,10 +2210,184 @@ private:
 
 #endif // ifdef kUseMultithread
 
+// The stages that run over a whole image: with OpenMP, a parallel loop; else, a multithread-suite
+// processor (above). Both call the same function of the stage.
 
-// "A trous" algorithm with a linear interpolation filter.
-// from dcraw/UFRaw/LibRaw, with enhancements from GIMP wavelet denoise
-// https://sourceforge.net/p/ufraw/mailman/message/24069162/
+// stage 2a, the row pass of level lev (scale sc = 2^lev): fimg_lpass is fimg_hpass smoothed along the rows
+void
+DenoiseSharpenPlugin::smoothRows(float* fimg_hpass,
+                                 float* fimg_lpass,
+                                 unsigned int iwidth,
+                                 unsigned int iheight,
+                                 bool b3,
+                                 int sc)
+{
+#ifdef kUseMultithread
+    SmoothRows processor(*this, fimg_hpass, fimg_lpass, iwidth, iheight, b3, sc);
+    processor.process();
+#else
+#   ifdef _OPENMP
+#   pragma omp parallel for
+#   endif
+    for (unsigned int row = 0; row < iheight; ++row) {
+        abort_test_loop();
+        std::vector<float> temp(iwidth);
+        smoothRow(fimg_hpass, fimg_lpass, &temp[0], iwidth, row, b3, sc);
+    }
+#endif
+}
+
+// stage 2b, the column pass of level lev: fimg_lpass becomes the smoothed image, fimg_hpass the detail
+// coefficients. Returns the sum of their squares.
+double
+DenoiseSharpenPlugin::smoothColumns(float* fimg_hpass,
+                                    float* fimg_lpass,
+                                    unsigned int iwidth,
+                                    unsigned int iheight,
+                                    bool b3,
+                                    int sc)
+{
+    double sumsq = 0.;
+#ifdef kUseMultithread
+    SmoothColumns processor(*this, fimg_hpass, fimg_lpass, iwidth, iheight, b3, sc, &sumsq);
+    processor.process();
+#else
+#   ifdef _OPENMP
+#   pragma omp parallel for reduction (+:sumsq)
+#   endif
+    for (unsigned int col = 0; col < iwidth; ++col) {
+        abort_test_loop();
+        std::vector<float> temp(iheight);
+        sumsq += smoothColumnAndExtractDetail(fimg_hpass, fimg_lpass, &temp[0], iwidth, iheight, col, b3, sc);
+    }
+#endif
+
+    return sumsq;
+}
+
+// stages 4 and 6 with a global threshold, on all the coefficients
+void
+DenoiseSharpenPlugin::shrinkAndAddDetails(float* fimg_hpass,
+                                          float* fimg_0,
+                                          unsigned int size,
+                                          float thold,
+                                          double denoise_amount,
+                                          double beta)
+{
+#ifdef kUseMultithread
+    ShrinkAndAddDetails processor(*this, fimg_hpass, fimg_0, size, thold, denoise_amount, beta);
+    processor.process();
+#else
+#   ifdef _OPENMP
+#   pragma omp parallel for
+#   endif
+    for (unsigned int i = 0; i < size; ++i) {
+        shrinkAndAddDetail(fimg_hpass, fimg_0, i, thold, denoise_amount, beta);
+    }
+#endif
+}
+
+// stage 4 with the adaptive signal level: fimg_sat becomes the summed-area table of the squares of the
+// coefficients of fimg_hpass
+void
+DenoiseSharpenPlugin::sumSquaresTable(const float* fimg_hpass,
+                                      float* fimg_sat,
+                                      unsigned int iwidth,
+                                      unsigned int iheight)
+{
+#ifdef kUseMultithread
+    {
+        SumSquaresAlongRows processor(*this, fimg_hpass, fimg_sat, iwidth, iheight);
+        processor.process();
+    }
+    {
+        SumAlongColumns processor(*this, fimg_sat, iwidth, iheight);
+        processor.process();
+    }
+#else
+#   ifdef _OPENMP
+#   pragma omp parallel for
+#   endif
+    for (unsigned int row = 0; row < iheight; ++row) {
+        abort_test_loop();
+        sumSquaresAlongRow(fimg_hpass, fimg_sat, iwidth, row);
+    }
+    abort_test();
+#   ifdef _OPENMP
+#   pragma omp parallel for
+#   endif
+    for (unsigned int col = 0; col < iwidth; ++col) {
+        abort_test_loop();
+        sumAlongColumn(fimg_sat, iwidth, iheight, col);
+    }
+#endif
+}
+
+// stages 4 and 6 with the adaptive signal level, on all the coefficients
+void
+DenoiseSharpenPlugin::shrinkAndAddDetailsAdaptive(float* fimg_hpass,
+                                                  float* fimg_0,
+                                                  const float* fimg_sat,
+                                                  unsigned int iwidth,
+                                                  unsigned int iheight,
+                                                  int adaptiveRadiusPixel,
+                                                  double sigma_n_i_sq,
+                                                  double denoise_amount,
+                                                  double beta)
+{
+#ifdef kUseMultithread
+    ShrinkAndAddDetailsAdaptive processor(*this, fimg_hpass, fimg_0, fimg_sat, iwidth, iheight, adaptiveRadiusPixel, sigma_n_i_sq, denoise_amount, beta);
+    processor.process();
+#else
+#   ifdef _OPENMP
+#   pragma omp parallel for
+#   endif
+    for (unsigned int row = 0; row < iheight; ++row) {
+        abort_test_loop();
+        shrinkAndAddDetailsAdaptiveRow(fimg_hpass, fimg_0, fimg_sat, iwidth, iheight, row, adaptiveRadiusPixel, sigma_n_i_sq, denoise_amount, beta);
+    }
+#endif
+}
+
+// stage 6, the end of the reconstruction: the last smoothed image fimg_lpass is added to the result
+void
+DenoiseSharpenPlugin::addLowPass(float* fimg_0,
+                                 float* fimg_lpass,
+                                 unsigned int size)
+{
+#ifdef kUseMultithread
+    AddLowPass processor(*this, fimg_0, fimg_lpass, size);
+    processor.process();
+#else
+#   ifdef _OPENMP
+#   pragma omp parallel for
+#   endif
+    for (unsigned int i = 0; i < size; ++i) {
+        fimg_0[i] += fimg_lpass[i];
+    }
+#endif
+}
+
+// Stages 2 to 6 on one channel: "a trous" wavelet decomposition, BayesShrink soft thresholding,
+// sharpening, and reconstruction. From dcraw/UFRaw/LibRaw, with enhancements from GIMP wavelet denoise
+// (https://sourceforge.net/p/ufraw/mailman/message/24069162/), and BayesShrink (as described in
+// <https://jo.dreggn.org/home/2011_atrous.pdf>): S. G. Chang, Bin Yu and M. Vetterli, "Adaptive wavelet
+// thresholding for image denoising and compression," in IEEE Transactions on Image Processing, vol. 9,
+// no. 9, pp. 1532-1546, Sep 2000. doi: 10.1109/83.862633
+// http://www.csee.wvu.edu/~xinl/courses/ee565/TIP2000.pdf
+//
+// fimg[0] holds a channel of the image in the colour model; fimg[1] and fimg[2] are the smoothed
+// images of two consecutive levels (they alternate), and fimg[3] the summed-area table of the adaptive
+// signal level (adaptiveRadius > 0). At each level lev (from 0, the finest, to lastWaveletLevel()):
+// 1. the current image fimg[hpass] (the channel itself at level 0) is smoothed into fimg[lpass], and
+//    fimg[hpass] becomes the detail coefficients of the level (smoothRows(), smoothColumns());
+// 2. the noise variance of the level is computed from the noise levels (noiseVarianceAtLevel()), and the
+//    variance of the coefficients, over the whole image or in a window around each pixel (adaptive);
+// 3. the coefficients are soft-thresholded with the BayesShrink threshold (bayesShrinkThreshold()), and
+//    added to fimg[0] with their sharpening (shrinkAndAddDetail(), sharpenWeight()); at level 0, fimg[0]
+//    is the detail image itself, shrunk and sharpened in place;
+// 4. the smoothed image becomes the current image of the next level.
+// Finally, the smoothed image of the last level is added to fimg[0] (addLowPass()).
 void
 DenoiseSharpenPlugin::wavelet_denoise(float *fimg[4], //!< fimg[0] is the channel to process with intensities between 0. and 1., of size iwidth*iheight, fimg[1] and fimg[2] are working space images of the same size, fimg[3] is a working image of the same size used when adaptiveRadius > 0
                                       unsigned int iwidth, //!< width of the image
@@ -1911,74 +2402,10 @@ DenoiseSharpenPlugin::wavelet_denoise(float *fimg[4], //!< fimg[0] is the channe
                                       float a, // progress amount at start
                                       float b) // progress increment
 {
-    //
-    // BayesShrink (as described in <https://jo.dreggn.org/home/2011_atrous.pdf>):
-    // compute sigma_n using the MAD (median absolute deviation at the finest level:
-    // sigma_n = median(|d_0|)/0.6745 (could be computed in an analysis step from the first detail subband)
-    // The soft shrinkage threshold is
-    // T = \sigma_{n,i}^2 / \sqrt{max(0,\sigma_{y,i}^2 - \sigma_{n,i}^2)}
-    // with
-    // \sigma_{y,i}^2 = 1/N \sum{p} d_i(p)^2 (standard deviation of the signal with the noise for this detail subband)
-    // \sigma_{n,i} = \sigma_n . 2^{-i} (standard deviation of the noise)
-    //
-    // S. G. Chang, Bin Yu and M. Vetterli, "Adaptive wavelet thresholding for image denoising and compression," in IEEE Transactions on Image Processing, vol. 9, no. 9, pp. 1532-1546, Sep 2000. doi: 10.1109/83.862633
-    // http://www.csee.wvu.edu/~xinl/courses/ee565/TIP2000.pdf
-
-
-    // a single channel of the original image is in fimg[0],
-    // with intensities between 0 and 1.
-    // The channel is from either gamma-compressed R'G'B', CIE L*a*b,
-    // or gamma-compressed Y'CbCr.
-    // fimg[1] and fimg[2] are used as temporary images.
-    // at each outer iteration (for lev= 0 to 4):
-    // 1. the hpass image (initialy the image itself) is smoothed using
-    //    hat_transform, and the result is put in image lpass.
-    // 2. image lpass is subtracted from hpass, so that lpass contains
-    //    a smoothed image, and hpass contains the details at level lev
-    //    (which may be positive r negative). The original image is
-    //    destroyed, but can be reconstructed as hpass+lpass.
-    // 3. a threshold thold is computed as:
-    //    5.0 / (1 << 6) * exp (-2.6 * sqrt (lev + 1)) * 0.8002 / exp (-2.6)
-    //    This a priori noise threshold is only used to exclude noisy values
-    //    from the statistics computed hereafter.
-    // 4. the standard deviation of pixels of hpass that are outside of
-    //    [-thold,thold] is computed, classified by the intensity range of the
-    //    smoothed image lpass:
-    //    0: ]-oo,0.2], 1: ]0.2,0.4], 2: ]0.4,0.6], 3: ]0.6,0.8], 4: ]0.8,+oo[
-    //    This means that is a given pixel of lpass is between 0.6 and 0.8,
-    //    the corresponding pixel of hpass is added to the statitics for sdev[3].
-    // 5. for each pixel of hpass, a threshold is computed, depending on the
-    //    intensity range r of lpass as: thold = threshold*sdev[r]
-    //    (threshold is an external parameter between 0 and 10).
-    //    Depending on the value of this pixel:
-    //    - between -thold and thold, it is multiplied by low (low is the
-    //      softwess parameter between 0. and 1. which drives how much noise
-    //      should be kept).
-    //    - below -thold , thold*(1-low) is added
-    //    - above thold , thold*(1-low) is subtracted
-    // 6. if lev is more than 0, hpass is added to the level-0
-    //    high-pass image fimg[0]
-    // 7. hpass is then set to the smoothed (lpass image), and lpass is set to
-    //    the other temporary image.
-
-    int maxLevel = kLevelMax - startLevel;
+    const int maxLevel = lastWaveletLevel(iwidth, iheight, b3, startLevel);
 
     if (maxLevel < 0) {
         return;
-    }
-
-    // reduce the number of levels if the image is too small for the filter at the coarsest scale
-    // (hat_transform requires size >= 2*sc for the linear filter, size >= 4*sc for the B3 filter)
-    {
-        const unsigned int minSize = (std::min)(iwidth, iheight);
-        const unsigned int k = b3 ? 4 : 2;
-        while ( maxLevel >= 0 && (k << maxLevel) > minSize ) {
-            --maxLevel;
-        }
-        if (maxLevel < 0) {
-            // image is too small to be processed: leave it unchanged
-            return;
-        }
     }
 
     if ( ( ( (noiselevels[0] <= 0.) && (noiselevels[1] <= 0.) && (noiselevels[2] <= 0.) && (noiselevels[3] <= 0.) ) || (denoise_amount <= 0.) ) && (sharpen_amount <= 0.) ) {
@@ -1994,30 +2421,11 @@ DenoiseSharpenPlugin::wavelet_denoise(float *fimg[4], //!< fimg[0] is the channe
             progressUpdateRender( a + b * lev / (maxLevel + 1.) );
         }
         lpass = ( (lev & 1) + 1 );
+        const int sc = 1 << lev;
 
         // smooth fimg[hpass], result is in fimg[lpass]:
         // a- smooth rows, result is in fimg[lpass]
-#ifdef kUseMultithread
-        {
-            SmoothRows processor(*this, fimg[hpass], fimg[lpass], iwidth, iheight, b3, 1 << lev);
-            processor.process();
-        }
-#else
-        // SmoothRows
-#       ifdef _OPENMP
-#       pragma omp parallel for
-#       endif
-        for (unsigned int row = 0; row < iheight; ++row) {
-            abort_test_loop();
-            float* temp = new float[iwidth];
-            hat_transform (temp, fimg[hpass] + row * iwidth, 1, iwidth, b3, 1 << lev);
-            for (unsigned int col = 0; col < iwidth; ++col) {
-                unsigned int i = row * iwidth + col;
-                fimg[lpass][i] = temp[col];
-            }
-            delete [] temp;
-        }
-#endif
+        smoothRows(fimg[hpass], fimg[lpass], iwidth, iheight, b3, sc);
         abort_test();
         if (b != 0) {
             progressUpdateRender( a + b * (lev + 0.25) / (maxLevel + 1.) );
@@ -2025,248 +2433,46 @@ DenoiseSharpenPlugin::wavelet_denoise(float *fimg[4], //!< fimg[0] is the channe
 
         // b- smooth cols, result is in fimg[lpass]
         // compute HHi + its variance
-        double sumsq = 0.;
-        unsigned int sumsqsize = 0;
-#ifdef kUseMultithread
-        if (adaptiveRadius <= 0) {
-            SmoothColsSumSq processor(*this, fimg[hpass], fimg[lpass], iwidth, iheight, b3, 1 << lev, &sumsq);
-            processor.process();
-            sumsqsize = size;
-        } else {
-            SmoothCols processor(*this, fimg[hpass], fimg[lpass], iwidth, iheight, b3, 1 << lev);
-            processor.process();
-        }
-#else // !kUseMultithread
-        if (adaptiveRadius <= 0) {
-            // SmoothColsSumSq
-#           ifdef _OPENMP
-#           pragma omp parallel for reduction (+:sumsq)
-#           endif
-            for (unsigned int col = 0; col < iwidth; ++col) {
-                abort_test_loop();
-                float* temp = new float[iheight];
-                hat_transform (temp, fimg[lpass] + col, iwidth, iheight, b3, 1 << lev);
-                double sumsqrow = 0.;
-                for (unsigned int row = 0; row < iheight; ++row) {
-                    unsigned int i = row * iwidth + col;
-                    fimg[lpass][i] = temp[row];
-                    // compute band-pass image as: (smoothed at this lev)-(smoothed at next lev)
-                    fimg[hpass][i] -= fimg[lpass][i];
-                    sumsqrow += fimg[hpass][i] * fimg[hpass][i];
-                }
-                sumsq += sumsqrow;
-                delete [] temp;
-            }
-            sumsqsize = size;
-        } else {
-            // SmoothCols
-#           ifdef _OPENMP
-#           pragma omp parallel for reduction (+:sumsq)
-#           endif
-            for (unsigned int col = 0; col < iwidth; ++col) {
-                abort_test_loop();
-                float* temp = new float[iheight];
-                hat_transform (temp, fimg[lpass] + col, iwidth, iheight, b3, 1 << lev);
-                for (unsigned int row = 0; row < iheight; ++row) {
-                    unsigned int i = row * iwidth + col;
-                    fimg[lpass][i] = temp[row];
-                    // compute band-pass image as: (smoothed at this lev)-(smoothed at next lev)
-                    fimg[hpass][i] -= fimg[lpass][i];
-                }
-                delete [] temp;
-            }
-        }
-#endif // !kUseMultithread
+        const double sumsq = smoothColumns(fimg[hpass], fimg[lpass], iwidth, iheight, b3, sc);
         abort_test();
         if (b != 0) {
             progressUpdateRender( a + b * (lev + 0.5) / (maxLevel + 1.) );
         }
 
-
-        // threshold
-        // The soft shrinkage threshold is
-        // T = \sigma_{n,i}^2 / \sqrt{max(0,\sigma_{y,i}^2 - \sigma_{n,i}^2)}
-        // with
-        // \sigma_{y,i}^2 = 1/N \sum{p} d_i(p)^2 (standard deviation of the signal with the noise for this detail subband)
-        // \sigma_{n,i} = \sigma_n . 2^{-i} (standard deviation of the noise)
-
-        // The following corresponds to <https://jo.dreggn.org/home/2011_atrous.pdf>:
-        //double sigma_n_i = ( noiselevel * noise[0] / ( 1 << (lev + startLevel) ) );
-        // The following uses levels obtained by filtering an actual Gaussian noise:
-        double sigma_n_i_sq = 0;
-        // sum up the noise from different frequencies
-        for (unsigned f = 0; f < 4; ++f) {
-            if (lev + startLevel >= (int)f) {
-                double k = b3 ? noise_b3[lev + startLevel] : noise[lev + startLevel];
-                double sigma_n_i = noiselevels[f] * k;
-                sigma_n_i_sq += sigma_n_i * sigma_n_i;
-            }
-        }
+        // the level at full resolution
+        const int level = lev + startLevel;
+        const double sigma_n_i_sq = noiseVarianceAtLevel(noiselevels, level, b3);
 
         // uncomment to check the values of the noise[] array
-        //printf("width=%u level=%u stdev=%g sigma_n_i=%g\n", iwidth, lev, std::sqrt(sumsq / sumsqsize), std::sqrt(sigma_n_i_sq));
+        //printf("width=%u level=%u stdev=%g sigma_n_i=%g\n", iwidth, lev, std::sqrt(sumsq / size), std::sqrt(sigma_n_i_sq));
 
-        // sharpen
-        double beta = 0.;
-        if (sharpen_amount > 0.) {
-            beta = sharpen_amount * exp (-( (lev + startLevel) - sharpen_radius ) * ( (lev + startLevel) - sharpen_radius ) / 1.5);
-        }
+        const double beta = sharpenWeight(sharpen_amount, level, sharpen_radius);
+        // the finest computed level is shrunk and sharpened in place, in fimg[0]
+        float* result = hpass ? fimg[0] : NULL;
 
         if (adaptiveRadius <= 0) {
-            assert(sumsqsize > 0);
             // use the signal level computed from the whole image
-            float thold = sigma_n_i_sq / std::sqrt( (std::max)(1e-30, sumsq / sumsqsize - sigma_n_i_sq) );
-
-#ifdef kUseMultithread
-            {
-                ApplyThreshold processor(*this, fimg[hpass], hpass ? fimg[0] : NULL, size, thold, denoise_amount, beta);
-                processor.process();
-            }
-#else
-            // ApplyThreshold
-#           ifdef _OPENMP
-#           pragma omp parallel for
-#           endif
-            for (unsigned int i = 0; i < size; ++i) {
-                float fimg_denoised = fimg[hpass][i];
-
-                // apply smooth threshold
-                if (fimg[hpass][i] < -thold) {
-                    fimg[hpass][i] += thold * denoise_amount;
-                    fimg_denoised += thold;
-                } else if (fimg[hpass][i] >  thold) {
-                    fimg[hpass][i] -= thold * denoise_amount;
-                    fimg_denoised -= thold;
-                } else {
-                    fimg[hpass][i] *= 1. - denoise_amount;
-                    fimg_denoised = 0.;
-                }
-                // add the denoised band to the final image
-                if (hpass != 0) {
-                    // note: local contrast boost could be applied here, by multiplying fimg[hpass][i] by a factor beta
-                    // GIMP's wavelet sharpen uses beta = amount * exp (-(lev - radius) * (lev - radius) / 1.5)
-
-                    fimg[0][i] += fimg[hpass][i] + beta * fimg_denoised;
-                }
-            }
-#endif
-        } else { // adaptiveRadius > 0
-            // use the local image level
+            const float thold = bayesShrinkThreshold(sigma_n_i_sq, sumsq / size);
+            shrinkAndAddDetails(fimg[hpass], result, size, thold, denoise_amount, beta);
+        } else {
+            // use the local image level, in a window that grows with the level
             assert(fimg[3] != NULL);
-            int adaptiveRadiusPixel = ( adaptiveRadius + (b3 ? 2 : 1) ) * (1 << lev);
-#ifdef kUseMultithread
-            {
-                IntegralRows processor(*this, fimg[hpass], fimg[3], iwidth, iheight);
-                processor.process();
-            }
-            {
-                IntegralCols processor(*this, fimg[3], fimg[3], iwidth, iheight);
-                processor.process();
-            }
-
-            {
-                ApplyThresholdAdaptive processor(*this, fimg[hpass], hpass ? fimg[0] : NULL, fimg[3], iwidth, iheight, adaptiveRadiusPixel, sigma_n_i_sq, denoise_amount, beta);
-                processor.process();
-            }
-#else
-            float *fimg_sat = fimg[3];
-            // IntegralRows
-#           ifdef _OPENMP
-#           pragma omp parallel for
-#           endif
-            for (unsigned int row = 0; row < iheight; ++row) {
-                abort_test_loop();
-                //float prev = 0.;
-                float prevsq = 0.;
-                for (unsigned int col = 0; col < iwidth; ++col) {
-                    unsigned int i = row * iwidth + col;
-                    //prev += fimg[hpass];
-                    //_fimgsumrow[i] = prev;
-                    prevsq += fimg[hpass][i] * fimg[hpass][i];
-                    fimg_sat[i] = prevsq;
-                }
-            }
+            const int adaptiveRadiusPixel = ( adaptiveRadius + (b3 ? 2 : 1) ) * (1 << lev);
+            sumSquaresTable(fimg[hpass], fimg[3], iwidth, iheight);
             abort_test();
-            // IntegralCols
-#           ifdef _OPENMP
-#           pragma omp parallel for
-#           endif
-            for (unsigned int col = 0; col < iwidth; ++col) {
-                abort_test_loop();
-                float prev = 0.;
-                for (unsigned int row = 0; row < iheight; ++row) {
-                    unsigned int i = row * iwidth + col;
-                    prev += fimg_sat[i];
-                    fimg_sat[i] = prev;
-                }
-            }
-            abort_test();
-            // ApplyThresholdAdaptive
-#           ifdef _OPENMP
-#           pragma omp parallel for
-#           endif
-            for (unsigned int row = 0; row < iheight; ++row) {
-                abort_test_loop();
-                // summed area table (sat) rows
-                int row_sat_up = (std::max)( (int)row - 1 - adaptiveRadiusPixel, -1 );
-                int row_sat_down = (std::min)( (int)row + adaptiveRadiusPixel, (int)iheight - 1 );
-                int row_sat_size = row_sat_down - row_sat_up;
-                for (unsigned int col = 0; col < iwidth; ++col) {
-                    int col_sat_left = (std::max)( (int)col - 1 - adaptiveRadiusPixel, -1 );
-                    int col_sat_right = (std::min)( (int)col + adaptiveRadiusPixel, (int)iwidth - 1 );
-                    int col_sat_size = col_sat_right - col_sat_left;
-                    double sumsq = ( fimg_sat[row_sat_down * iwidth + col_sat_right]
-                                     - (row_sat_up >= 0 ? fimg_sat[row_sat_up * iwidth + col_sat_right] : 0.)
-                                     - (col_sat_left >= 0 ? fimg_sat[row_sat_down * iwidth + col_sat_left] : 0.)
-                                     + ( (row_sat_up >= 0 && col_sat_left >= 0) ? fimg_sat[row_sat_up * iwidth + col_sat_left] : 0. ) );
-                    int sumsqsize = row_sat_size * col_sat_size;
-                    unsigned int i = row * iwidth + col;
-                    float fimg_denoised = fimg[hpass][i];
-
-                    // apply smooth threshold
-                    float thold = sigma_n_i_sq / std::sqrt( (std::max)(1e-30, sumsq / sumsqsize - sigma_n_i_sq) );
-
-                    if (fimg[hpass][i] < -thold) {
-                        fimg[hpass][i] += thold * denoise_amount;
-                        fimg_denoised += thold;
-                    } else if (fimg[hpass][i] >  thold) {
-                        fimg[hpass][i] -= thold * denoise_amount;
-                        fimg_denoised -= thold;
-                    } else {
-                        fimg[hpass][i] *= 1. - denoise_amount;
-                        fimg_denoised = 0.;
-                    }
-                    // add the denoised band to the final image
-                    if (hpass != 0) {
-                        // note: local contrast boost could be applied here, by multiplying fimg[hpass][i] by a factor beta
-                        // GIMP's wavelet sharpen uses beta = amount * exp (-(lev - radius) * (lev - radius) / 1.5)
-
-                        fimg[0][i] += fimg[hpass][i] + beta * fimg_denoised;
-                    }
-                }
-            }
-#endif // ifdef kUseMultithread
+            shrinkAndAddDetailsAdaptive(fimg[hpass], result, fimg[3], iwidth, iheight, adaptiveRadiusPixel, sigma_n_i_sq, denoise_amount, beta);
         }
         hpass = lpass;
         abort_test();
     } // for(lev)
 
     // add the last smoothed image to the image
-#ifdef kUseMultithread
-    {
-        AddLowPass processor(*this, fimg[0], fimg[lpass], size);
-        processor.process();
-    }
-#else
-#   ifdef _OPENMP
-#   pragma omp parallel for
-#   endif
-    for (unsigned int i = 0; i < size; ++i) {
-        fimg[0][i] += fimg[lpass][i];
-    }
-#endif
+    addLowPass(fimg[0], fimg[lpass], size);
 } // wavelet_denoise
 
+// Stage 8, the noise analysis of one channel: the same wavelet decomposition (levels 0 to 3, at full
+// resolution), and at each level the MAD estimate of the noise of its detail coefficients, which gives
+// the noise level of its frequency band (bandNoiseLevel()), and the check that they look like noise.
 void
 DenoiseSharpenPlugin::sigma_mad(float *fimg[4], //!< fimg[0] is the channel to process with intensities between 0. and 1., of size iwidth*iheight, fimg[1-3] are working space images of the same size
                                 bool *bimgmask,
@@ -2296,19 +2502,7 @@ DenoiseSharpenPlugin::sigma_mad(float *fimg[4], //!< fimg[0] is the channel to p
 
         // smooth fimg[hpass], result is in fimg[lpass]:
         // a- smooth rows, result is in fimg[lpass]
-#ifdef _OPENMP
-#pragma omp parallel for
-#endif
-        for (unsigned int row = 0; row < iheight; ++row) {
-            abort_test_loop();
-            float* temp = new float[iwidth];
-            hat_transform (temp, fimg[hpass] + row * iwidth, 1, iwidth, b3, 1 << lev);
-            for (unsigned int col = 0; col < iwidth; ++col) {
-                unsigned int i = row * iwidth + col;
-                fimg[lpass][i] = temp[col];
-            }
-            delete [] temp;
-        }
+        smoothRows(fimg[hpass], fimg[lpass], iwidth, iheight, b3, 1 << lev);
         abort_test();
         if (b != 0) {
             progressUpdateAnalysis( a + b * (lev + 0.25) / (maxLevel + 1.) );
@@ -2316,76 +2510,19 @@ DenoiseSharpenPlugin::sigma_mad(float *fimg[4], //!< fimg[0] is the channel to p
 
         // b- smooth cols, result is in fimg[lpass]
         // compute HHlev
-#ifdef _OPENMP
-#pragma omp parallel for
-#endif
-        for (unsigned int col = 0; col < iwidth; ++col) {
-            abort_test_loop();
-            float* temp = new float[iheight];
-            hat_transform (temp, fimg[lpass] + col, iwidth, iheight, b3, 1 << lev);
-            for (unsigned int row = 0; row < iheight; ++row) {
-                unsigned int i = row * iwidth + col;
-                fimg[lpass][i] = temp[row];
-                // compute band-pass image as: (smoothed at this lev)-(smoothed at next lev)
-                fimg[hpass][i] -= fimg[lpass][i];
-            }
-            delete [] temp;
-        }
+        smoothColumns(fimg[hpass], fimg[lpass], iwidth, iheight, b3, 1 << lev);
         abort_test();
         if (b != 0) {
             progressUpdateAnalysis( a + b * (lev + 0.5) / (maxLevel + 1.) );
         }
-        // take the absolute value to compute MAD, and extract points within the mask
-        unsigned int n;
-        if (bimgmask) {
-            n = 0;
-            for (unsigned int i = 0; i < size; ++i) {
-                if (bimgmask[i]) {
-                    fimg[3][n] = std::abs(fimg[hpass][i]);
-                    ++n;
-                }
-            }
-        } else {
-            for (unsigned int i = 0; i < size; ++i) {
-                fimg[3][i] = std::abs(fimg[hpass][i]);
-            }
-            n = size;
-        }
+        const unsigned int n = absoluteDetailsMedian(fimg[hpass], bimgmask, size, fimg[3]);
         abort_test();
-        if (n != 0) {
-            std::nth_element(&fimg[3][0], &fimg[3][n / 2], &fimg[3][n]);
-        }
-
-        double sigma_this = (n == 0) ? 0. : fimg[3][n / 2] / 0.6745;
-        // check that the detail coefficients look like Gaussian noise (see kAnalysisDetailRatioMax): this only
-        // reorders the values above the median, and does not change the result
-        detail[lev] = false;
-        if (lev > 0) {
-            const unsigned int median = n / 2;
-            const unsigned int q = (unsigned int)(n * kAnalysisDetailQuantile);
-            if ( (q > median) && (q < n) ) {
-                std::nth_element(&fimg[3][median + 1], &fimg[3][q], &fimg[3][n]);
-                const float q50 = fimg[3][median];
-                const float qq = fimg[3][q];
-                // q50 > 0: a zero noise estimate cannot be overestimated. No division (robust with -Ofast).
-                detail[lev] = (q50 > 0.f) && (qq > kAnalysisDetailRatioMax * q50);
-            }
-        }
+        double sigma_this = madSigma(fimg[3], n);
+        detail[lev] = (lev > 0) && detailsAreNotGaussian(fimg[3], n);
         // compute the sigma at image resolution
         double k = b3 ? noise_b3[lev] : noise[lev];
         double sigma_fullres = sigma_this / k;
-        if (noiselevel_prev_fullres <= 0.) {
-            noiselevels[lev] = sigma_fullres;
-            noiselevel_prev_fullres = sigma_fullres;
-        } else if (sigma_fullres > noiselevel_prev_fullres) {
-            // subtract the contribution from previous levels
-            noiselevels[lev] = std::sqrt(sigma_fullres * sigma_fullres - noiselevel_prev_fullres * noiselevel_prev_fullres);
-            noiselevel_prev_fullres = sigma_fullres;
-        } else {
-            noiselevels[lev] = 0.;
-            // cumulated noiselevel is unchanged
-            //noiselevel_prev_fullres = noiselevel_prev_fullres;
-        }
+        noiselevels[lev] = bandNoiseLevel(sigma_fullres, noiselevel_prev_fullres);
         hpass = lpass;
     }
 } // DenoiseSharpenPlugin::sigma_mad
@@ -2471,10 +2608,94 @@ borderSize(int adaptiveRadius,
            bool b3,
            int nlevels)
 {
-    // hat_transform gets the pixel at x+-(1<<maxLev), which is computex from x+-(1<<(maxLev-1)), etc...
+    // The filter of level l reaches q * 2^l pixels (q = 2 for the B3 spline, 1 for the linear filter),
+    // so the coefficients of the coarsest level L = nlevels - 1 depend on the source within
+    // q * (2^(L+1) - 1) pixels; the adaptive window of level L, (adaptiveRadius + q) * 2^L pixels,
+    // adds to it. This border, (adaptiveRadius + q) * 2^(L+1) - 1, covers both, except with the B3
+    // spline and an Adaptive Radius of 1, which needs 2^L - 1 more pixels.
+    const int q = b3 ? 2 : 1;
+    const int reach = q * ( (1 << nlevels) - 1 ) + ( adaptiveRadius > 0 ? (adaptiveRadius + q) * ( 1 << (nlevels - 1) ) : 0 );
 
-    // We thus need pixels at x +- (1<<(maxLev+1))-1
-    return ( adaptiveRadius + (b3 ? 2 : 1) ) * (1 << nlevels) - 1;
+    return (std::max)( (adaptiveRadius + q) * (1 << nlevels) - 1, reach );
+}
+
+// The number of pixels around the render window that the render reads from the source: the support of
+// the filters of all the levels, plus the window of the adaptive signal level at the coarsest level.
+// Used by setup() and getRegionsOfInterest(), which must agree.
+static int
+renderBorder(const OfxPointD& renderScale,
+             int adaptiveRadius,
+             bool b3)
+{
+    // compute the number of levels (max is 4, which adds 1<<4 = 16 pixels on each side)
+    int maxLev = (std::max)( 0, kLevelMax - startLevelFromRenderScale(renderScale) );
+
+    return borderSize(adaptiveRadius, b3, maxLev + 1);
+}
+
+// Stage 3, the thresholds of each channel and frequency, before the wavelet scaling: the noise level
+// of the channel and frequency times the channel gain, the frequency gain (0 if the frequency is not
+// enabled) and the global Noise Level Gain; the denoise amount of each channel (the global amount times
+// the channel amount, 0 with the Sharpen output), and the sharpening amount and radius.
+void
+DenoiseSharpenPlugin::fetchThresholdsAndAmounts(double time,
+                                                Params& p)
+{
+    double noiseLevelGain = _noiseLevelGain->getValueAtTime(time);
+    double gainFreq[4];
+    for (unsigned int f = 0; f < 4; ++f) {
+        if ( _enableFreq[f]->getValueAtTime(time) ) {
+            gainFreq[f] = noiseLevelGain * _gainFreq[f]->getValueAtTime(time);
+        } else {
+            gainFreq[f] = 0;
+        }
+    }
+
+    double denoiseAmount = _denoiseAmount->getValueAtTime(time);
+    for (unsigned int c = 0; c < 4; ++c) {
+        double channelGain = _channelGain[c]->getValueAtTime(time);
+        for (unsigned int f = 0; f < 4; ++f) {
+            p.noiseLevel[c][f] = channelGain * gainFreq[f] * _noiseLevel[c][f]->getValueAtTime(time);
+        }
+        p.denoise_amount[c] = (p.outputMode == eOutputModeSharpen) ? 0. : denoiseAmount * _amount[c]->getValueAtTime(time);
+    }
+    p.sharpen_amount[0] = (p.outputMode == eOutputModeNoise) ? 0. : _sharpenAmount->getValueAtTime(time);
+    double sharpenSize = _sharpenSize->getValueAtTime(time);
+    // The GIMP's wavelet sharpen uses a sharpen radius parameter which is counter-intuitive
+    // and points to a level number. We convert from the Sharpen Size (simililar to the size in the
+    // Laplacian or Sharpen plugins) to the radius using the following heuristic formula (radius=0 seems to correspond to size=8)
+    // Sharpen Size may be 0 (its range is [0,DBL_MAX]): log(0) = -inf would be fed to exp() in wavelet_denoise.
+    // The sharpen weight exp(-(level - radius)^2 / 1.5) is 0 for sizes up to 1e-30 (radius < -100) anyway.
+    p.sharpen_radius = std::log( (std::max)(1e-30, sharpenSize) ) / OFXS_LN2 - 3.; // log(8)/log(2) = 3.
+    bool sharpenLuminance = _sharpenLuminance->getValueAtTime(time);
+
+    if (!sharpenLuminance) {
+        p.sharpen_amount[1] = p.sharpen_amount[2] = p.sharpen_amount[3] = p.sharpen_amount[0];
+    } else if ( isRGBColorModel(p.colorModel) ) {
+        p.sharpen_amount[1] = p.sharpen_amount[2] = p.sharpen_amount[0]; // cannot sharpen luminance only
+    }
+}
+
+// The channels that the render processes: the checked ones that change (Params::changesChannel()). In
+// Y'CbCr and L*a*b*, the three colour channels are processed together, if any of them changes, and
+// the unchecked ones are restored from the source on output.
+void
+DenoiseSharpenPlugin::selectProcessedChannels(Params& p)
+{
+    if ( isRGBColorModel(p.colorModel) ) {
+        for (int c = 0; c < 3; ++c) {
+            p.process[c] = p.process[c] && p.changesChannel(c);
+        }
+    } else {
+        bool processcolor = false;
+        for (int c = 0; c < 3; ++c) {
+            processcolor = processcolor || p.changesChannel(c);
+        }
+        for (int c = 0; c < 3; ++c) {
+            p.process[c] = p.process[c] && processcolor;
+        }
+    }
+    p.process[3] = p.process[3] && p.changesChannel(3);
 }
 
 void
@@ -2558,68 +2779,11 @@ DenoiseSharpenPlugin::setup(const RenderArguments &args,
     p.startLevel = startLevelFromRenderScale(args.renderScale);
     p.adaptiveRadius = _adaptiveRadius->getValueAtTime(time);
 
-    double noiseLevelGain = _noiseLevelGain->getValueAtTime(time);
-    double gainFreq[4];
-    for (unsigned int f = 0; f < 4; ++f) {
-        if ( _enableFreq[f]->getValueAtTime(time) ) {
-            gainFreq[f] = noiseLevelGain * _gainFreq[f]->getValueAtTime(time);
-        } else {
-            gainFreq[f] = 0;
-        }
-    }
-
-    double denoiseAmount = _denoiseAmount->getValueAtTime(time);
-    for (unsigned int c = 0; c < 4; ++c) {
-        double channelGain = _channelGain[c]->getValueAtTime(time);
-        for (unsigned int f = 0; f < 4; ++f) {
-            p.noiseLevel[c][f] = channelGain * gainFreq[f] * _noiseLevel[c][f]->getValueAtTime(time);
-        }
-        p.denoise_amount[c] = (p.outputMode == eOutputModeSharpen) ? 0. : denoiseAmount * _amount[c]->getValueAtTime(time);
-    }
-    p.sharpen_amount[0] = (p.outputMode == eOutputModeNoise) ? 0. : _sharpenAmount->getValueAtTime(time);
-    double sharpenSize = _sharpenSize->getValueAtTime(time);
-    // The GIMP's wavelet sharpen uses a sharpen radius parameter which is counter-intuitive
-    // and points to a level number. We convert from the Sharpen Size (simililar to the size in the
-    // Laplacian or Sharpen plugins) to the radius using the following heuristic formula (radius=0 seems to correspond to size=8)
-    // Sharpen Size may be 0 (its range is [0,DBL_MAX]): log(0) = -inf would be fed to exp() in wavelet_denoise.
-    // The sharpen weight exp(-(level - radius)^2 / 1.5) is 0 for sizes up to 1e-30 (radius < -100) anyway.
-    p.sharpen_radius = std::log( (std::max)(1e-30, sharpenSize) ) / OFXS_LN2 - 3.; // log(8)/log(2) = 3.
-    bool sharpenLuminance = _sharpenLuminance->getValueAtTime(time);
-
-    if (!sharpenLuminance) {
-        p.sharpen_amount[1] = p.sharpen_amount[2] = p.sharpen_amount[3] = p.sharpen_amount[0];
-    } else if ( (p.colorModel == eColorModelRGB) || (p.colorModel == eColorModelLinearRGB) ) {
-        p.sharpen_amount[1] = p.sharpen_amount[2] = p.sharpen_amount[0]; // cannot sharpen luminance only
-    }
-
-    if ( (p.colorModel == eColorModelRGB) || (p.colorModel == eColorModelLinearRGB) ) {
-        for (int c = 0; c < 3; ++c) {
-            p.process[c] = p.process[c] && ( ((p.noiseLevel[c][0] > 0 ||
-                                               p.noiseLevel[c][1] > 0 ||
-                                               p.noiseLevel[c][2] > 0 ||
-                                               p.noiseLevel[c][3] > 0) && p.denoise_amount[c] > 0.) || p.sharpen_amount[c] > 0. );
-        }
-    } else {
-        bool processcolor = false;
-        for (int c = 0; c < 3; ++c) {
-            processcolor = processcolor || ( ((p.noiseLevel[c][0] > 0 ||
-                                               p.noiseLevel[c][1] > 0 ||
-                                               p.noiseLevel[c][2] > 0 ||
-                                               p.noiseLevel[c][3] > 0) && p.denoise_amount[c] > 0.) || p.sharpen_amount[c] > 0. );
-        }
-        for (int c = 0; c < 3; ++c) {
-            p.process[c] = p.process[c] && processcolor;
-        }
-    }
-    p.process[3] = p.process[3] && ( ((p.noiseLevel[3][0] > 0 ||
-                                       p.noiseLevel[3][1] > 0 ||
-                                       p.noiseLevel[3][2] > 0 ||
-                                       p.noiseLevel[3][3] > 0) && p.denoise_amount[3] > 0.) || p.sharpen_amount[3] > 0. );
+    fetchThresholdsAndAmounts(time, p);
+    selectProcessedChannels(p);
 
     // Note: the following must be consistent with DenoiseSharpenPlugin::getRegionsOfInterest()
-    // compute the number of levels (max is 4, which adds 1<<4 = 16 pixels on each side)
-    int maxLev = (std::max)( 0, kLevelMax - startLevelFromRenderScale(args.renderScale) );
-    int border = borderSize(p.adaptiveRadius, p.b3, maxLev + 1);
+    int border = renderBorder(args.renderScale, p.adaptiveRadius, p.b3);
     p.srcWindow.x1 = args.renderWindow.x1 - border;
     p.srcWindow.y1 = args.renderWindow.y1 - border;
     p.srcWindow.x2 = args.renderWindow.x2 + border;
@@ -2630,6 +2794,134 @@ DenoiseSharpenPlugin::setup(const RenderArguments &args,
     unused(nonempty);
 } // DenoiseSharpenPlugin::setup
 
+// Stage 1, colour model conversion, on the whole source window: each pixel is unpremultiplied (if
+// Premultiplied is checked), and its colour converted to the colour model (toColorModel()); the
+// processed channels go to fimgcolor (in R'G'B' and RGB, only the checked ones), alpha to fimgalpha.
+template <class PIX, int nComponents, int maxValue>
+void
+DenoiseSharpenPlugin::extractChannels(const Image& src,
+                                      const Params& p,
+                                      float* const fimgcolor[3],
+                                      float* fimgalpha,
+                                      unsigned int iwidth)
+{
+    // - extract the color components and convert them to the appropriate color model
+    //
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+    for (int y = p.srcWindow.y1; y < p.srcWindow.y2; y++) {
+        abort_test_loop();
+
+        for (int x = p.srcWindow.x1; x < p.srcWindow.x2; x++) {
+            const PIX *srcPix = (const PIX *)src.getPixelAddress(x, y);
+            float unpPix[4] = {0.f, 0.f, 0.f, 0.f};
+            ofxsUnPremult<PIX, nComponents, maxValue>(srcPix, unpPix, p.premult, p.premultChannel, p.premultInvert);
+            unsigned int pix = (x - p.srcWindow.x1) + (y - p.srcWindow.y1) * iwidth;
+            // convert to the appropriate color model and store in tmpPixelData
+            if ( (nComponents != 1) && (p.process[0] || p.process[1] || p.process[2]) ) {
+                toColorModel(_lut, p.colorModel, sizeof(PIX) == 1, unpPix);
+                // store in tmpPixelData
+                for (int c = 0; c < 3; ++c) {
+                    if ( !isRGBColorModel(p.colorModel) || p.process[c] ) {
+                        if (fimgcolor[c]) {
+                            fimgcolor[c][pix] = unpPix[c];
+                        }
+                    }
+                }
+            }
+            if (nComponents != 3) {
+                assert(fimgalpha);
+                fimgalpha[pix] = unpPix[3];
+            }
+        }
+    }
+}
+
+// Stage 7, the output, on the render window: the processed channels are converted back from the colour
+// model (fromColorModel()), premultiplied, masked and mixed with the source (ofxsPremultMaskMixPix());
+// the unprocessed channels are those of the source. The Noise and Sharpen outputs are the difference
+// between this result and the source, 0 in the unprocessed channels.
+template <class PIX, int nComponents, int maxValue>
+void
+DenoiseSharpenPlugin::writeOutput(const OfxRectI& procWindow,
+                                  const Image& src,
+                                  Image& dst,
+                                  const Image* mask,
+                                  const Params& p,
+                                  float* const fimgcolor[3],
+                                  const float* fimgalpha,
+                                  unsigned int iwidth)
+{
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+    for (int y = procWindow.y1; y < procWindow.y2; y++) {
+        abort_test_loop();
+
+        PIX *dstPix = (PIX *) dst.getPixelAddress(procWindow.x1, y);
+        for (int x = procWindow.x1; x < procWindow.x2; x++) {
+            const PIX *srcPix = (const PIX *)src.getPixelAddress(x, y);
+            float tmpPix[4] = {0., 0., 0., 1.};
+            if (!srcPix) {
+                // Ne should never reach this point, because srcWindow should always
+                // contain procWindow.
+                // see DenoiseSharphenPlugin::getRegionsOfInterest() and DenoiseSharphenPlugin::setup()
+                // In release mode, don't crash, just add black pixels.
+                assert(false);
+            } else {
+                assert(p.srcWindow.x1 <= x && x < p.srcWindow.x2 && p.srcWindow.y1 <= y && y < p.srcWindow.y2);
+                unsigned int pix = (x - p.srcWindow.x1) + (y - p.srcWindow.y1) * iwidth;
+                // get values from tmpPixelData
+                if (nComponents != 3) {
+                    assert(fimgalpha);
+                    tmpPix[3] = fimgalpha[pix];
+                }
+                if (nComponents != 1) {
+                    // store in tmpPixelData
+                    for (int c = 0; c < 3; ++c) {
+                        if (fimgcolor[c]) {
+                            tmpPix[c] = fimgcolor[c][pix];
+                        }
+                    }
+                    fromColorModel(_lut, p.colorModel, sizeof(PIX) == 1, tmpPix);
+                }
+            }
+
+            ofxsPremultMaskMixPix<PIX, nComponents, maxValue, true>(tmpPix, p.premult, p.premultChannel, p.premultInvert, x, y, srcPix, p.doMasking, mask, p.mix, p.maskInvert, dstPix, p.maskFringe);
+            if ( (p.outputMode == eOutputModeNoise) || (p.outputMode == eOutputModeSharpen) ) {
+                // if Output=Noise or Output=Sharpen, the unchecked channels should be zero on output (the
+                // only channel of an Alpha image is A)
+                if (srcPix) {
+                    for (int c = 0; c < nComponents; ++c) {
+                        dstPix[c] = p.process[nComponents == 1 ? 3 : c] ? (dstPix[c] - srcPix[c]) : 0;
+                    }
+                }
+            } else {
+                // copy back original values from unprocessed channels
+                if (nComponents == 1) {
+                    if (!p.process[3]) {
+                        dstPix[0] = srcPix ? srcPix[0] : PIX();
+                    }
+                } else if ( (nComponents == 3) || (nComponents == 4) ) {
+                    for (int c = 0; c < 3; ++c) {
+                        if (!p.process[c]) {
+                            dstPix[c] = srcPix ? srcPix[c] : PIX();
+                        }
+                    }
+                    if ( !p.process[3] && (nComponents == 4) ) {
+                        dstPix[3] = srcPix ? srcPix[3] : PIX();
+                    }
+                }
+            }
+            // increment the dst pixel
+            dstPix += nComponents;
+        }
+    }
+}
+
+// The render: the parameters (setup()), stage 1 (extractChannels()), stages 2 to 6 on each processed
+// channel (wavelet_denoise()), and the output (writeOutput()).
 template <class PIX, int nComponents, int maxValue>
 void
 DenoiseSharpenPlugin::renderForBitDepth(const RenderArguments &args)
@@ -2653,9 +2945,6 @@ DenoiseSharpenPlugin::renderForBitDepth(const RenderArguments &args)
         // This is most probably a host bug.
         // Check the previous call to DenoiseSharpenPlugin::getRegionsOfInterest(),
         // it should set the right window.
-        //DBG_(printf("procWindow %d,%d - %d,%d\n", procWindow.x1, procWindow.y1, procWindow.x2, procWindow.y2));
-        //DBG_(printf("p.srcWindow %d,%d - %d,%d\n", p.srcWindow.x1, p.srcWindow.y1, p.srcWindow.x2, p.srcWindow.y2));
-        //DBG_(printf("src->bounds %d,%d - %d,%d\n", src->getBounds().x1, src->getBounds().y1, src->getBounds().x2, src->getBounds().y2));
         DBG_(printf("DenoiseSharpen: Error: host did not give the right region of the source image.\n"));
         throwSuiteStatusException(kOfxStatErrBadIndex);
     }
@@ -2680,66 +2969,8 @@ DenoiseSharpenPlugin::renderForBitDepth(const RenderArguments &args)
     if (p.adaptiveRadius > 0) {
         fimgtmp[2] = tmpPixelData ? tmpPixelData + (nComponents + 2) * isize : NULL;
     }
-    // - extract the color components and convert them to the appropriate color model
-    //
-#ifdef _OPENMP
-#pragma omp parallel for
-#endif
-    for (int y = p.srcWindow.y1; y < p.srcWindow.y2; y++) {
-        abort_test_loop();
 
-        for (int x = p.srcWindow.x1; x < p.srcWindow.x2; x++) {
-            const PIX *srcPix = (const PIX *)  (src.get() ? src->getPixelAddress(x, y) : 0);
-            float unpPix[4] = {0.f, 0.f, 0.f, 0.f};
-            ofxsUnPremult<PIX, nComponents, maxValue>(srcPix, unpPix, p.premult, p.premultChannel, p.premultInvert);
-            unsigned int pix = (x - p.srcWindow.x1) + (y - p.srcWindow.y1) * iwidth;
-            // convert to the appropriate color model and store in tmpPixelData
-            if ( (nComponents != 1) && (p.process[0] || p.process[1] || p.process[2]) ) {
-                if (p.colorModel == eColorModelLab) {
-                    if (sizeof(PIX) == 1) {
-                        // convert to linear
-                        for (int c = 0; c < 3; ++c) {
-                            unpPix[c] = _lut->fromColorSpaceFloatToLinearFloat(unpPix[c]);
-                        }
-                    }
-                    Color::rgb709_to_lab(unpPix[0], unpPix[1], unpPix[2], &unpPix[0], &unpPix[1], &unpPix[2]);
-                    // bring each component in the 0..1 range
-                    //unpPix[0] = unpPix[0] / 116.0 + 0 * 16 * 27 / 24389.0;
-                    //unpPix[1] = unpPix[1] / 500.0 / 2.0 + 0.5;
-                    //unpPix[2] = unpPix[2] / 200.0 / 2.2 + 0.5;
-                } else {
-                    if (p.colorModel != eColorModelLinearRGB) {
-                        if (sizeof(PIX) != 1) {
-                            // convert to rec709
-                            for (int c = 0; c < 3; ++c) {
-                                unpPix[c] = _lut->toColorSpaceFloatFromLinearFloat(unpPix[c]);
-                            }
-                        }
-                    }
-
-                    if (p.colorModel == eColorModelYCbCr) {
-                        Color::rgb_to_ypbpr709(unpPix[0], unpPix[1], unpPix[2], &unpPix[0], &unpPix[1], &unpPix[2]);
-                        // bring to the 0-1 range
-                        //unpPix[1] += 0.5;
-                        //unpPix[2] += 0.5;
-                    }
-                }
-                // store in tmpPixelData
-                for (int c = 0; c < 3; ++c) {
-                    if (!( (p.colorModel == eColorModelRGB) || (p.colorModel == eColorModelLinearRGB) ) || p.process[c]) {
-                        if (fimgcolor[c]) {
-                            fimgcolor[c][pix] = unpPix[c];
-                        }
-                    }
-                }
-            }
-            if (nComponents != 3) {
-                assert(fimgalpha);
-                fimgalpha[pix] = unpPix[3];
-            }
-        }
-    }
-
+    extractChannels<PIX, nComponents, maxValue>(*src, p, fimgcolor, fimgalpha, iwidth);
     abort_test();
 
     // denoise
@@ -2747,7 +2978,7 @@ DenoiseSharpenPlugin::renderForBitDepth(const RenderArguments &args)
     if ( (nComponents != 1) && (p.process[0] || p.process[1] || p.process[2]) ) {
         // process color channels
         for (int c = 0; c < 3; ++c) {
-            if (!( (p.colorModel == eColorModelRGB) || (p.colorModel == eColorModelLinearRGB) ) || p.process[c]) {
+            if ( !isRGBColorModel(p.colorModel) || p.process[c] ) {
                 assert(fimgcolor[c]);
                 float* fimg[4] = { fimgcolor[c], fimgtmp[0], fimgtmp[1], (p.adaptiveRadius > 0) ? fimgtmp[2] : NULL};
                 wavelet_denoise(fimg, iwidth, iheight, p.b3, p.noiseLevel[c], p.adaptiveRadius, p.denoise_amount[c], p.sharpen_amount[c], p.sharpen_radius, p.startLevel, (float)c / nComponents, 1.f / nComponents);
@@ -2764,103 +2995,7 @@ DenoiseSharpenPlugin::renderForBitDepth(const RenderArguments &args)
     }
 
     // store back into the result
-
-#ifdef _OPENMP
-#pragma omp parallel for
-#endif
-    for (int y = procWindow.y1; y < procWindow.y2; y++) {
-        abort_test_loop();
-
-        PIX *dstPix = (PIX *) dst->getPixelAddress(procWindow.x1, y);
-        for (int x = procWindow.x1; x < procWindow.x2; x++) {
-            const PIX *srcPix = (const PIX *)  (src.get() ? src->getPixelAddress(x, y) : 0);
-            float tmpPix[4] = {0., 0., 0., 1.};
-            if (!srcPix) {
-                // Ne should never reach this point, because srcWindow should always
-                // contain procWindow.
-                // see DenoiseSharphenPlugin::getRegionsOfInterest() and DenoiseSharphenPlugin::setup()
-                // In release mode, don't crash, just add black pixels.
-                //DBG_(printf("procWindow %d,%d - %d,%d\n", procWindow.x1, procWindow.y1, procWindow.x2, procWindow.y2));
-                //DBG_(printf("p.srcWindow %d,%d - %d,%d\n", p.srcWindow.x1, p.srcWindow.y1, p.srcWindow.x2, p.srcWindow.y2));
-                //DBG_(printf("src->bounds %d,%d - %d,%d\n", src->getBounds().x1, src->getBounds().y1, src->getBounds().x2, src->getBounds().y2));
-                assert(false);
-            } else {
-                assert(p.srcWindow.x1 <= x && x < p.srcWindow.x2 && p.srcWindow.y1 <= y && y < p.srcWindow.y2);
-                unsigned int pix = (x - p.srcWindow.x1) + (y - p.srcWindow.y1) * iwidth;
-                // get values from tmpPixelData
-                if (nComponents != 3) {
-                    assert(fimgalpha);
-                    tmpPix[3] = fimgalpha[pix];
-                }
-                if (nComponents != 1) {
-                    // store in tmpPixelData
-                    for (int c = 0; c < 3; ++c) {
-                        if (fimgcolor[c]) {
-                            tmpPix[c] = fimgcolor[c][pix];
-                        }
-                    }
-
-                    if (p.colorModel == eColorModelLab) {
-                        // back from 0..1 range to normal Lab
-                        //tmpPix[0] = (tmpPix[0] - 0 * 16 * 27 / 24389.0) * 116;
-                        //tmpPix[1] = (tmpPix[1] - 0.5) * 500 * 2;
-                        //tmpPix[2] = (tmpPix[2] - 0.5) * 200 * 2.2;
-
-                        Color::lab_to_rgb709(tmpPix[0], tmpPix[1], tmpPix[2], &tmpPix[0], &tmpPix[1], &tmpPix[2]);
-                        if (sizeof(PIX) == 1.) {
-                            // convert from linear
-                            for (int c = 0; c < 3; ++c) {
-                                tmpPix[c] = _lut->toColorSpaceFloatFromLinearFloat(tmpPix[c]);
-                            }
-                        }
-                    } else {
-                        if (p.colorModel == eColorModelYCbCr) {
-                            // bring from 0..1 to the -0.5-0.5 range
-                            //tmpPix[1] -= 0.5;
-                            //tmpPix[2] -= 0.5;
-                            Color::ypbpr_to_rgb709(tmpPix[0], tmpPix[1], tmpPix[2], &tmpPix[0], &tmpPix[1], &tmpPix[2]);
-                        }
-                        if (p.colorModel != eColorModelLinearRGB) {
-                            if (sizeof(PIX) != 1) {
-                                // convert from rec709
-                                for (int c = 0; c < 3; ++c) {
-                                    tmpPix[c] = _lut->fromColorSpaceFloatToLinearFloat(tmpPix[c]);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            ofxsPremultMaskMixPix<PIX, nComponents, maxValue, true>(tmpPix, p.premult, p.premultChannel, p.premultInvert, x, y, srcPix, p.doMasking, mask.get(), p.mix, p.maskInvert, dstPix, p.maskFringe);
-            if ( (p.outputMode == eOutputModeNoise) || (p.outputMode == eOutputModeSharpen) ) {
-                // if Output=Noise or Output=Sharpen, the unchecked channels should be zero on output
-                if (srcPix) {
-                    for (int c = 0; c < nComponents; ++c) {
-                        dstPix[c] = p.process[c] ? (dstPix[c] - srcPix[c]) : 0;
-                    }
-                }
-            } else {
-                // copy back original values from unprocessed channels
-                if (nComponents == 1) {
-                    if (!p.process[3]) {
-                        dstPix[0] = srcPix ? srcPix[0] : PIX();
-                    }
-                } else if ( (nComponents == 3) || (nComponents == 4) ) {
-                    for (int c = 0; c < 3; ++c) {
-                        if (!p.process[c]) {
-                            dstPix[c] = srcPix ? srcPix[c] : PIX();
-                        }
-                    }
-                    if ( !p.process[3] && (nComponents == 4) ) {
-                        dstPix[3] = srcPix ? srcPix[3] : PIX();
-                    }
-                }
-            }
-            // increment the dst pixel
-            dstPix += nComponents;
-        }
-    }
+    writeOutput<PIX, nComponents, maxValue>(procWindow, *src, *dst, mask.get(), p, fimgcolor, fimgalpha, iwidth);
 } // DenoiseSharpenPlugin::renderForBitDepth
 
 // override the roi call
@@ -2901,14 +3036,13 @@ DenoiseSharpenPlugin::getRegionsOfInterest(const RegionsOfInterestArguments &arg
     //DBG_(printf("render pixel ROI %d,%d - %d,%d\n", roiPixel.x1, roiPixel.y1, roiPixel.x2, roiPixel.y2));
 
     // Note: the following must be consistent with the end of DenoiseSharpenPlugin::setup()
-    // compute the number of levels (max is 4, which adds 1<<4 = 16 pixels on each side)
-    int maxLev = (std::max)( 0, kLevelMax - startLevelFromRenderScale(args.renderScale) );
-    int border = borderSize(adaptiveRadius, b3, maxLev + 1);
+    int border = renderBorder(args.renderScale, adaptiveRadius, b3);
     roiPixel.x1 -= border;
     roiPixel.x2 += border;
     roiPixel.y1 -= border;
     roiPixel.y2 += border;
 #ifndef NDEBUG
+    int maxLev = (std::max)( 0, kLevelMax - startLevelFromRenderScale(args.renderScale) );
     int sc = 1 << (maxLev + 1);
     if (b3) {
         assert( (2 * sc - 1 + 2 * sc) < (roiPixel.x2 - roiPixel.x1) );
@@ -3018,7 +3152,7 @@ DenoiseSharpenPlugin::isIdentity(const IsIdentityArguments &args,
         identityClip = _srcClip;
 
         return true;
-    } else if ( ( (colorModel == eColorModelRGB) || (colorModel == eColorModelLinearRGB) ) &&
+    } else if ( isRGBColorModel(colorModel) &&
                 (!processR || !denoise[0]) &&
                 (!processG || !denoise[1]) &&
                 (!processB || !denoise[2]) &&
@@ -3419,34 +3553,7 @@ DenoiseSharpenPlugin::analyzeNoiseLevelsForBitDepth(const InstanceChangedArgs &a
             unsigned int pix = (x - srcWindow.x1) + (y - srcWindow.y1) * iwidth;
             // convert to the appropriate color model and store in tmpPixelData
             if (nComponents != 1) {
-                if (colorModel == eColorModelLab) {
-                    if (sizeof(PIX) == 1) {
-                        // convert to linear
-                        for (int c = 0; c < 3; ++c) {
-                            unpPix[c] = _lut->fromColorSpaceFloatToLinearFloat(unpPix[c]);
-                        }
-                    }
-                    Color::rgb709_to_lab(unpPix[0], unpPix[1], unpPix[2], &unpPix[0], &unpPix[1], &unpPix[2]);
-                    // bring each component in the 0..1 range
-                    //unpPix[0] = unpPix[0] / 116.0 + 0 * 16 * 27 / 24389.0;
-                    //unpPix[1] = unpPix[1] / 500.0 / 2.0 + 0.5;
-                    //unpPix[2] = unpPix[2] / 200.0 / 2.2 + 0.5;
-                } else {
-                    if (colorModel != eColorModelLinearRGB) {
-                        if (sizeof(PIX) != 1) {
-                            // convert to rec709
-                            for (int c = 0; c < 3; ++c) {
-                                unpPix[c] = _lut->toColorSpaceFloatFromLinearFloat(unpPix[c]);
-                            }
-                        }
-                    }
-                    if (colorModel == eColorModelYCbCr) {
-                        Color::rgb_to_ypbpr709(unpPix[0], unpPix[1], unpPix[2], &unpPix[0], &unpPix[1], &unpPix[2]);
-                        // bring to the 0-1 range
-                        //unpPix[1] += 0.5;
-                        //unpPix[2] += 0.5;
-                    }
-                }
+                toColorModel(_lut, colorModel, sizeof(PIX) == 1, unpPix);
                 // store in tmpPixelData
                 for (int c = 0; c < 3; ++c) {
                     fimgcolor[c][pix] = unpPix[c];

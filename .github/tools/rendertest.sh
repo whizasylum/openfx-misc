@@ -264,6 +264,49 @@ pfm("bilat.pfm", 64, 48,
 # 1; 2), x 32 to 63 a ramp in x, (64 (x - 32) + 32.25) / 4095 (for EqualizeCImg's Clamp to Range)
 for name, v in (("eqhi", 1. + 2.**-23), ("eq1", 1.), ("eq2", 2.)):
     pfm(name + ".pfm", 64, 48, lambda x, y, c, v=v: v if x < 32 else (64 * (x - 32) + 32.25) / 4095.)
+# dsnoise.pfm (and its alpha, dsnoise.alpha.pfm): a 128x96 PF noisy picture for DenoiseSharpen, a
+# horizontal ramp from 0.2 to 0.6 with a brighter 48x36 square at (40,30) (an edge in each direction,
+# different in each channel), plus pseudo-random noise of amplitude 0.08 (values slightly outside
+# [0,1] in a few pixels); the alpha is a vertical ramp from 0.3 to 0.9 with its own noise. 128x96 is
+# large enough for the five wavelet levels of the B3 spline filter (64 pixels at the coarsest).
+# dsmask.alpha.pfm: a 128x96 Pf horizontal ramp from 0 to 1 (Mask, AnalysisMask)
+def dsnoise(x, y, c):
+    sq = 0.3 - 0.1 * c if 40 <= x < 88 and 30 <= y < 66 else 0.
+    return 0.2 + 0.4 * x / 127. + sq + 0.08 * (((x * 7919 + y * 104729 + c * 4099) % 1009) / 1009. - 0.5)
+pfm("dsnoise.pfm", 128, 96, dsnoise)
+pfm("dsnoise.alpha.pfm", 128, 96,
+    lambda x, y, c: 0.3 + 0.6 * y / 95. + 0.06 * (((x * 104729 + y * 7919) % 1013) / 1013. - 0.5), 1)
+pfm("dsmask.alpha.pfm", 128, 96, lambda x, y, c: x / 127., 1)
+# dstile.pfm: a 400x200 PF black picture with two 4x4 white squares, at x 186 (inside the tile of the
+# DenoiseSharpen tile case below, near its right edge) and x 300 (101 pixels to the right of the tile:
+# the coefficients of the coarsest level near the tile edge depend on it with the B3 spline and an
+# Adaptive Radius of 1), at y 96. Black elsewhere, so that the summed-area table of the squares of
+# the coefficients is exact on the left of the tile, and the tile can match the full render bit for bit.
+pfm("dstile.pfm", 400, 200, lambda x, y, c: 1. if 96 <= y < 100 and (186 <= x < 190 or 300 <= x < 304) else 0.)
+# pikfg.pfm (and pikfg.alpha.pfm), pikc.pfm, pikbg.pfm: 64x48 PF for PIK, a bluescreen foreground with
+# a reddish subject (a disc of radius 14 at (32,24), soft over 4 pixels) and per-pixel variations,
+# its clean plate (the blue screen alone, with a vertical gradient; pikchalf.pfm is its left half) and
+# a background (a diagonal ramp); the alpha of pikfg is a horizontal ramp from 0 to 1 (Source Alpha,
+# Add to Inside Mask)
+def pikc(x, y, c):
+    return (0.1, 0.2, 0.7)[c] + 0.1 * y / 47.
+def pikfg(x, y, c):
+    d = ((x - 32) ** 2 + (y - 24) ** 2) ** 0.5
+    a = min(1., max(0., (14. - d) / 4.))
+    subject = (0.8, 0.35, 0.25)[c] + 0.05 * (((x * 7919 + y * 104729 + c * 4099) % 101) / 101. - 0.5)
+    return a * subject + (1. - a) * pikc(x, y, c)
+pfm("pikfg.pfm", 64, 48, pikfg)
+pfm("pikfg.alpha.pfm", 64, 48, lambda x, y, c: x / 63., 1)
+pfm("pikc.pfm", 64, 48, pikc)
+# pikchalf.pfm: the left half of pikc.pfm (a C smaller than Fg)
+pfm("pikchalf.pfm", 32, 48, pikc)
+def pikbg(x, y, c):
+    return (0.6, 0.4, 0.2)[c] * (x + y) / 110.
+pfm("pikbg.pfm", 64, 48, pikbg)
+# pikbghalf.pfm and pikbgwide.pfm: the same background, 32 and 128 pixels wide (a Bg smaller and larger
+# than Fg)
+pfm("pikbghalf.pfm", 32, 48, pikbg)
+pfm("pikbgwide.pfm", 128, 48, pikbg)
 EOF2
 
 # check REPORT DEPTH EXPECT [CLIP=CRC32...]: check the --report JSON file of a
@@ -3176,6 +3219,121 @@ done
 # Merge 1 with A disconnected takes B alone whatever the operator
 tests+=("Merge 1 operator 28 B alone|net.sf.openfx.MergePlugin|filter|float|nonconst||-m 1 -i A=none -i Source=$_merge_b -i Mask=$_merge_m mix=0.7 operation=28 --frames 0 BChannelsG=0")
 unset _merge_a _merge_b _merge_m _op _in _d3 _d2 _dv
+# DenoiseSharpen, one case per stage of the algorithm, for .github/tools/crc-compare.sh (a refactoring
+# must render the same): the color models, the B3 spline and linear wavelets, the global and adaptive
+# thresholds, the gains and amounts, sharpening, the Noise and Sharpen outputs, alpha, RGB and Alpha
+# inputs, mask and mix, render scale 0.5, a tile, an image too small for the five levels, and the noise
+# analysis (Analyze Noise Levels, which locks the analysis, then the render). On dsnoise.pfm (a noisy
+# ramp with a square); most checks are only nonconst and notidentity (and tile, comps), a few float
+# cases also check their mean, so that the ordinary runs catch a gross regression. Color Model and B3
+# Spline come before the noise levels ($_ds_lock): changing them resets the noise levels to 0 (the
+# analysis no longer applies), which would make the render an identity.
+# _stage_inputs "CLIP=SPEC..." ARGS: the -i of each CLIP=SPEC whose clip ARGS do not give (hostDemo
+# refuses a clip given twice), then ARGS
+_stage_inputs() {
+    local _i _out=
+    for _i in $1; do
+        case " $2 " in *" -i ${_i%%=*}="*) ;; *) _out="$_out -i $_i" ;; esac
+    done
+    echo "${_out# } $2"
+}
+_ds_in="Source=file:dsnoise.pfm+dsnoise.alpha.pfm Mask=none AnalysisSource=none AnalysisMask=none"
+_ds_lock="analysisLock=1 ylrNoiseLevelHigh=0.03 ylrNoiseLevelMedium=0.01 cbagNoiseLevelHigh=0.02 crbbNoiseLevelHigh=0.02 cbagNoiseLevelLow=0.005 crbbNoiseLevelVeryLow=0.002"
+_ds_rect="bottomLeft=0,0 size=128,96"
+while IFS='|' read -r _name _d _check _args; do
+    tests+=("DenoiseSharpen stages $_name|net.sf.openfx.DenoiseSharpen|filter|$_d|$_check||$(_stage_inputs "$_ds_in" "--frames 0 $_args")")
+done << EOF
+YCbCr adaptive|*|nonconst+notidentity|$_ds_lock
+YCbCr global threshold|float|nonconst+notidentity+mean=0.441,0.427,0.413,0.6+tol=0.002|$_ds_lock adaptiveRadius=0
+linear wavelet|float|nonconst+notidentity|useB3Spline=0 $_ds_lock
+linear wavelet global threshold|float|nonconst+notidentity|useB3Spline=0 adaptiveRadius=0 $_ds_lock
+Lab|*|nonconst+notidentity|colorModel=1 $_ds_lock
+gamma RGB R unchecked|*|nonconst+notidentity|colorModel=2 $_ds_lock NatronOfxParamProcessR=0
+linear RGB|float|nonconst+notidentity+mean=0.442,0.428,0.414,0.6+tol=0.002|colorModel=3 adaptiveRadius=2 $_ds_lock
+sharpen Y only|short float|nonconst+notidentity|$_ds_lock sharpenAmount=2 sharpenSize=5
+sharpen all channels|float|nonconst+notidentity|colorModel=2 $_ds_lock sharpenAmount=2 sharpenLuminance=0
+sharpen size 0|float|nonconst+notidentity|$_ds_lock sharpenAmount=1 sharpenSize=0
+output noise|byte short|nonconst+notidentity|$_ds_lock outputMode=1
+output noise|float|nonconst+notidentity+mean=-0.000745,-0.000637,-0.000657,0+tol=0.0001|$_ds_lock outputMode=1
+output sharpen|float|nonconst+notidentity|$_ds_lock outputMode=2 sharpenAmount=3
+output sharpen no denoise|float|nonconst+notidentity+max=0.201,0.185,0.168,0+tol=0.005|analysisLock=1 outputMode=2 sharpenAmount=1
+output sharpen no denoise scale 0.5|float|nonconst+notidentity+max=0.133,0.123,0.111,0+tol=0.005|analysisLock=1 outputMode=2 sharpenAmount=1 --scale 0.5
+alpha|float|nonconst+notidentity|$_ds_lock NatronOfxParamProcessA=1 alphaNoiseLevelHigh=0.03 alphaNoiseLevelMedium=0.01
+amounts and gains|float|nonconst+notidentity|$_ds_lock denoiseAmount=0.6 ylrAmount=0.5 cbagGain=2 noiseLevelGain=1.2 enableFreqMedium=0 gainFreqHigh=1.5
+mask mix premult|float|nonconst+notidentity|$_ds_lock -i Mask=file:dsnoise.pfm+dsmask.alpha.pfm mix=0.7 maskInvert=1 premult=1
+scale 0.5|float|nonconst+notidentity|$_ds_lock --scale 0.5
+tile|float|nonconst+notidentity+tile|$_ds_lock --window 20,10,90,70
+tile adaptive radius 1|float|nonconst+notidentity+tile|colorModel=3 adaptiveRadius=1 ylrNoiseLevelHigh=0.03 ylrNoiseLevelMedium=0.03 ylrNoiseLevelLow=0.03 ylrNoiseLevelVeryLow=0.03 analysisLock=1 -i Source=file:dstile.pfm --window 100,60,200,140
+RGB|float|comps=RGB+nonconst+notidentity|--components rgba,rgb,alpha $_ds_lock -i Source=file:dsnoise.pfm#rgb
+Alpha|float|comps=Alpha+nonconst+notidentity|$_ds_lock -i Source=file:dsnoise.pfm+dsnoise.alpha.pfm#alpha NatronOfxParamProcessA=1 alphaNoiseLevelHigh=0.03
+Alpha output noise R unchecked|float|comps=Alpha+nonconst+notidentity|$_ds_lock -i Source=file:dsnoise.pfm+dsnoise.alpha.pfm#alpha NatronOfxParamProcessR=0 NatronOfxParamProcessA=1 alphaNoiseLevelHigh=0.03 outputMode=1
+small image|float|nonconst+notidentity|colorModel=3 $_ds_lock -i Source=file:mergea.pfm+mergea.alpha.pfm NatronOfxParamProcessA=1 alphaNoiseLevelHigh=0.1
+analysis|float|nonconst|$_ds_rect -s analyzeNoiseLevels
+analysis linear wavelet Lab|float|nonconst|$_ds_rect useB3Spline=0 colorModel=1 -s analyzeNoiseLevels
+analysis mask alpha|float|nonconst|$_ds_rect NatronOfxParamProcessA=1 -i AnalysisMask=file:dsnoise.pfm+dsmask.alpha.pfm -s analyzeNoiseLevels
+analysis source|float|nonconst|$_ds_rect -i AnalysisSource=file:dsnoise.pfm+dsmask.alpha.pfm -s analyzeNoiseLevels
+EOF
+# PIK, one case per stage, for .github/tools/crc-compare.sh, as DenoiseSharpen above: the output modes,
+# the screen types, the key options (weights, biases, Autolevels, Luminance Match), the screen matte clip
+# and its replace methods, the inside and outside masks, the inside replace methods, Source Alpha,
+# Screen Subtraction, Clamp, No Key, Use Bg Luminance and Chroma, version 1, an RGB Fg, and the filter
+# context. On pikfg.pfm (a reddish disc on a blue screen), pikc.pfm (its clean plate) and pikbg.pfm;
+# the checks are comps=RGBA, and the mean of a few cases (CHECK, the fourth field).
+_pik_in="Fg=file:pikfg.pfm+pikfg.alpha.pfm PFg=none C=file:pikc.pfm Bg=file:pikbg.pfm InM=none OutM=none"
+_pik_masks="-i InM=file:pikc.pfm+pikfg.alpha.pfm -i OutM=file:mergea.pfm+mergem.alpha.pfm"
+_pik_clip="screenClipMin=0.2 screenClipMax=0.8"
+while IFS='|' read -r _name _ctx _d _check _args; do
+    _in=$_pik_in
+    [ "$_ctx" = general ] || _in=${_in/Fg=/Source=}
+    tests+=("PIK stages $_name|net.sf.openfx.PIK|$_ctx|$_d|comps=RGBA${_check:++$_check}||$(_stage_inputs "$_in" "--frames 0 $_args")")
+done << EOF
+premultiplied|general|short float|mean=0.122,0.0565,0.0505,0.166+tol=0.002|
+source|general|short float||show=0
+source alpha|general|short float|mean=0.5,0.5,0.5,1+tol=0.002|show=1
+source alpha RGB Fg|general|float|mean=1,1,1,1|--components rgba,rgb,alpha -i Fg=file:pikfg.pfm#rgb show=1
+clean plate pick|general|short float|mean=0.1,0.25,0.75,1+tol=0.002|show=2 screenType=2 color=0.1,0.25,0.75
+clean plate C disconnected|general|float|mean=0,0,0,0|-i C=none show=2
+screen matte|general|float|mean=0.166,0.166,0.166,1+tol=0.002|show=3 $_pik_clip
+inside mask|general|short float|mean=0.5,0.5,0.5,1+tol=0.002|show=4 $_pik_masks
+outside mask|general|short float|mean=0.25,0.25,0.25,0.5+tol=0.002|show=5 $_pik_masks
+inside mask disconnected|general|float|mean=0,0,0,0|show=4
+outside mask disconnected|general|float|mean=0,0,0,0|show=5
+combined matte|general|float||show=6 $_pik_masks $_pik_clip
+status|general|float||show=7 $_pik_masks $_pik_clip
+intermediate|general|float||show=8 $_pik_masks
+unpremultiplied|general|float||show=10 $_pik_masks $_pik_clip
+composite|general|float|mean=0.298,0.219,0.174,1+tol=0.002|show=11 $_pik_masks
+composite Bg alpha|general|float|mean=0.371,0.223,0.134,0.582+tol=0.002|show=11 -i Bg=file:pikbg.pfm+pikfg.alpha.pfm
+composite Bg luminance|general|float|mean=0.372,0.223,0.134,1+tol=0.002|show=11 ubl=1
+composite Bg smaller than Fg|general|float|mean=0.206,0.113,0.0787,0.587+tol=0.002|show=11 -i Bg=file:pikbghalf.pfm
+composite Bg larger than Fg|general|float|bounds=0,0,128,48+mean=0.51,0.328,0.175,1+tol=0.002|show=11 -i Bg=file:pikbgwide.pfm
+green screen|general|float||screenType=0 redWeight=0.8 blueGreenWeight=0.2
+pick|general|float||screenType=2 color=0.1,0.25,0.75
+biases|general|float||alphaBias=0.4,0.5,0.6 despillBiasIsAlphaBias=0 despillBias=0.6,0.5,0.4
+autolevels|general|float||autolevels=1
+autolevels overrides|general|float||autolevels=1 cyan=1 magenta=1
+luminance match|general|float||lmEnable=1 level=0.8 llEnable=1 luma=0.3
+screen replace source|general|float||$_pik_clip screenReplace=1
+screen replace hard color|general|float||$_pik_clip screenReplace=2 screenReplaceColor=0.9,0.5,0.1
+screen replace soft color|general|short float||$_pik_clip screenReplace=3 screenReplaceColor=0.9,0.5,0.1
+inside replace source|general|float||$_pik_masks insideReplace=1
+inside replace hard color|general|float||$_pik_masks insideReplace=2 insideReplaceColor=0.2,0.9,0.3
+inside replace soft color|general|float||$_pik_masks insideReplace=3 insideReplaceColor=0.2,0.9,0.3
+source alpha add to inside mask|general|float||sourceAlphaHandling=1
+no screen subtraction|general|float||ss=0 $_pik_masks $_pik_clip
+no clamp|general|float||clampAlpha=0 rgbal=0
+no key|general|float||noKey=1 $_pik_masks
+Bg luminance and chroma|general|float||ubl=1 ubc=1
+Bg chroma Rec.2020|general|float||ubc=1 colorspace=1
+PFg|general|float||-i PFg=file:pikbg.pfm
+C smaller than Fg|general|float|mean=0.183,0.16,0.36,0.579+tol=0.002|-i C=file:pikchalf.pfm
+C smaller than Fg tile|general|float|tile|-i C=file:pikchalf.pfm --window 36,8,60,40
+version 1|general|float||-m 1 $_pik_masks $_pik_clip ubl=1
+RGB Fg|general|short float|mean=0.246,0.265,0.675,1+tol=0.002|--components rgba,rgb,alpha -i Fg=file:pikfg.pfm#rgb show=0
+filter context|filter|float||show=9
+EOF
+unset -f _stage_inputs
+unset _ds_in _ds_lock _ds_rect _pik_in _pik_masks _pik_clip _name _ctx _d _check _args _in
 # Every Shadertoy preset (the "Load from Preset" choice, lib.sh's shadertoy_presets) compiles and
 # renders, with OpenGL, without NaN (hostDemo fails a float output with NaN): MergeOut and Color
 # Grid did not compile, Glitch A and B rendered NaN. A quarter-scale float frame 0 each, with a ramp
