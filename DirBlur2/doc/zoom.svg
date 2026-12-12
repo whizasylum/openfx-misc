@@ -56,8 +56,8 @@
 <circle cx="243.018" cy="203.455" r="2.5" fill="#24a"/>
 <circle cx="234.019" cy="211.395" r="2.5" fill="#24a"/>
 <circle cx="225.021" cy="219.334" r="2.5" fill="#24a"/>
+
 <rect x="312" y="120" width="24" height="24" fill="none" stroke="#c20" stroke-width="2"/>
 <path d="M116 308l8 8m0 -8l-8 8" stroke="#080" stroke-width="2"/>
-
 <text x="4" y="447">Zoom: Length 6, Samples 2, centre: green cross (pixel in red)</text>
 </svg>

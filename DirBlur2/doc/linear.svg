@@ -52,7 +52,7 @@
 <circle cx="196.077" cy="384" r="2.5" fill="#24a"/>
 <circle cx="175.292" cy="396" r="2.5" fill="#24a"/>
 <circle cx="154.508" cy="408" r="2.5" fill="#24a"/>
-<rect x="288" y="312" width="24" height="24" fill="none" stroke="#c20" stroke-width="2"/>
 
+<rect x="288" y="312" width="24" height="24" fill="none" stroke="#c20" stroke-width="2"/>
 <text x="4" y="447">Linear: Length 8, Angle 60, Samples 1 (pixel in red)</text>
 </svg>

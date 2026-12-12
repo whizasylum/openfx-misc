@@ -86,8 +86,8 @@
 <circle cx="302.454" cy="143.725" r="2.5" fill="#24a"/>
 <circle cx="300.334" cy="141.397" r="2.5" fill="#24a"/>
 <circle cx="298.175" cy="139.106" r="2.5" fill="#24a"/>
+
 <rect x="336" y="240" width="24" height="24" fill="none" stroke="#c20" stroke-width="2"/>
 <path d="M164 260l8 8m0 -8l-8 8" stroke="#080" stroke-width="2"/>
-
 <text x="4" y="447">Radial: Length 40 degrees, Samples 1, centre: green cross</text>
 </svg>
