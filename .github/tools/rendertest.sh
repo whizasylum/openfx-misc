@@ -2646,6 +2646,15 @@ tests=(
     # disconnect Source (tests/natron covers the project range of a disconnected or one-frame input).
     "Retime input frame default keys|net.sf.openfx.Retime|general|float|identity+tol=0.05+mean=10,0,0,1+keys:lookup=2+keyrange:lookup=0,25||timing=1 --frames 10"
     "Retime input frame set is kept|net.sf.openfx.Retime|general|float|identity+tol=0.05+mean=6.99,0,0,1+keys:lookup=0+value:lookup=7||lookup=7 timing=1 --frames 3"
+    # Only the first switch keys Input frame (#618), through the hidden lookupInitialised: a value set by the user
+    # is kept even at 0 without keys (input frame 0 at t=10); the first switch keys Input frame and marks it
+    # initialised, and a second switch keeps the keys; an Input frame found set with the flag unset (7, as a
+    # project saved before the flag loads) is kept and marked; with the flag set (a project saved after it), a
+    # switch keeps an Input frame at 0 without keys.
+    "Retime input frame set to 0 is kept|net.sf.openfx.Retime|general|float|identity+tol=0.05+mean=0,0,0,1+keys:lookup=0+value:lookup=0+value:lookupInitialised=1||lookup=0 timing=1 --frames 10"
+    "Retime input frame keyed once|net.sf.openfx.Retime|general|float|identity+tol=0.05+mean=10,0,0,1+keys:lookup=2+keyrange:lookup=0,25+value:lookupInitialised=1||timing=1 timing=0 timing=1 --frames 10"
+    "Retime input frame found set is marked|net.sf.openfx.Retime|general|float|identity+tol=0.05+mean=6.99,0,0,1+keys:lookup=0+value:lookup=7+value:lookupInitialised=1||lookup=7 lookupInitialised=0 timing=1 --frames 3"
+    "Retime input frame initialised is kept|net.sf.openfx.Retime|general|float|identity+tol=0.05+mean=0,0,0,1+keys:lookup=0+value:lookup=0+value:lookupInitialised=1||lookupInitialised=1 timing=1 --frames 10"
     "Retime filter timing triggers clip preferences|net.sf.openfx.Retime|filter|float|clipprefs=timing||--frames 0"
     # Shutter has no range, as the reference's shutter and length (negative: back from the output time), and a
     # 0 to 1 slider
