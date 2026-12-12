@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="432" height="452" font-family="sans-serif" font-size="12">
+<rect x="336" y="216" width="24" height="24" fill="#cde"/>
+<rect x="336" y="240" width="24" height="24" fill="#cde"/>
+<rect x="312" y="168" width="24" height="24" fill="#cde"/>
+<rect x="312" y="192" width="24" height="24" fill="#cde"/>
+<rect x="288" y="120" width="24" height="24" fill="#cde"/>
+<rect x="336" y="192" width="24" height="24" fill="#cde"/>
+<rect x="288" y="144" width="24" height="24" fill="#cde"/>
+<rect x="312" y="144" width="24" height="24" fill="#cde"/>
+<line x1="0" y1="0" x2="0" y2="432" stroke="#bbb"/>
+<line x1="0" y1="0" x2="432" y2="0" stroke="#bbb"/>
+<line x1="24" y1="0" x2="24" y2="432" stroke="#bbb"/>
+<line x1="0" y1="24" x2="432" y2="24" stroke="#bbb"/>
+<line x1="48" y1="0" x2="48" y2="432" stroke="#bbb"/>
+<line x1="0" y1="48" x2="432" y2="48" stroke="#bbb"/>
+<line x1="72" y1="0" x2="72" y2="432" stroke="#bbb"/>
+<line x1="0" y1="72" x2="432" y2="72" stroke="#bbb"/>
+<line x1="96" y1="0" x2="96" y2="432" stroke="#bbb"/>
+<line x1="0" y1="96" x2="432" y2="96" stroke="#bbb"/>
+<line x1="120" y1="0" x2="120" y2="432" stroke="#bbb"/>
+<line x1="0" y1="120" x2="432" y2="120" stroke="#bbb"/>
+<line x1="144" y1="0" x2="144" y2="432" stroke="#bbb"/>
+<line x1="0" y1="144" x2="432" y2="144" stroke="#bbb"/>
+<line x1="168" y1="0" x2="168" y2="432" stroke="#bbb"/>
+<line x1="0" y1="168" x2="432" y2="168" stroke="#bbb"/>
+<line x1="192" y1="0" x2="192" y2="432" stroke="#bbb"/>
+<line x1="0" y1="192" x2="432" y2="192" stroke="#bbb"/>
+<line x1="216" y1="0" x2="216" y2="432" stroke="#bbb"/>
+<line x1="0" y1="216" x2="432" y2="216" stroke="#bbb"/>
+<line x1="240" y1="0" x2="240" y2="432" stroke="#bbb"/>
+<line x1="0" y1="240" x2="432" y2="240" stroke="#bbb"/>
+<line x1="264" y1="0" x2="264" y2="432" stroke="#bbb"/>
+<line x1="0" y1="264" x2="432" y2="264" stroke="#bbb"/>
+<line x1="288" y1="0" x2="288" y2="432" stroke="#bbb"/>
+<line x1="0" y1="288" x2="432" y2="288" stroke="#bbb"/>
+<line x1="312" y1="0" x2="312" y2="432" stroke="#bbb"/>
+<line x1="0" y1="312" x2="432" y2="312" stroke="#bbb"/>
+<line x1="336" y1="0" x2="336" y2="432" stroke="#bbb"/>
+<line x1="0" y1="336" x2="432" y2="336" stroke="#bbb"/>
+<line x1="360" y1="0" x2="360" y2="432" stroke="#bbb"/>
+<line x1="0" y1="360" x2="432" y2="360" stroke="#bbb"/>
+<line x1="384" y1="0" x2="384" y2="432" stroke="#bbb"/>
+<line x1="0" y1="384" x2="432" y2="384" stroke="#bbb"/>
+<line x1="408" y1="0" x2="408" y2="432" stroke="#bbb"/>
+<line x1="0" y1="408" x2="432" y2="408" stroke="#bbb"/>
+<line x1="432" y1="0" x2="432" y2="432" stroke="#bbb"/>
+<line x1="0" y1="432" x2="432" y2="432" stroke="#bbb"/>
+<circle cx="348" cy="252" r="2.5" fill="#24a"/>
+<circle cx="347.763" cy="248.86" r="2.5" fill="#24a"/>
+<circle cx="347.472" cy="245.725" r="2.5" fill="#24a"/>
+<circle cx="347.125" cy="242.596" r="2.5" fill="#24a"/>
+<circle cx="346.724" cy="239.473" r="2.5" fill="#24a"/>
+<circle cx="346.269" cy="236.358" r="2.5" fill="#24a"/>
+<circle cx="345.76" cy="233.251" r="2.5" fill="#24a"/>
+<circle cx="345.196" cy="230.153" r="2.5" fill="#24a"/>
+<circle cx="344.578" cy="227.066" r="2.5" fill="#24a"/>
+<circle cx="343.907" cy="223.99" r="2.5" fill="#24a"/>
+<circle cx="343.182" cy="220.926" r="2.5" fill="#24a"/>
+<circle cx="342.403" cy="217.875" r="2.5" fill="#24a"/>
+<circle cx="341.572" cy="214.838" r="2.5" fill="#24a"/>
+<circle cx="340.687" cy="211.816" r="2.5" fill="#24a"/>
+<circle cx="339.75" cy="208.811" r="2.5" fill="#24a"/>
+<circle cx="338.761" cy="205.821" r="2.5" fill="#24a"/>
+<circle cx="337.719" cy="202.85" r="2.5" fill="#24a"/>
+<circle cx="336.626" cy="199.897" r="2.5" fill="#24a"/>
+<circle cx="335.482" cy="196.964" r="2.5" fill="#24a"/>
+<circle cx="334.287" cy="194.052" r="2.5" fill="#24a"/>
+<circle cx="333.04" cy="191.16" r="2.5" fill="#24a"/>
+<circle cx="331.744" cy="188.291" r="2.5" fill="#24a"/>
+<circle cx="330.398" cy="185.445" r="2.5" fill="#24a"/>
+<circle cx="329.002" cy="182.622" r="2.5" fill="#24a"/>
+<circle cx="327.557" cy="179.825" r="2.5" fill="#24a"/>
+<circle cx="326.064" cy="177.053" r="2.5" fill="#24a"/>
+<circle cx="324.522" cy="174.308" r="2.5" fill="#24a"/>
+<circle cx="322.933" cy="171.59" r="2.5" fill="#24a"/>
+<circle cx="321.297" cy="168.9" r="2.5" fill="#24a"/>
+<circle cx="319.614" cy="166.239" r="2.5" fill="#24a"/>
+<circle cx="317.885" cy="163.608" r="2.5" fill="#24a"/>
+<circle cx="316.11" cy="161.007" r="2.5" fill="#24a"/>
+<circle cx="314.29" cy="158.438" r="2.5" fill="#24a"/>
+<circle cx="312.425" cy="155.901" r="2.5" fill="#24a"/>
+<circle cx="310.516" cy="153.397" r="2.5" fill="#24a"/>
+<circle cx="308.564" cy="150.926" r="2.5" fill="#24a"/>
+<circle cx="306.57" cy="148.49" r="2.5" fill="#24a"/>
+<circle cx="304.533" cy="146.09" r="2.5" fill="#24a"/>
+<circle cx="302.454" cy="143.725" r="2.5" fill="#24a"/>
+<circle cx="300.334" cy="141.397" r="2.5" fill="#24a"/>
+<circle cx="298.175" cy="139.106" r="2.5" fill="#24a"/>
+<rect x="336" y="240" width="24" height="24" fill="none" stroke="#c20" stroke-width="2"/>
+<path d="M164 260l8 8m0 -8l-8 8" stroke="#080" stroke-width="2"/>
+
+<text x="4" y="447">Radial: Length 40 degrees, Samples 1, centre: green cross</text>
+</svg>
