@@ -152,6 +152,8 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              with the R'G'B' or RGB color model and R unchecked, the blue channel is denoised (#323)
 //              with an Alpha image, the Noise and Sharpen outputs show the difference if A is checked
 //              (they followed R)
+//              with the B3 spline and an Adaptive Radius of 1, the border read around a tile covers the
+//              adaptive window of the coarsest level (it was 15 pixels short, so tiles differed from the full render)
 // #271, in the current minor versions: a Fringe checkbox on the mask (off by default) applies the
 //      effect only at the edge of the mask
 // #271, in the current minor versions: an Invert checkbox next to (Un)premult (off by default)
@@ -2601,10 +2603,15 @@ borderSize(int adaptiveRadius,
            bool b3,
            int nlevels)
 {
-    // hat_transform gets the pixel at x+-(1<<maxLev), which is computex from x+-(1<<(maxLev-1)), etc...
+    // The filter of level l reaches q * 2^l pixels (q = 2 for the B3 spline, 1 for the linear filter),
+    // so the coefficients of the coarsest level L = nlevels - 1 depend on the source within
+    // q * (2^(L+1) - 1) pixels; the adaptive window of level L, (adaptiveRadius + q) * 2^L pixels,
+    // adds to it. This border, (adaptiveRadius + q) * 2^(L+1) - 1, covers both, except with the B3
+    // spline and an Adaptive Radius of 1, which needs 2^L - 1 more pixels.
+    const int q = b3 ? 2 : 1;
+    const int reach = q * ( (1 << nlevels) - 1 ) + ( adaptiveRadius > 0 ? (adaptiveRadius + q) * ( 1 << (nlevels - 1) ) : 0 );
 
-    // We thus need pixels at x +- (1<<(maxLev+1))-1
-    return ( adaptiveRadius + (b3 ? 2 : 1) ) * (1 << nlevels) - 1;
+    return (std::max)( (adaptiveRadius + q) * (1 << nlevels) - 1, reach );
 }
 
 // The number of pixels around the render window that the render reads from the source: the support of
