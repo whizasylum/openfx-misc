@@ -64,7 +64,8 @@ class Renderer:
 
         See harness.run_quality_case(): openfx-misc's largest and mean
         differences to the reference's converged render must not exceed the
-        reference's own by more than case["quality"]["tolerance"], and the
+        reference's own by more than case["quality"]["tolerance"] (or, a
+        pair, by more than its first in max or its second in mean), and the
         check must be able to fail: a flat image (each channel at the
         converged render's mean) and a black one must each fail it, in max
         or in mean, else the case belongs to the equal check. Each case
@@ -80,11 +81,14 @@ class Renderer:
                 "%.6g" % v for k in ("ours", "reference", "flat", "black")
                 for v in result[k]]) + "\n")
         tolerance = case["quality"]["tolerance"]
+        # one tolerance, or (max, mean): the twin of a known difference
+        tol_max, tol_mean = (tolerance if isinstance(tolerance, tuple)
+                             else (tolerance, tolerance))
         ref, ref_mean = result["reference"]
 
         def fails(distances):
-            return (distances[0] > ref + tolerance
-                    or distances[1] > ref_mean + tolerance)
+            return (distances[0] > ref + tol_max
+                    or distances[1] > ref_mean + tol_mean)
 
         for flat in ("flat", "black"):
             assert fails(result[flat]), (
@@ -95,7 +99,7 @@ class Renderer:
         ours, ours_mean = result["ours"]
         assert not fails(result["ours"]), (
             "distance to the converged render: max %.3g, mean %.3g; the "
-            "reference's: max %.3g, mean %.3g (tolerance %.3g)"
+            "reference's: max %.3g, mean %.3g (tolerance %s)"
             % (ours, ours_mean, ref, ref_mean, tolerance))
 
     def knob_order(self, node_class, batch):

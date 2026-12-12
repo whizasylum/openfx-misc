@@ -816,7 +816,10 @@ def compare(case, nuke_results, ofx_results):
 
     Each value as difference(), relative in the channels of "relative"
     (e.g. "g"); with "encloses" (a "rod" case), only by how much each side
-    of the region is inside the reference's.
+    of the region is inside the reference's (it overrides
+    "nuke_inf_finite": a side of the reference's region that is infinite
+    outwards still fails). A pixel's difference is that of its worst
+    channel.
 
     With "outliers": N (the bound twin of an expected failure), up to N
     pixels may be past "tolerance", and each of them must still be within

@@ -65,6 +65,10 @@ Cases: CASES is a list of dicts with
   project format in Nuke, the others WIDTH x HEIGHT;
 - "channels": the compared channels, e.g. "rgb" or "rgba";
 - "tolerance": the largest accepted absolute difference;
+- "outliers", "outlier_tolerance": the number of pixels that may be past
+  "tolerance", and the bound that each of them must still be within (for
+  the bound twin of an expected failure; NaN or inf on one side never
+  passes);
 - "relative": the channels (e.g. "g") whose tolerance is relative for
   values larger than 1 in magnitude (e.g. near a pole of the conversion,
   where the float rounding of the inputs is amplified);
@@ -8259,9 +8263,22 @@ KNOWN = {
         # range of the input, so no twin.
         ("Premult, RGB input", None),
         # DirBlur2 does not copy these behaviours of the reference:
-        # - Linear gives the channels that are not blurred (alpha, by
-        #   default) the value of the left edge of the format, on the same
-        #   row; DirBlur2 keeps the Source there, as Zoom and Radial do
+        # - Linear with a Length gives each channel that is not blurred
+        #   (alpha, by default) the Source value at the left edge of the
+        #   format, pixel (x1 of the format, y), on the same row, clamped to
+        #   the format; DirBlur2 keeps the Source there, as Zoom and Radial
+        #   do (DirBlur2 had the rule from 8cdd8f9c until 7d50c5aa). Measured
+        #   on hash and hash_alpha_ramp (32 x 32): with the defaults, 650 of
+        #   the 1024 pixels differ, in alpha only, by up to 1 (the Source's
+        #   alpha against that of x = 0); with alpha not blurred (Length 0.4,
+        #   or 10 at 120.3 degrees), 992 pixels (all but column 0),
+        #   by up to 0.0303; with BlurLayer
+        #   rgba.red, alpha, none or rgba.blue, the 992 pixels in each
+        #   channel not blurred, by up to 0.966; with Holdout alpha (few
+        #   samples, the quality check), DirBlur2 is at max 1, mean 0.190 from
+        #   the reference at Samples 100, the reference at 0.135, 0.0308, and
+        #   at the same Samples 650 pixels differ, in alpha, by up to 1. Each
+        #   case has its twin (TWINS; that of Holdout alpha compares equal).
         ("DirBlurWrapper linear, defaults", None),
         ("DirBlurWrapper linear, length 0.4", None),
         ("DirBlurWrapper linear, alpha not blurred", None),
@@ -8286,10 +8303,20 @@ KNOWN = {
         #   RGB twin of this case passes). This is a defect: the channels
         #   that are not blurred are meant to pass through unchanged, as
         #   they do in the reference at Quality 1; the wrapper changes them
-        #   only as a side effect of resizing the whole image.
+        #   only as a side effect of resizing the whole image (DirBlur2 never
+        #   had it). Measured: 240 of the 1024 pixels differ, in alpha, by up
+        #   to 0.0215; the case has its twin (TWINS).
         ("DirBlurWrapper zoom, alpha not blurred, Quality 3", None),
         # - Linear, Use Target with Target on Center (no direction): every
-        #   channel is that left-edge pixel; DirBlur2 does not blur
+        #   channel of every pixel is that left-edge pixel, (x1 of the format,
+        #   y), its only sample; DirBlur2 does not blur (no direction: the
+        #   Source; DirBlur2 had the rule from 8261bb3b until 7d50c5aa).
+        #   Measured: with Length 6 or -5, 992 of the 1024 pixels differ (column 0
+        #   is its own left edge), by up to 0.966; at
+        #   Quality 2 with Pixel Aspect 2 and 4 samples, DirBlur2Bare 992
+        #   pixels, by up to 0.966, and DirBlur2 all 1024 pixels, by up to
+        #   0.486 (the shrink and enlargement change every pixel): that case
+        #   has no twin, the others have theirs (TWINS).
         ("DirBlurWrapper linear, UseTarget, Target on Center", None),
         ("DirBlur linear, UseTarget, Target on Center, samples 4, Quality 2, "
          "PixelAspect 2", None),
@@ -8298,8 +8325,22 @@ KNOWN = {
         # (and, at Quality 2, the shift of DirBlurWrapper below)
         ("DirBlurWrapper linear, UseTarget, Target on Center, samples 4, "
          "Quality 2, PixelAspect 2", None),
-        # - Pixel Aspect 0: the samples read column 0; DirBlur2 takes 1e-6
-        #   (the limit of a small Pixel Aspect)
+        # - Pixel Aspect 0: a sample that moves horizontally has no finite x
+        #   (its step in x is divided by 0) and reads column 0 (x = 0) of the
+        #   Source; DirBlur2 takes 1e-6, the limit of a small Pixel Aspect
+        #   (DirBlur2 had the rule from 8261bb3b until 7d50c5aa). Measured:
+        #   Zoom, Length 6: 958 of the 1024 pixels differ, by up to 0.871 in
+        #   R; with Holdout alpha, 936, by up to 0.966; few samples (the
+        #   quality check, against the reference at Samples 100): Zoom,
+        #   Length -5, DirBlur2 at max 0.588, mean 0.135 (the reference at
+        #   0.0966, 0.0247); Radial, 0.965, 0.344 (0.0240, 0.00248), with the
+        #   centre on a pixel 0.965, 0.342 (0.0271, 0.00330); Linear, 0.282,
+        #   0.0642 (0.183, 0.0568). At the same Samples, Zoom, Length -5,
+        #   1021 of the 1024 pixels differ, by up to 0.600; Radial all 1024
+        #   pixels, by up to 0.965, so that case has no twin; with the centre
+        #   on a pixel, 1023. The other cases have their twins (TWINS; those
+        #   of Zoom, Length -5 and Radial with the centre on a pixel compare
+        #   equal, a flat image being as far from the converged render).
         ("DirBlurWrapper zoom, PixelAspect 0", None),
         ("DirBlurWrapper zoom, length -5, PixelAspect 0", None),
         ("DirBlurWrapper zoom, holdout alpha, PixelAspect 0", None),
@@ -8317,7 +8358,13 @@ KNOWN = {
         #   input by 90 degrees changes the result, not just its position.
         #   For example, on a white solid with Zoom, Length 5 and Pixel
         #   Offset -2, a pixel 200 rows above the centre is 1 in the
-        #   reference and 1.4 in DirBlur2.
+        #   reference and 1.4 in DirBlur2 (DirBlur2 had the row rule from
+        #   8261bb3b until 1231fce4). Measured on hash (32 x 32, centre
+        #   (16, 16)): Pixel Offset -1, 637 of the 1024 pixels differ, by up
+        #   to 0.897 in G (at (16, 15): 0.379 against 1.276); -5.5, 814, by
+        #   up to 4.17; Length -5 and Pixel Offset -10, 37, by up to 0.628
+        #   (at (16, 14): 1.207 against 1.834); Length -2 and -10, 143, by up
+        #   to 3.07. Each case has its twin (TWINS).
         ("DirBlurWrapper zoom, pixeloffset -1", None),
         ("DirBlurWrapper zoom, pixeloffset -5.5", None),
         ("DirBlurWrapper zoom, length -5, pixeloffset -10", None),
@@ -8348,7 +8395,13 @@ KNOWN = {
         #   (10.5, 20.5)), the reference treats both pixels near the centre
         #   as DirBlur2 does. It is a defect: on the row of the centre only,
         #   and on one side of the centre only, a pixel takes the value of
-        #   another pixel.
+        #   another pixel (issue #602; DirBlur2 never had the rule). Measured
+        #   on the region (8, 20)-(14, 21), 6 pixels: one pixel differs,
+        #   (10, 20), in 3 channels with Length -6 (by up to 0.304 in B: the
+        #   reference 0.304, DirBlur2 0.609) and with Pixel Offset 1 (0.621
+        #   in G against 0), in 2 with centre (10.6, 20) (0.323 in R: the
+        #   reference 0, DirBlur2 0.323). Each case has its twin, which
+        #   allows that pixel (TWINS).
         ("DirBlurWrapper zoom, length -6, centre between pixels on its "
          "row", None),
         ("DirBlurWrapper zoom, pixeloffset 1, centre between pixels on its "
@@ -8382,7 +8435,24 @@ KNOWN = {
         #   where the reference's row stop lets it go on. For example, at
         #   (19, 19), G: the reference 0.264, DirBlur2 0, the reference at
         #   Samples 100 0.383; in G, 28 pixels are 0 in DirBlur2 and above 0.1
-        #   in the reference.
+        #   in the reference. (DirBlur2 had the row stop from 9a491408, and
+        #   for a negative Length from 8261bb3b, until 1231fce4.) Measured on
+        #   hash_holdout (32 x 32): Length -5, Pixel Offset -8, 307 of the
+        #   1024 pixels differ, by up to 0.870 in B (at (9, 11): 1.261 against
+        #   0.391); Length -2, Pixel Offset -3, 261, by up to 1.85; Pixel
+        #   Offset -3, 794, by up to 2.62; Holdout red, Length 6.1, Pixel
+        #   Offset -1, Samples 3, 106, by up to 0.188. The cases with few
+        #   samples, against the reference at Samples 100 (DirBlur2's
+        #   distance, max and mean, then the reference's at the same
+        #   Samples): Holdout alpha 0.481, 0.0347 (0.481, 0.0325); Holdout
+        #   red, Samples 3, 0.360, 0.00870 (0.360, 0.00600); Length 20, 0.533,
+        #   0.0420 (0.826, 0.0337); Length -5.5, 0.482, 0.0504 (0.314,
+        #   0.0403); Length -6, Samples 2, 0.548, 0.0364 (0.123, 0.0195);
+        #   Holdout green 0.903, 0.00683 (0.188, 0.00577); blue 0.898,
+        #   0.00784 (0.155, 0.00537); centre between rows 0.498, 0.0361
+        #   (0.498, 0.0354); Pixel Aspect -1 0.498, 0.0358 (0.498, 0.0355);
+        #   -0.5 0.545, 0.04189 (0.848, 0.04185); DirBlurWrapper at Quality
+        #   3, 0.492, 0.0701 (0.763, 0.0554). Each case has its twin (TWINS).
         ("DirBlurWrapper zoom, holdout alpha", None),
         ("DirBlurWrapper zoom, holdout red, samples 3", None),
         ("DirBlurWrapper zoom, holdout alpha, length 20", None),
@@ -8408,7 +8478,14 @@ KNOWN = {
         #   back as y at every q. DirBlur2 stays centred on both axes (the
         #   output pixel x reads the shrunk image at (x + 0.5) / q - 0.5).
         #   A defect: the y axis and the odd q are centred, and nothing
-        #   moves the blur by half a pixel along x only.
+        #   moves the blur by half a pixel along x only (DirBlur2 never had
+        #   it: 3c4c43cb centres the enlargement on both axes). These cases
+        #   also show the centre shift below. Measured, few samples, against
+        #   the reference at Samples 100 (DirBlur2, then the reference at the
+        #   same Samples, max and mean): Zoom, Length 13, Quality 2.7, 0.155,
+        #   0.0193 (0.177, 0.0170); Radial, Length 20, Quality 2, 0.183,
+        #   0.0103 (0.0249, 0.00337); Linear, Quality 2, Samples 2, 0.129,
+        #   0.0209 (0.152, 0.0147). Each case has its twin (TWINS).
         ("DirBlurWrapper zoom, length 13, Quality 2.7", None),
         ("DirBlurWrapper radial, length 20, Quality 2", None),
         ("DirBlurWrapper linear, Quality 2, samples 2", None),
@@ -8428,13 +8505,14 @@ KNOWN = {
         #   reference's defaults, edges, region of definition and pixels",
         #   until this change). It is a defect: a distance in pixels stands
         #   for an angle, on one column only. Few samples: judged against the
-        #   reference at Samples 100, which has the rule too, DirBlur2 is at
-        #   max 0.268, mean 0.00904 from it (the reference at Samples 1:
-        #   0.0261, 0.00259) with centre (16, 16) and Length 20; 0.636,
-        #   0.0120 (0.072, 0.00898) with Length 2 and PixelAspect 2; 0.935,
-        #   0.0232 (0.224, 0.0155) with centre (16, 12), Length 30 and
-        #   Samples 2; and, at Quality 3 (centre (21, 41), column 7 of the
-        #   image made 3 times smaller), 0.5, 0.00608 (0.0255, 0.00356).
+        #   reference at Samples 100, which has the rule too (DirBlur2's
+        #   distance, max and mean, then the reference's at the same
+        #   Samples): with centre (16, 16) and Length 20, 0.636, 0.0120
+        #   (0.0720, 0.00898); with Length 2 and Pixel Aspect 2, 0.936, 0.0232
+        #   (0.224, 0.0155); with centre (16, 12), Length 30 and Samples 2,
+        #   0.495, 0.00608 (0.0255, 0.00356); at Quality 3 (centre (21, 41),
+        #   column 7 of the image made 3 times smaller), 0.265, 0.0111
+        #   (0.0261, 0.00259). Each case has its twin (TWINS).
         ("DirBlurWrapper radial, centre on a whole pixel", None),
         ("DirBlurWrapper radial, centre on a whole pixel, length 2, "
          "PixelAspect 2", None),
@@ -8464,7 +8542,10 @@ KNOWN = {
         #   centre (10.5, 20.5) on hash_holdout, (10, 21) is 0.710 in R in
         #   the reference (held, kept) and 0 in DirBlur2 (no free sample
         #   before the walk stops, one pixel past the centre); with Pixel
-        #   Offset -2 too, 0.217 in B against 2.13.
+        #   Offset -2 too, 0.217 in B against 2.13. Measured: with Pixel
+        #   Offset -2, 2 of the 6 compared pixels differ, by up to 1.62 in G;
+        #   with Holdout alpha, 2 of 4, by up to 0.710; with both, 3 of 4, by
+        #   up to 1.91. Each case has its twin (TWINS).
         ("DirBlurWrapper zoom, pixeloffset -2, centre between pixels", None),
         ("DirBlurWrapper zoom, holdout alpha, centre between pixels", None),
         ("DirBlurWrapper zoom, holdout alpha, pixeloffset -2, centre between "
@@ -8499,7 +8580,8 @@ KNOWN = {
         #   centre: the reference's starts at (-14, -14) in DirBlurWrapper,
         #   DirBlur2's at (-11, -11), 3 pixels inside (both end at (44, 44));
         #   DirBlur2Bare's is (-32, -32, 43, 43), the reference's
-        #   (-33, -33, 44, 44), one pixel inside on every side.
+        #   (-33, -33, 44, 44), one pixel inside on every side: all its 4
+        #   values differ, so it has no twin; the others have theirs (TWINS).
         ("DirBlurWrapper zoom, length 13, Quality 3", None),
         ("DirBlurWrapper zoom, length -6, Quality 3.5", None),
         ("DirBlur zoom, length 13, Quality 2.7", None),
@@ -8781,11 +8863,138 @@ for _known, _entries in KNOWN.items():
             raise ValueError("KNOWN: no case %r, or it already has a known "
                              "issue" % _name)
         _BY_NAME[_name].update(known=_known, twin=_twin)
+# The passing twins of known differences: a case of a known difference
+# whose compared pixels do not all differ has a twin that passes, named
+# after it with ", bound", which accepts the difference as measured and
+# no more, so that a regression still fails: "outliers" and
+# "outlier_tolerance", the number of pixels past the tolerance (2 % more,
+# fewer than all) and just above their largest difference, or a
+# "tolerance" or a "quality" tolerance (max, mean) just above the largest
+# difference; "quality": None compares a case of few samples equal to the
+# reference at the same Samples (where a flat image would pass the quality
+# check at the measured distances).
+# The note of each known difference gives the measures.
+TWINS = {
+    "DirBlurWrapper zoom, holdout alpha":
+        {"quality": (1e-05, 0.0024)},
+    "DirBlurWrapper zoom, holdout red, samples 3":
+        {"quality": (1e-05, 0.0029)},
+    "DirBlurWrapper zoom, holdout alpha, length 20":
+        {"quality": (1e-05, 0.0088)},
+    "DirBlurWrapper zoom, length 13, Quality 2.7":
+        {"quality": (1e-05, 0.0025)},
+    "DirBlur zoom, length 13, Quality 2.7":
+        {"quality": (0.25, 0.003)},
+    "DirBlurWrapper zoom, length 13, Quality 3":
+        {"quality": (1e-05, 3e-05)},
+    "DirBlurWrapper zoom, length -6, Quality 3.5":
+        {"quality": (0.03, 0.0016)},
+    "DirBlurWrapper radial, length 20, Quality 3":
+        {"quality": (0.26, 0.009)},
+    "DirBlurWrapper zoom, holdout alpha, Quality 3":
+        {"quality": (1e-05, 0.016)},
+    "DirBlurWrapper zoom, alpha not blurred, Quality 3":
+        {"outliers": 244, "outlier_tolerance": 0.023},
+    "DirBlurWrapper zoom, pixeloffset -2, centre between pixels":
+        {"outliers": 3, "outlier_tolerance": 1.8},
+    "DirBlurWrapper zoom, length -6, centre between pixels on its row":
+        {"outliers": 2, "outlier_tolerance": 0.32},
+    "DirBlurWrapper zoom, pixeloffset 1, centre between pixels on its row":
+        {"outliers": 2, "outlier_tolerance": 0.66},
+    "DirBlurWrapper zoom, centre between pixels on its row, past the middle":
+        {"outliers": 2, "outlier_tolerance": 0.34},
+    "DirBlurWrapper radial, centre on a whole pixel":
+        {"quality": (0.6, 0.0032)},
+    "DirBlurWrapper radial, centre on a whole pixel, length 2, PixelAspect 2":
+        {"quality": (0.75, 0.0082)},
+    "DirBlurWrapper radial, centre on a whole pixel, length 30, samples 2":
+        {"quality": (0.5, 0.0027)},
+    "DirBlurWrapper radial, length 20, Quality 2":
+        {"quality": (0.17, 0.0073)},
+    "DirBlur radial, length 20, Quality 2":
+        {"quality": (0.077, 0.0054)},
+    "DirBlurWrapper linear, defaults":
+        {"outliers": 663, "outlier_tolerance": 1.1},
+    "DirBlurWrapper linear, length 0.4":
+        {"outliers": 1011, "outlier_tolerance": 0.032},
+    "DirBlurWrapper linear, alpha not blurred":
+        {"outliers": 1011, "outlier_tolerance": 0.032},
+    "DirBlurWrapper linear, alpha not blurred, length 10, angle 120.3":
+        {"outliers": 1011, "outlier_tolerance": 0.032},
+    "DirBlurWrapper linear, BlurLayer rgba.red":
+        {"outliers": 1011, "outlier_tolerance": 1.1},
+    "DirBlurWrapper linear, BlurLayer alpha":
+        {"outliers": 1011, "outlier_tolerance": 1.1},
+    "DirBlurWrapper linear, BlurLayer none":
+        {"outliers": 1011, "outlier_tolerance": 1.1},
+    "DirBlurWrapper linear, holdout alpha":
+        {"quality": None, "outliers": 663, "outlier_tolerance": 1.1},
+    "DirBlurWrapper linear, UseTarget, Target on Center":
+        {"outliers": 1011, "outlier_tolerance": 1.1},
+    "DirBlur linear, UseTarget, Target on Center, samples 4, Quality 2, PixelAspect 2":
+        {"outliers": 1011, "outlier_tolerance": 1.1},
+    "DirBlurWrapper linear, Quality 2, samples 2":
+        {"quality": (1e-05, 0.0066)},
+    "DirBlurWrapper radial, Quality 3.5, RoD":
+        {"tolerance": 3.2},
+    "DirBlurWrapper zoom, length -5.5, holdout alpha":
+        {"quality": (0.18, 0.011)},
+    "DirBlurWrapper zoom, length -6, holdout alpha, samples 2":
+        {"quality": (0.45, 0.018)},
+    "DirBlurWrapper linear, length -5, UseTarget, Target on Center":
+        {"outliers": 1011, "outlier_tolerance": 1.1},
+    "DirBlurWrapper zoom, pixeloffset -1":
+        {"outliers": 649, "outlier_tolerance": 0.95},
+    "DirBlurWrapper zoom, pixeloffset -5.5":
+        {"outliers": 830, "outlier_tolerance": 4.4},
+    "DirBlurWrapper zoom, holdout green":
+        {"quality": (0.76, 0.0012)},
+    "DirBlurWrapper zoom, holdout blue":
+        {"quality": (0.78, 0.0026)},
+    "DirBlurWrapper linear, BlurLayer rgba.blue":
+        {"outliers": 1011, "outlier_tolerance": 1.1},
+    "DirBlurWrapper zoom, length -5, holdout alpha, pixeloffset -8":
+        {"outliers": 313, "outlier_tolerance": 0.92},
+    "DirBlurWrapper zoom, length -2, holdout alpha, pixeloffset -3":
+        {"outliers": 266, "outlier_tolerance": 2.0},
+    "DirBlurWrapper zoom, length -5, pixeloffset -10":
+        {"outliers": 38, "outlier_tolerance": 0.66},
+    "DirBlurWrapper zoom, length -2, pixeloffset -10":
+        {"outliers": 145, "outlier_tolerance": 3.3},
+    "DirBlurWrapper zoom, PixelAspect 0":
+        {"outliers": 977, "outlier_tolerance": 0.92},
+    "DirBlurWrapper zoom, length -5, PixelAspect 0":
+        {"quality": None, "outliers": 1023, "outlier_tolerance": 0.63},
+    "DirBlurWrapper zoom, holdout alpha, PixelAspect 0":
+        {"outliers": 954, "outlier_tolerance": 1.1},
+    "DirBlurWrapper radial, centre on a pixel, PixelAspect 0":
+        {"quality": None, "outliers": 1023, "outlier_tolerance": 1.1},
+    "DirBlurWrapper linear, PixelAspect 0":
+        {"quality": (0.11, 0.0079)},
+    "DirBlurWrapper zoom, holdout alpha, centre between rows":
+        {"quality": (1e-05, 0.00076)},
+    "DirBlurWrapper zoom, holdout alpha, PixelAspect -1":
+        {"quality": (1e-05, 0.00035)},
+    "DirBlurWrapper zoom, holdout alpha, PixelAspect -0.5":
+        {"quality": (1e-05, 4.2e-05)},
+    "DirBlurWrapper zoom, holdout alpha, pixeloffset -3":
+        {"outliers": 809, "outlier_tolerance": 2.8},
+    "DirBlurWrapper zoom, holdout red, length 6.1, pixeloffset -1, samples 3":
+        {"outliers": 108, "outlier_tolerance": 0.2},
+    "DirBlurWrapper zoom, holdout alpha, centre between pixels":
+        {"outliers": 3, "outlier_tolerance": 0.75},
+    "DirBlurWrapper zoom, holdout alpha, pixeloffset -2, centre between pixels":
+        {"outliers": 3, "outlier_tolerance": 2.1},
+}
+for _name, _bound in TWINS.items():
+    if _name not in _BY_NAME or _BY_NAME[_name]["known"] is None:
+        raise ValueError("TWINS: no case %r of a known difference" % _name)
+    _BY_NAME[_name]["twin"] = _bound
 # The passing twin of each known difference ("<name>, bound"), from its
 # "twin" (None: no twin).
 _MISSING = object()
 _TWIN_KEYS = {"tolerance", "outliers", "outlier_tolerance", "nuke_inf_finite",
-              "frames", "ofx_times"}
+              "frames", "ofx_times", "quality"}
 for _c in list(CASES):
     _twin = _c.pop("twin", _MISSING)
     if _c["known"] is None:
@@ -8804,12 +9013,20 @@ for _c in list(CASES):
             or (_outliers and not (math.isfinite(_bound)
                                    and _bound > _tolerance))
             or not (_tolerance > _c["tolerance"] or _outliers
-                    or _twin.get("nuke_inf_finite") or "ofx_times" in _twin)):
+                    or _twin.get("nuke_inf_finite") or "ofx_times" in _twin
+                    or "quality" in _twin)):
         raise ValueError("case %r: a twin needs a larger tolerance, or "
                          "outliers with a finite outlier_tolerance above "
                          "the tolerance, or nuke_inf_finite, or other "
                          "ofx_times: %r" % (_c["name"], _twin))
-    CASES.append(dict(_c, name=_c["name"] + ", bound", known=None, **_twin))
+    _bound_case = dict(_c, name=_c["name"] + ", bound", known=None)
+    _bound_case.update((k, v) for k, v in _twin.items() if k != "quality")
+    if _twin.get("quality"):  # a larger quality tolerance (max, mean)
+        _bound_case["quality"] = dict(_c["quality"],
+                                      tolerance=_twin["quality"])
+    elif "quality" in _twin:  # compared equal to the reference instead
+        del _bound_case["quality"]
+    CASES.append(_bound_case)
 
 # The short titles of the issues of known differences (xfail reasons).
 ISSUES = {
