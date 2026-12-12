@@ -5839,7 +5839,8 @@ _DB_LAYERS = {
 _DB_KNOBS = {"BlurType": "type", "holdout": "holdout", "BlurLength": "length",
              "BlurAngle": "angle", "UseTarget": "useTarget",
              "Samples": "samples", "PixelAspect": "pixelAspect",
-             "Quality": "quality", "pixeloffset": "pixelOffset", "mix": "mix"}
+             "Quality": "quality", "pixeloffset": "pixelOffset", "mix": "mix",
+             "invert_mask": "maskInvert"}
 _DB_VALUES = {"zoom": "Zoom", "radial": "Radial", "linear": "Linear",
               "rgba.red": "R", "rgba.green": "G", "rgba.blue": "B",
               "rgba.alpha": "A", True: 1, False: 0}
@@ -6060,6 +6061,9 @@ CASES += [
     _db("zoom, mix 0.5, Quality 3",
         dict(_DB_C, BlurLength=6, Quality=3, mix=.5)),
     _db("zoom, mask, Quality 3", dict(_DB_C, BlurLength=6, Quality=3),
+        input=None, nuke_inputs=["hash", "mask"],
+        clips={"Source": "hash", "Mask": "mask"}),
+    _db("zoom, mask inverted", dict(_DB_C, BlurLength=6, invert_mask=True),
         input=None, nuke_inputs=["hash", "mask"],
         clips={"Source": "hash", "Mask": "mask"}),
     _db("zoom, alpha not blurred, Quality 3",
