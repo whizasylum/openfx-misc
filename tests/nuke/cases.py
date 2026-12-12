@@ -4288,8 +4288,9 @@ CASES += [
          (CIMG + "CImgBlur", {"size": [12, 12], "quality": 4,
                               "expandRoD": 0, "filter": "FIR Gaussian", "boundary": "Nearest"}),
          input="ramp", channels="rgba", tolerance=1e-5),
-    # Quality 0 (no reduction) and 2 (box size 7: by 4), and two sizes
-    # (12 and 4: by 3 along x, none along y; Uniform off)
+    # Quality 0 (the strongest reduction, as Quality 1: by 12) and 2 (box
+    # size 7: by 4), and two sizes (12 and 4: by 3 along x, none along y;
+    # Uniform off)
     case("Blur size 12, Quality 0, gaussian",
          ("Blur", {"size": 12, "quality": 0, "filter": "gaussian"}),
          (CIMG + "CImgBlur", {"size": [12, 12], "quality": 0,
@@ -9320,15 +9321,10 @@ KNOWN = {
         ("Blur size 12, Quality 4, triangle", value_twin(0.063)),
         ("Blur size 12, Quality 4, quadratic", value_twin(0.064)),
         ("Blur size 30, default Quality, box", value_twin(0.063)),
-        # Quality 0 (#543): ours never reduces (ceil(size / Quality) has no
-        # value there), as the Quality hint says. The reference reduces the
-        # most at Quality 0: the first version of this PR, which matched
-        # it, reduced the FIR Gaussian and Quadratic until their reduced
-        # kernel was a single pixel, and Box and Triangle as at Quality 1.
-        # Measured: FIR Gaussian size 12 on the ramp (values from -1 to 3):
-        # all 1024 pixels differ, by up to 0.81 (at 31,9, 1.89 for the
-        # reference, 2.70 for ours), a fifth of the range of the values, so
-        # no twin.
+        # Quality 0 (#543): ours is the strongest reduction, the same as
+        # Quality 1 (by 12 at size 12). Measured: FIR Gaussian size 12 on
+        # the ramp (values from -1 to 3): all 1024 pixels differ, by up to
+        # 0.78, a fifth of the range of the values, so no twin.
         ("Blur size 12, Quality 0, gaussian", None),
         # Expand RoD with a reduction (#543). Ours grows the output by the
         # reach of the reduced blur: the reduced pixels whose block meets

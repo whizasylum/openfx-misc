@@ -337,10 +337,12 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 
 #define kParamErodeQuality "quality"
 #define kParamErodeQualityLabel "Quality"
-#define kParamErodeQualityHint "Above a blur width of Quality pixels (twice the size), the blur is computed on the image reduced by the smallest integer factor that makes it no wider than Quality pixels, then enlarged: lower values are faster and give a softer edge."
+// the end of the Quality hint, the same for Blur and ErodeBlur
+#define kParamQualityHintReduction "the blur is computed on the image reduced by the smallest integer factor that makes the blur no larger than Quality pixels, then enlarged by linear interpolation: lower values are faster and give a softer result, and 0 reduces as much as 1. At a reduced render scale, the factor comes from the scaled size."
+#define kParamErodeQualityHint "Above a blur size of Quality pixels (about twice the Size), " kParamQualityHintReduction
 #define kParamErodeQualityDefault 15
 // Blur version 5: the same parameter, for the FIR Gaussian, Box, Triangle and Quadratic filters
-#define kParamBlurQualityHint "With the FIR Gaussian, Box, Triangle and Quadratic filters, above a size of Quality pixels, the blur is computed on the image reduced by the smallest integer factor that makes the size no larger than Quality pixels, then enlarged by linear interpolation: lower values are faster, and give a softer result. At a reduced render scale, the factor comes from the scaled size. 0 never reduces the image. The other filters and the derivatives ignore it."
+#define kParamBlurQualityHint "With the FIR Gaussian, Box, Triangle and Quadratic filters, above a size of Quality pixels, " kParamQualityHintReduction " The other filters and the derivatives ignore it."
 #define kParamBlurQualityDefault 15
 
 #define kParamErodeBlur "blur"
@@ -1519,13 +1521,15 @@ erodeBlurGeometry(double sizeX,
 
 // ErodeBlur version 5 (#490), Blur version 5: the integer factor by which a line is reduced before the blur of
 // the given size (pixels: the FIR Gaussian's size, or the width of Blur's Box, Triangle or Quadratic filter),
-// for the given Quality (1: no reduction). It is the smallest one that makes the blur no larger than Quality
-// pixels on the reduced image: ceil(size / Quality), at least 1. A Quality of 0 or less never reduces.
+// for the given Quality. It is the smallest one that makes the blur no larger than Quality pixels on the
+// reduced image: ceil(size / Quality), at least 1. A Quality of 0 (the strongest reduction) or less reduces
+// as 1 does.
 inline int
 reducedBlurFactor(double size,
                   int quality)
 {
-    if ( quality <= 0 || !(size > quality) ) { // also for NaN
+    quality = (std::max)(quality, 1);
+    if ( !(size > quality) ) { // also for NaN
         return 1;
     }
     const double f = std::ceil(size / quality);
@@ -3182,8 +3186,8 @@ public:
     }
 
     // Blur version 5: true if the blur is done by reducedBlur(), with the Quality: the FIR Gaussian, and the
-    // Box, Triangle and Quadratic filters sampled at the pixels (also with Quality 0, which does not reduce),
-    // without derivatives
+    // Box, Triangle and Quadratic filters sampled at the pixels (even when the factor is 1), without
+    // derivatives
     static bool usesQuality(const CImgBlurParams& params)
     {
         const bool filter = (params.filter == eFilterGaussianFIR) || (params.filter == eFilterBox) ||
@@ -4252,8 +4256,8 @@ CImgBlurPlugin::describeInContext(ImageEffectDescriptor& desc,
             IntParamDescriptor *param = desc.defineIntParam(kParamErodeQuality);
             param->setLabel(kParamErodeQualityLabel);
             param->setHint(kParamErodeQualityHint);
-            param->setRange(1, 1000);
-            param->setDisplayRange(1, 100);
+            param->setRange(0, 1000);
+            param->setDisplayRange(0, 100);
             param->setDefault(kParamErodeQualityDefault);
             if (page) {
                 page->addChild(*param);
