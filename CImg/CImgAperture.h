@@ -27,6 +27,7 @@
 #ifndef CImg_CImgAperture_h
 #define CImg_CImgAperture_h
 
+#include <cfloat> // FLT_MAX
 #include <cmath>
 #include <cassert>
 #include <algorithm>
@@ -379,7 +380,10 @@ boxRowKernel(int Rx,
 
 // In-place direct convolution of all channels of img by the box-row kernel k, times norm. Each
 // box costs one difference of the prefix sums of its row, so a pixel costs one lookup per box.
-// Pixels outside of the image are zero.
+// Pixels outside of the image are zero. The prefix sums leave out the non-finite pixels (NaN or
+// +-inf), which would make every later prefix sum of the row non-finite, and so every box to their
+// right (inf - inf is NaN): a box that holds one is summed pixel by pixel, so that the non-finite
+// value only reaches the pixels whose kernel covers it, as with any direct convolution.
 inline void
 boxRowConvolve(CImg<cimgpix_t>& img,
                const BoxRowKernel& k,
@@ -389,18 +393,27 @@ boxRowConvolve(CImg<cimgpix_t>& img,
     const int W = img.width();
     const int H = img.height();
     CImg<double> prefix(W + 1, H);
+    CImg<int> nonFinite(W + 1, H); // the same prefix counts of the non-finite pixels
     CImg<cimgpix_t> res(W, H);
     for (int c = 0; c < img.spectrum(); ++c) {
         if ( effect.abort() ) {
             return;
         }
-        // prefix(x, y): the sum of the pixels of row y left of x
+        // prefix(x, y): the sum of the finite pixels of row y left of x
         cimg_forY(img, y) {
             double sum = 0.;
+            int count = 0;
             prefix(0, y) = 0.;
+            nonFinite(0, y) = 0;
             for (int x = 0; x < W; ++x) {
-                sum += img(x, y, 0, c);
+                const cimgpix_t v = img(x, y, 0, c);
+                if ( std::isfinite(v) ) {
+                    sum += v;
+                } else {
+                    ++count;
+                }
                 prefix(x + 1, y) = sum;
+                nonFinite(x + 1, y) = count;
             }
         }
         cimg_forXY(res, x, y) {
@@ -411,7 +424,17 @@ boxRowConvolve(CImg<cimgpix_t>& img,
                     continue;
                 }
                 for (const BoxRowKernel::Box& b : k.rows[dy + k.Ry]) {
-                    sum += b.weight * ( prefix( (std::min)(x + b.half + 1, W), yy ) - prefix( (std::max)(x - b.half, 0), yy ) );
+                    const int x1 = (std::max)(x - b.half, 0);
+                    const int x2 = (std::min)(x + b.half + 1, W);
+                    if ( nonFinite(x2, yy) != nonFinite(x1, yy) ) {
+                        double box = 0.;
+                        for (int xx = x1; xx < x2; ++xx) {
+                            box += img(xx, yy, 0, c);
+                        }
+                        sum += b.weight * box;
+                    } else {
+                        sum += b.weight * ( prefix(x2, yy) - prefix(x1, yy) );
+                    }
                 }
             }
             res(x, y) = static_cast<cimgpix_t>(sum * norm);
@@ -470,8 +493,23 @@ discBlur(CImg<cimgpix_t>& img,
     boxRowBlur(img, Rx, Ry, ex, ey, effect);
 }
 
+// Whether img has a pixel that is not finite (NaN or +-inf).
+inline bool
+hasNonFinite(const CImg<cimgpix_t>& img)
+{
+    cimg_for(img, p, cimgpix_t) {
+        if ( !std::isfinite(*p) ) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 // In-place blur of all channels of img by the centered kernel k (of odd sizes), normalized. Pixels
-// outside of the image are zero.
+// outside of the image are zero. An image with non-finite pixels takes the FFT path, which only
+// spreads them over the kernel pixels that are not zero: a direct convolution would also give
+// 0 * inf = NaN at the others.
 inline void
 kernelBlur(CImg<cimgpix_t>& img,
            const CImg<cimgpix_t>& k,
@@ -484,7 +522,7 @@ kernelBlur(CImg<cimgpix_t>& img,
     // the direct convolution costs one tap per pixel and kernel pixel
     const ConvolutionCost cost = convolutionCost( img, static_cast<double>( k.size() ),
                                                   img.width() + k.width() - 1, img.height() + k.height() - 1 );
-    if (cost.direct < cost.fft) {
+    if ( (cost.direct < cost.fft) && !hasNonFinite(img) ) {
         const CImg<cimgpix_t> kn = k / static_cast<cimgpix_t>(sum);
         for (int c = 0; c < img.spectrum() && !effect.abort(); ++c) {
             img.get_shared_channel(c).convolve(kn, 0); // zero boundary conditions, centered kernel
@@ -951,8 +989,26 @@ sourceEdges(const Image& src)
     return (rod.x1 < rod.x2 && rod.y1 < rod.y2) ? rod : src.getBounds();
 }
 
-// The Source image within rect, premultiplied, with the edge pixels of edges repeated outside of
-// it. The pixels that the host did not give are zero.
+// The alpha of an unpremultiplied pixel, as SupportExt's ofxsPremult premultiplies by it and keeps
+// it: an alpha <= 0 or NaN is 0, and an infinite alpha is the largest finite one, FLT_MAX, so that
+// premultiply() never computes 0 * inf.
+inline float
+premultipliedAlpha(float a)
+{
+    return (std::min)( (std::max)(0.f, a), FLT_MAX ); // max(0, NaN) is 0
+}
+
+// The color v premultiplied by the alpha a of premultipliedAlpha(), as ofxsPremult: at alpha 0, a
+// signed zero, as v * 0 gives for a finite v (an infinite color times 0 would be NaN).
+inline float
+premultiply(float v,
+            float a)
+{
+    return (a == 0.f) ? std::copysign(0.f, v) : v * a;
+}
+
+// The Source image within rect, premultiplied (see premultiply()), with the edge pixels of edges
+// repeated outside of it. The pixels that the host did not give are zero.
 inline CImg<cimgpix_t>
 loadPremultiplied(const Image& src,
                   const OfxRectI& rect,
@@ -966,9 +1022,16 @@ loadPremultiplied(const Image& src,
         const OfxPointI p = clampToBounds(rect.x1 + x, rect.y1 + y, edges);
         const float* s = static_cast<const float*>( src.getPixelAddress(p.x, p.y) );
         if (s) {
-            const float a = unpremultiplied ? s[3] : 1.f;
-            for (int c = 0; c < nComps; ++c) {
-                img(x, y, 0, c) = (unpremultiplied && c < 3) ? s[c] * a : s[c];
+            if (unpremultiplied) {
+                const float a = premultipliedAlpha(s[3]);
+                for (int c = 0; c < 3; ++c) {
+                    img(x, y, 0, c) = premultiply(s[c], a);
+                }
+                img(x, y, 0, 3) = a;
+            } else {
+                for (int c = 0; c < nComps; ++c) {
+                    img(x, y, 0, c) = s[c];
+                }
             }
         }
     }

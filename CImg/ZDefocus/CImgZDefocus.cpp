@@ -738,7 +738,8 @@ fillHiddenBackground(CImg<cimgpix_t>& result,
 }
 
 // Merge the blurred slice layer (the premultiplied slice color and the slice mask, see
-// setSliceLayer()) over result, at the offset (crop.x1, crop.y1).
+// setSliceLayer()) over result, at the offset (crop.x1, crop.y1). Where the slice is opaque, it
+// hides result, even a NaN or infinite value there (0 times it would be NaN).
 void
 mergeOver(CImg<cimgpix_t>& result,
           const CImg<cimgpix_t>& layer,
@@ -748,12 +749,13 @@ mergeOver(CImg<cimgpix_t>& result,
     cimg_forXY(layer, x, y) {
         // clamp the mask: it may have small negative values (ringing) after the FFT
         const float a = (std::max)( 0.f, (std::min)(1.f, layer(x, y, 0, ch.mask())) );
+        const float behind = 1.f - a; // the part of result that the slice does not hide
         for (int c = 0; c < ch.nComps; ++c) {
             float& r = result(crop.x1 + x, crop.y1 + y, 0, c);
-            r = layer(x, y, 0, c) + (1.f - a) * r;
+            r = ( (behind == 0.f) && !std::isfinite(r) ) ? layer(x, y, 0, c) : layer(x, y, 0, c) + behind * r;
         }
         float& coverage = result(crop.x1 + x, crop.y1 + y, 0, ch.nComps);
-        coverage = a + (1.f - a) * coverage;
+        coverage = a + behind * coverage;
     }
 }
 

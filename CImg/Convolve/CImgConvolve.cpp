@@ -66,7 +66,9 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 // version 1.0: initial version; in the general context, Output has the components of Source (with an RGB
 //              Source and an RGBA Filter, Natron gave an RGBA Output, and the render failed) (issue #251)
 //              Unreleased, so changed in place: the default Filter Channel is Alpha (a single kernel
-//              for all channels), not RGBA
+//              for all channels), not RGBA; a NaN or infinite Source pixel, or one too large for the
+//              FFT, only reaches the pixels whose kernel weight for it is not zero, instead of the
+//              whole image
 // #271, in the current minor versions: a Fringe checkbox on the mask of the plug-ins with a Mask input
 //      (off by default) applies the effect only at the edge of the mask
 // #271, in the current minor versions: an Invert checkbox next to (Un)premult, where there is one
