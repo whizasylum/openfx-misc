@@ -3027,6 +3027,16 @@ tests=(
     # 0.870 (it was 0.824 and 0.857: no left part, and only half the source on part of the right)
     "TransformMasked mix 0.5|net.sf.openfx.TransformMaskedPlugin|general|*|mean=0.870,0.870,0.870,0.870+tol=0.005||-i Source=solid:1,1,1,1 -i Mask=none translate=200,0 mix=0.5"
     "CornerPinMasked mix 0.5|net.sf.openfx.CornerPinMaskedPlugin|general|*|mean=0.870,0.870,0.870,0.870+tol=0.005||-i Source=solid:1,1,1,1 -i Mask=none to1=200,0 to2=920,0 to3=920,576 to4=200,576 mix=0.5"
+    # #573: TransformMasked 2 weights the transformed image by mask x Mix clamped to [0, 1], at every Mix; version 1
+    # by mask x Mix, Mix clamped to [0, 1]. Translated by 200, the transformed image covers 0.740 of the project (0
+    # elsewhere) over the source 1: a weight w gives a mean of 1 - 0.260 w (mask 2: w = 1 in version 2, 2 in version
+    # 1; mask -1: 0 and -1; mask 0.5 at Mix 1.5: 0.75 and 0.5)
+    "TransformMasked mask 2|net.sf.openfx.TransformMaskedPlugin|general|float|mean=0.740,0.740,0.740,0.740+tol=0.005||-i Source=solid:1,1,1,1 -i Mask=solid:2,2,2,2 translate=200,0 --frames 0"
+    "TransformMasked 1 mask 2|net.sf.openfx.TransformMaskedPlugin|general|float|mean=0.479,0.479,0.479,0.479+tol=0.005||-m 1 -i Source=solid:1,1,1,1 -i Mask=solid:2,2,2,2 translate=200,0 --frames 0"
+    "TransformMasked mask -1|net.sf.openfx.TransformMaskedPlugin|general|float|mean=1,1,1,1+tol=0.005||-i Source=solid:1,1,1,1 -i Mask=solid:-1,-1,-1,-1 translate=200,0 --frames 0"
+    "TransformMasked 1 mask -1|net.sf.openfx.TransformMaskedPlugin|general|float|mean=1.260,1.260,1.260,1.260+tol=0.005||-m 1 -i Source=solid:1,1,1,1 -i Mask=solid:-1,-1,-1,-1 translate=200,0 --frames 0"
+    "TransformMasked mask 0.5 mix 1.5|net.sf.openfx.TransformMaskedPlugin|general|float|mean=0.805,0.805,0.805,0.805+tol=0.005||-i Source=solid:1,1,1,1 -i Mask=solid:0.5,0.5,0.5,0.5 translate=200,0 mix=1.5 --frames 0"
+    "TransformMasked 1 mask 0.5 mix 1.5|net.sf.openfx.TransformMaskedPlugin|general|float|mean=0.870,0.870,0.870,0.870+tol=0.005||-m 1 -i Source=solid:1,1,1,1 -i Mask=solid:0.5,0.5,0.5,0.5 translate=200,0 mix=1.5 --frames 0"
     # SupportExt#184: DirBlur with Motion Blur 0 rendered 0.999 of the transform (a 337.16 pixel
     # translation instead of 337.5 here). The mean of the shifted ramp on the window is 162.5/720
     # (it was 0.226291)

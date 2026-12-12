@@ -43,6 +43,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 
 #define kPluginMaskedDescription "Translate / Rotate / Scale a 2D image, with optional masking.\n" \
     "With Black outside unchecked, the edge pixels are repeated, and (in version 2) Extend Edges also fills the source's area with them.\n" \
+    "In version 2, the transformed image is weighted by the mask times Mix, clamped to [0, 1]: a mask above 1 or below 0 counts as 1 or 0 at Mix 1, and a Mix above 1 multiplies the mask. Version 1 weights it by the mask times Mix clamped to [0, 1], without clamping the product.\n" \
     "This plugin concatenates transforms upstream."
 #define kPluginIdentifier "net.sf.openfx.TransformPlugin"
 #define kPluginMaskedIdentifier "net.sf.openfx.TransformMaskedPlugin"
@@ -100,6 +101,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 #define kPluginVersionMajor 2 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
 #define kPluginVersionMinor 0 // Increment this when you have fixed a bug or made it faster.
 #define kPluginVersionMinorV1 1 // the minor version of the obsolete version 1 of Transform and TransformMasked
+#define kPluginVersionMajorClamp 2 // the first major of Transform and TransformMasked with the new Clamp and mask weight
 #define kPluginDirBlurVersionMajor 1 // DirBlur
 #define kPluginDirBlurVersionMinor 1
 // 2.0 (Transform, TransformMasked): Downscale Filtering defaults to Exact, and the Extend Edges checkbox, both
@@ -115,6 +117,10 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //      Extend Edges renders as Black Outside off does, over the wider region: the filters clamp their taps to
 //      the source's edge, so beyond each edge its edge pixels repeat and beyond each corner a wedge takes the
 //      corner pixel's colour (SupportExt#380).
+// 2.0 (TransformMasked): where a mask is applied, the transformed image is weighted by the mask times Mix, clamped
+//      to [0, 1], at every Mix (#573, SupportExt#369): a mask above 1 or below 0 no longer extrapolates the
+//      transform, and a Mix above 1 multiplies the mask. Without a mask, Mix is clamped to [0, 1], as in version 1.
+//      Version 1 keeps the weights of Natron 2.5.0: the mask, unclamped, times Mix clamped to [0, 1].
 // 1.1 (Transform, TransformMasked, DirBlur): the Lanczos4, Lanczos6 and Sinc4 filters (appended options) and the
 //      Downscale Filtering choice (after Black Outside): Supersampling, Exact, Feline, Rows and None
 //      (issue #270, SupportExt#280, SupportExt#332, SupportExt#349).
@@ -140,9 +146,13 @@ class TransformPlugin
 {
 public:
     /** @brief ctor */
+    // maskClamp and mixClamp: the weight of the transformed image where a mask is applied, and what a Mix outside
+    // [0, 1] does (ofxsMaskMix.h), by the plug-in's version
     TransformPlugin(OfxImageEffectHandle handle,
                     bool masked,
-                    bool isDirBlur)
+                    bool isDirBlur,
+                    MaskClampEnum maskClamp = MaskClampEnum::eMaskClampNone,
+                    MixClampEnum mixClamp = MixClampEnum::eMixClamp)
         : Transform3x3Plugin(handle, masked, isDirBlur ? eTransform3x3ParamsTypeDirBlur : eTransform3x3ParamsTypeMotionBlur)
         , _translate(NULL)
         , _rotate(NULL)
@@ -156,6 +166,8 @@ public:
         , _interactive(NULL)
         , _srcClipChanged(NULL)
     {
+        setMaskClamp(maskClamp);
+        setMixClamp(mixClamp);
         // NON-GENERIC
         if (isDirBlur) {
             _dirBlurAmount = fetchDoubleParam(kParamTransform3x3DirBlurAmount);
@@ -584,7 +596,11 @@ ImageEffect*
 TransformMaskedPluginFactory<majorVersion>::createInstance(OfxImageEffectHandle handle,
                                                            ContextEnum /*context*/)
 {
-    return new TransformPlugin(handle, true, false);
+    // version 2 weights the transformed image by the mask times Mix, clamped to [0, 1], at every Mix (#573); version 1
+    // keeps the weights of Natron 2.5.0 (the raw mask times Mix, Mix clamped to [0, 1])
+    return new TransformPlugin(handle, true, false,
+                               ofxsMaskClampFromMajor(majorVersion, kPluginVersionMajorClamp),
+                               (majorVersion >= kPluginVersionMajorClamp) ? MixClampEnum::eMixClampWeight : MixClampEnum::eMixClamp);
 }
 
 mDeclarePluginFactory(DirBlurPluginFactory, {ofxsThreadSuiteCheck();}, {});

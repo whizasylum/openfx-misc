@@ -931,6 +931,20 @@ IMAGES["hash_alpha_ramp"] = {
 # "hash" beyond the format on every side (a Source larger than the format).
 IMAGES["hash_big"] = dict(IMAGES["hash"], box=(-5, -3, WIDTH + 5, HEIGHT + 3))
 
+
+def _mask_wide(x, y):
+    del y  # along x
+    return (-1. + 4. * x / (WIDTH - 1.),) * 4
+
+
+# A mask from -1 (x = 0) to 3 (the last column), RGB the same: at Mix 0.5,
+# mask x Mix is still outside [0, 1] on both sides.
+IMAGES["mask_wide"] = {
+    "nuke": ("-1 + 4 * x / %d" % (WIDTH - 1),) * 4,
+    "py": _mask_wide,
+}
+
+
 # The inverse of the reference's sRGB and rec709 curves (Colorspace input
 # sRGB or rec709), in Python and as a Nuke expression of v.
 def _from_srgb(v):
@@ -3420,6 +3434,21 @@ CASES += [
          nuke_inputs=["checker", "mask"],
          clips={"Source": "checker", "Mask": "mask"}, region=(9, 9, 23, 23),
          channels="rgba", tolerance=1e-3),
+]
+# Version 2 weights the transformed image by mask x Mix clamped to [0, 1], at
+# every Mix (#573): a mask from -1 to 3 transforms nothing where mask x Mix
+# is 0 or less, and fully where it is 1 or more.
+for _mix in (1, .5, 1.5):
+    CASES.append(case(
+        "TransformMasked translate 3,-2 on a mask -1 to 3, mix %g" % _mix,
+        ("TransformMasked", dict(MASKED, translate=[3, -2], filter="impulse",
+                                 mix=_mix)),
+        (ofx_id("TransformMaskedPlugin"), {"translate": [cx(3), -2],
+                                           "filter": "Impulse",
+                                           "mix": _mix}),
+        nuke_inputs=["checker", "mask_wide"],
+        clips={"Source": "checker", "Mask": "mask_wide"}, channels="rgba"))
+CASES += [
     # the channels that are not transformed are the source's (#271)
     case("TransformMasked translate 3,-2, channels rgb",
          ("TransformMasked", {"translate": [3, -2], "filter": "impulse",
