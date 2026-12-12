@@ -4651,6 +4651,26 @@ CASES += [
          **dict(_VB_BLOCK, nuke_inputs=["vb_rand"],
                 clips={"Source": "vb_rand", "UV": "vb_rand"},
                 region=(6, 6, WIDTH - 6, HEIGHT - 6))),
+    # V Channel: vectors along x only (V Channel 0; in the reference, a
+    # forward.v of 0)
+    case("VectorBlur2 uv = forward, vectors along x, vb_rand",
+         ("VectorBlur2", {"scale": 1, "blur_type": "uniform"}),
+         (VECTORBLUR, {"motionAmount": [1, 1], "blurType": "Uniform",
+                       "channelV": 4}),
+         nuke_post=_vb_forward_expr("vb_rand", "r", "0"),
+         **dict(_VB_BLOCK, nuke_inputs=["vb_rand"],
+                clips={"Source": "vb_rand", "UV": "vb_rand"},
+                region=(6, 6, WIDTH - 6, HEIGHT - 6))),
+    # V Channel from another channel of the UV input: B (vb_rand's blue, in
+    # [0, 1]; in the reference, a forward.v of b)
+    case("VectorBlur2 uv = forward, V Channel blue, vb_rand",
+         ("VectorBlur2", {"scale": 1, "blur_type": "uniform"}),
+         (VECTORBLUR, {"motionAmount": [1, 1], "blurType": "Uniform",
+                       "channelV": 2}),
+         nuke_post=_vb_forward_expr("vb_rand", "r", "b"),
+         **dict(_VB_BLOCK, nuke_inputs=["vb_rand"],
+                clips={"Source": "vb_rand", "UV": "vb_rand"},
+                region=(6, 6, WIDTH - 6, HEIGHT - 6))),
 ] + [
     # the alpha (uv alpha): every pixel of alpha above 0 moves along its
     # vector (plus uv_offset) divided by its alpha, above 1 too, and a pixel
