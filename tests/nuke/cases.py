@@ -4736,9 +4736,9 @@ CASES += [
          (ofx_id("Retime"), {"speed": 2., "filter": "Nearest",
                              "shutter": 2.}),
          frames=[2, 5, 9], **TIME),
-    case("FrameBlend defaults", ("FrameBlend", {}),
-         (ofx_id("FrameBlend"), {}), frames=[10], **TIME),
-    case("FrameBlend 6 frames (FrameBlend defaults)",
+    # FrameBlend's defaults: ours blends 6 frames (Frame Range -5 to 0, kept
+    # by design, #624), the reference's 5, so the reference is set to ours
+    case("FrameBlend defaults",
          ("FrameBlend", {"numframes": 6}), (ofx_id("FrameBlend"), {}),
          frames=[10], **TIME),
     # Nuke's knob defaults (knobdefaults.py) are shutteroffset start and
@@ -5793,10 +5793,6 @@ KNOWN = {
         # frames.
         ("TimeWarp (menu) outside the input range",
          {"frames": [0, 25], "ofx_times": [-3, 30]})],
-    # FrameBlend blends 6 frames by default, the reference 5: all 1024
-    # compared pixels differ, by 0.5 on an input whose value is the frame
-    # number (up to 8 here), so the twin bounds the value only
-    310: [("FrameBlend defaults", value_twin(0.51))],
 }
 _BY_NAME = {_c["name"]: _c for _c in CASES}
 for _known, _entries in KNOWN.items():
@@ -5867,7 +5863,6 @@ ISSUES = {
     307: 'FrameHold: First Frame defaults to 0; no Set to Current F...',
     308: 'FrameRange: frames outside the range are black by default',
     309: 'Retime: output range ignores the speed; no Box filter; No...',
-    310: 'FrameBlend: blends 6 frames by default',
     311: 'Anaglyph, MixViews, SideBySide, JoinViews: limited to the...',
     316: 'ConvolveCImg: per-channel kernels by default',
     317: 'Compatibility tests that cannot be automated yet',
