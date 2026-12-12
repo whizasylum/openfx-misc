@@ -152,7 +152,7 @@ enum FilterEnum
 #define kParamTimingLabel "Timing"
 #define kParamTimingHint "How the input frame shown at each time is given."
 #define kParamTimingOptionSpeed "Speed", "The input is played at Speed, from its first frame (see Speed, Reverse input and the Warp curve).", "speed"
-#define kParamTimingOptionFrame "Input frame", "The Input frame parameter gives the input frame shown at each time: edit its curve to draw the timing as input frames against time. If Input frame was never set, it is keyed to play the input at its own timing (keys at its first and last frames). Speed, Reverse input, the Warp curve, Duration, Before and After are not used, and the output frame range is the input frame range.", "frame"
+#define kParamTimingOptionFrame "Input frame", "The Input frame parameter gives the input frame shown at each time: edit its curve to draw the timing as input frames against time. The first time Timing is set to Input frame, Input frame is keyed to play the input at its own timing (keys at its first and last frames), unless it was already set. Speed, Reverse input, the Warp curve, Duration, Before and After are not used, and the output frame range is the input frame range.", "frame"
 enum TimingEnum
 {
     eTimingSpeed = 0,
@@ -161,8 +161,12 @@ enum TimingEnum
 
 #define kParamLookup "lookup"
 #define kParamLookupLabel "Input frame"
-#define kParamLookupHint "The input frame shown at the current time, when Timing is Input frame; it may be fractional. The output frame reads from this value to Shutter input frames after it, through Filter. It is read from the input as it is, also outside the input frame range (Before and After are not used). When Timing is set to Input frame and this parameter was never set (no keys, value 0), it gets a key at the first and at the last frame of the input (of the project if the input has a single frame, no bounded frame range, or is disconnected), each with that frame as its value: the input plays at its own timing between them. Beyond the keys, the host's curve extrapolation applies (e.g. constant: the first or last frame). A script that sets both should set Input frame before Timing, so that its own value or keys are kept."
+#define kParamLookupHint "The input frame shown at the current time, when Timing is Input frame; it may be fractional. The output frame reads from this value to Shutter input frames after it, through Filter. It is read from the input as it is, also outside the input frame range (Before and After are not used). The first time Timing is set to Input frame and there is a frame range to play, if this parameter was never set (by the user, a script, or an earlier switch: a reset to its default counts as set), it gets a key at the first and at the last frame of the input (of the project if the input has a single frame, no bounded frame range, or is disconnected), each with that frame as its value: the input plays at its own timing between them. Once keyed or set, a change of Timing keeps it as it is, even at 0 without keys. Beyond the keys, the host's curve extrapolation applies (e.g. constant: the first or last frame). A script that sets both should set Input frame before Timing, so that its own value or keys are kept."
 #define kParamLookupDefault 0.
+
+// version 2 only, secret: set once Input frame was keyed by the first switch of Timing to Input frame, or set
+// by the user, so that a later switch never overwrites it (a value of 0 without keys included)
+#define kParamLookupInitialised "lookupInitialised"
 
 #define kParamBeforeHint "What to read when the source frame (computed from the retiming parameters) is before the first frame of the input clip. This refers to source frames: when the input is played backwards, it applies at the end of the output."
 #define kParamAfterHint "What to read when the source frame (computed from the retiming parameters) is after the last frame of the input clip. This refers to source frames: when the input is played backwards, it applies at the start of the output."
@@ -256,6 +260,7 @@ private:
     DoubleParam  *_shutter; /**< @brief version 2 only. */
     ChoiceParam  *_timing; /**< @brief version 2 only, filter or general context. */
     DoubleParam  *_lookup; /**< @brief version 2 only, filter or general context. */
+    BooleanParam *_lookupInitialised; /**< @brief version 2 only, filter or general context. */
     const unsigned _majorVersion; /**< @brief Nearest rounding, time domain (see kVersionFrameIntervals) */
 
 public:
@@ -277,6 +282,7 @@ public:
         , _shutter(NULL)
         , _timing(NULL)
         , _lookup(NULL)
+        , _lookupInitialised(NULL)
         , _majorVersion(majorVersion)
     {
 
@@ -313,7 +319,8 @@ public:
             if (getContext() != eContextRetimer) {
                 _timing = fetchChoiceParam(kParamTiming);
                 _lookup = fetchDoubleParam(kParamLookup);
-                assert(_timing && _lookup);
+                _lookupInitialised = fetchBooleanParam(kParamLookupInitialised);
+                assert(_timing && _lookup && _lookupInitialised);
                 updateTimingEnabled();
             }
         }
@@ -701,18 +708,27 @@ isBoundedRange(const OfxRangeD &range)
     return (range.max > range.min) && (range.min > kOfxFlagInfiniteMin) && (range.max < kOfxFlagInfiniteMax);
 }
 
-// Timing set to Input frame on an Input frame that was never set (no keys, the default value): key it to the
-// identity over the input frame range, or the project's (the timeline bounds) if the input has a single frame, no
-// bounded frame range (kOfxFlagInfiniteMin/Max, e.g. a generator, or not finite) or is disconnected, as the
-// reference's menu node keys its lookup when it is created. OFX has no API for the
-// interpolation or the extrapolation of keys: between the keys, the hosts tested interpolate the identity
-// (hostDemo: linear; Natron: Smooth, which is linear with two keys on a line), and beyond them they hold the
-// first and last keys, where the reference extrapolates the identity.
+// The first switch of Timing to Input frame, on an Input frame that was never set (no keys, the default value): key
+// it to the identity over the input frame range, or the project's (the timeline bounds) if the input has a single
+// frame, no bounded frame range (kOfxFlagInfiniteMin/Max, e.g. a generator, or not finite) or is disconnected, as
+// the reference's menu node keys its lookup when it is created. OFX has no API for the interpolation or the
+// extrapolation of keys: between the keys, the hosts tested interpolate the identity (hostDemo: linear; Natron:
+// Smooth, which is linear with two keys on a line), and beyond them they hold the first and last keys, where the
+// reference extrapolates the identity.
+// lookupInitialised is set once Input frame is keyed, or found set (keys or a value other than 0: a project saved
+// before the flag, or a value given by a script), so that a later switch never keys it again, even if it was
+// since set to 0 without keys. With nothing to play (no bounded range), it stays unset: nothing was written.
 void
 RetimePlugin::keyLookupToInputRange()
 {
+    assert(_lookup && _lookupInitialised); // version 2, filter or general context (isFrameTiming())
+    if ( _lookupInitialised->getValue() ) {
+        return; // keyed by an earlier switch, or set by the user: keep it
+    }
     if ( (_lookup->getNumKeys() != 0) || (_lookup->getValue() != kParamLookupDefault) ) {
-        return; // set by the user (or a script): keep it
+        _lookupInitialised->setValue(true); // set by the user (or a script): keep it
+
+        return;
     }
     OfxRangeD range = {0., 0.};
     if ( _srcClip && _srcClip->isConnected() ) {
@@ -728,6 +744,7 @@ RetimePlugin::keyLookupToInputRange()
     ParamSet::EditBlock eb(*this, kParamLookupLabel, ParamSet::EditBlock::eBeginNow, ParamSet::EditBlock::eHostErrorsIgnore);
     _lookup->setValueAtTime(range.min, range.min);
     _lookup->setValueAtTime(range.max, range.max);
+    _lookupInitialised->setValue(true);
 }
 
 void
@@ -738,10 +755,17 @@ RetimePlugin::changedParam(const InstanceChangedArgs &args,
         updateShutterEnabled();
     } else if (paramName == kParamTiming) {
         updateTimingEnabled();
-        // only on a user edit: not when a host restores a project, nor in reply to our own changes
+        // only on a user edit, not in reply to our own changes; hosts that restore a project without instance
+        // changes (Natron) do not key on load, and a host that reports a load as a user edit (which the spec
+        // allows) finds the restored Input frame set if it restores it first
         if ( (args.reason == eChangeUserEdit) && isFrameTiming() ) {
             keyLookupToInputRange();
         }
+    } else if ( (paramName == kParamLookup) && (args.reason == eChangeUserEdit) && _lookupInitialised &&
+                !_lookupInitialised->getValue() ) {
+        // a value set by the user or a script (or loaded with a project, on hosts that report loads as user
+        // edits), 0 included, is never keyed by a switch of Timing
+        _lookupInitialised->setValue(true);
     }
 }
 
@@ -1462,6 +1486,16 @@ RetimePluginFactory<majorVersion>::describeInContext(ImageEffectDescriptor &desc
                 param->setDefault(kParamLookupDefault);
                 param->setIncrement(1.);
                 param->setAnimates(true);
+                if (page) {
+                    page->addChild(*param);
+                }
+            }
+            {
+                BooleanParamDescriptor *param = desc.defineBooleanParam(kParamLookupInitialised);
+                param->setDefault(false);
+                param->setIsSecretAndDisabled(true); // always secret
+                param->setAnimates(false);
+                param->setEvaluateOnChange(false);
                 if (page) {
                     page->addChild(*param);
                 }
