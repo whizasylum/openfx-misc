@@ -152,6 +152,9 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              with the R'G'B' or RGB color model and R unchecked, the blue channel is denoised (#323)
 //              with an Alpha image, the Noise and Sharpen outputs show the difference if A is checked
 //              (they followed R)
+//              the finest computed level is sharpened too (level 0, or the level of the render scale: the
+//              sharpening depended on the render scale, and the finest level, which has the largest
+//              weight, was not sharpened)
 //              with the B3 spline and an Adaptive Radius of 1, the border read around a tile covers the
 //              adaptive window of the coarsest level (it was 15 pixels short, so tiles differed from the full render)
 // #271, in the current minor versions: a Fringe checkbox on the mask (off by default) applies the
@@ -1550,10 +1553,9 @@ sharpenWeight(double sharpen_amount,
 }
 
 // Stage 4, shrinkage, and stage 6, reconstruction, for one detail coefficient detail[i]: soft
-// thresholding (shrinkage towards 0 by thold, partially if denoise_amount is below 1), then, if
-// `result` is not NULL, the shrunk coefficient plus beta times the strictly thresholded one (the
-// sharpening) is added to the result. The finest level (level 0) has no `result`: its coefficients are
-// shrunk in place, in the image that collects the result.
+// thresholding (towards 0 by thold, partially if denoise_amount is below 1), then the shrunk coefficient
+// plus beta times the strictly thresholded one (the sharpening) is added to `result`. The finest computed
+// level has no `result`: its coefficients are shrunk and sharpened in place, in the image of the result.
 static inline void
 shrinkAndAddDetail(float* detail,
                    float* result,
@@ -1575,9 +1577,12 @@ shrinkAndAddDetail(float* detail,
         detail[i] *= 1. - denoise_amount;
         fimg_denoised = 0.;
     }
-    // add the denoised band to the final image
+    // add the denoised band to the final image, and its sharpening
     if (result) { // if (hpass != 0)
         result[i] += detail[i] + beta * fimg_denoised;
+    } else {
+        // the finest computed level is shrunk and sharpened in place, in the final image
+        detail[i] += beta * fimg_denoised;
     }
 }
 
@@ -2380,7 +2385,7 @@ DenoiseSharpenPlugin::addLowPass(float* fimg_0,
 //    variance of the coefficients, over the whole image or in a window around each pixel (adaptive);
 // 3. the coefficients are soft-thresholded with the BayesShrink threshold (bayesShrinkThreshold()), and
 //    added to fimg[0] with their sharpening (shrinkAndAddDetail(), sharpenWeight()); at level 0, fimg[0]
-//    is the detail image itself, shrunk in place;
+//    is the detail image itself, shrunk and sharpened in place;
 // 4. the smoothed image becomes the current image of the next level.
 // Finally, the smoothed image of the last level is added to fimg[0] (addLowPass()).
 void
@@ -2442,7 +2447,7 @@ DenoiseSharpenPlugin::wavelet_denoise(float *fimg[4], //!< fimg[0] is the channe
         //printf("width=%u level=%u stdev=%g sigma_n_i=%g\n", iwidth, lev, std::sqrt(sumsq / size), std::sqrt(sigma_n_i_sq));
 
         const double beta = sharpenWeight(sharpen_amount, level, sharpen_radius);
-        // the finest level is shrunk in place, in fimg[0]
+        // the finest computed level is shrunk and sharpened in place, in fimg[0]
         float* result = hpass ? fimg[0] : NULL;
 
         if (adaptiveRadius <= 0) {

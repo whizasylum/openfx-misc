@@ -2957,6 +2957,8 @@ sharpen size 0|float|nonconst+notidentity|$_ds_lock sharpenAmount=1 sharpenSize=
 output noise|byte short|nonconst+notidentity|$_ds_lock outputMode=1
 output noise|float|nonconst+notidentity+mean=-0.000745,-0.000637,-0.000657,0+tol=0.0001|$_ds_lock outputMode=1
 output sharpen|float|nonconst+notidentity|$_ds_lock outputMode=2 sharpenAmount=3
+output sharpen no denoise|float|nonconst+notidentity+max=0.201,0.185,0.168,0+tol=0.005|analysisLock=1 outputMode=2 sharpenAmount=1
+output sharpen no denoise scale 0.5|float|nonconst+notidentity+max=0.133,0.123,0.111,0+tol=0.005|analysisLock=1 outputMode=2 sharpenAmount=1 --scale 0.5
 alpha|float|nonconst+notidentity|$_ds_lock NatronOfxParamProcessA=1 alphaNoiseLevelHigh=0.03 alphaNoiseLevelMedium=0.01
 amounts and gains|float|nonconst+notidentity|$_ds_lock denoiseAmount=0.6 ylrAmount=0.5 cbagGain=2 noiseLevelGain=1.2 enableFreqMedium=0 gainFreqHigh=1.5
 mask mix premult|float|nonconst+notidentity|$_ds_lock -i Mask=file:dsnoise.pfm+dsmask.alpha.pfm mix=0.7 maskInvert=1 premult=1
