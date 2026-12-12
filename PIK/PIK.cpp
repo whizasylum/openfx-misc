@@ -180,6 +180,8 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              weights are kept in [-1.3e269,1.3e269], and the colour parameters in the float
 //              range. A NaN Pick colour component is 0 (it picked Blue). The output for finite
 //              inputs is unchanged where its computation did not overflow.
+// versions 1.1 and 2.0: the opaque alpha of the Source and Clean Plate outputs of an RGB input, and of the
+//              Source Alpha, Inside Mask and Outside Mask outputs, is 1 in 16-bit images too (it was 1/65535)
 // versions 1.1 and 2.0: Clean Plate output with C disconnected (and a screen type other than Pick) is not a
 //              pass-through of the disconnected C (which 1.0, in Natron 2.5, was): it is transparent black (issue #328)
 // version 2.0: Luminance Match (with Screen Range), Autolevels (with the Yellow, Cyan and Magenta overrides) and
@@ -1531,7 +1533,7 @@ private:
                     if (comps == 4) {
                         dstPix[3] = finiteSample<PIX, maxValue>(pix[3]);
                     } else {
-                        dstPix[3] = 1.;
+                        dstPix[3] = maxValue;
                     }
                 }
             };
@@ -1543,7 +1545,7 @@ private:
                     dstPix[i] = finiteSample<PIX, maxValue>(pix[ch]);
                 }
                 if (nComponents == 4) {
-                    dstPix[3] = 1.;
+                    dstPix[3] = maxValue;
                 }
             };
         };

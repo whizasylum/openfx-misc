@@ -2977,13 +2977,13 @@ while IFS='|' read -r _name _ctx _d _check _args; do
 done << EOF
 premultiplied|general|short float|mean=0.122,0.0565,0.0505,0.166+tol=0.002|
 source|general|short float||show=0
-source alpha|general|float|mean=0.5,0.5,0.5,1+tol=0.002|show=1
+source alpha|general|short float|mean=0.5,0.5,0.5,1+tol=0.002|show=1
 source alpha RGB Fg|general|float|mean=1,1,1,1|--components rgba,rgb,alpha -i Fg=file:pikfg.pfm#rgb show=1
 clean plate pick|general|short float|mean=0.1,0.25,0.75,1+tol=0.002|show=2 screenType=2 color=0.1,0.25,0.75
 clean plate C disconnected|general|float|mean=0,0,0,0|-i C=none show=2
 screen matte|general|float|mean=0.166,0.166,0.166,1+tol=0.002|show=3 $_pik_clip
-inside mask|general|short float||show=4 $_pik_masks
-outside mask|general|short float||show=5 $_pik_masks
+inside mask|general|short float|mean=0.5,0.5,0.5,1+tol=0.002|show=4 $_pik_masks
+outside mask|general|short float|mean=0.25,0.25,0.25,0.5+tol=0.002|show=5 $_pik_masks
 inside mask disconnected|general|float|mean=0,0,0,0|show=4
 outside mask disconnected|general|float|mean=0,0,0,0|show=5
 combined matte|general|float||show=6 $_pik_masks $_pik_clip
@@ -3012,7 +3012,7 @@ Bg luminance and chroma|general|float||ubl=1 ubc=1
 Bg chroma Rec.2020|general|float||ubc=1 colorspace=1
 PFg|general|float||-i PFg=file:pikbg.pfm
 version 1|general|float||-m 1 $_pik_masks $_pik_clip ubl=1
-RGB Fg|general|short float||--components rgba,rgb,alpha -i Fg=file:pikfg.pfm#rgb show=0
+RGB Fg|general|short float|mean=0.246,0.265,0.675,1+tol=0.002|--components rgba,rgb,alpha -i Fg=file:pikfg.pfm#rgb show=0
 filter context|filter|float||show=9
 EOF
 unset -f _stage_inputs
