@@ -303,8 +303,10 @@ clampPixel(double v)
 
 // Quality q above 1: the pixels a1 <= a < a2 of the image (on one axis) give the pixels *s1 <= i < *s2 of the image q
 // times smaller (pixel i is the box of the pixels q i to q i + q - 1), with h = (q - 1) / 2: from floor((a1 + h) / q)
-// - 1 to floor((a2 + h) / q), the boxes that cover the Source and, where the edge allows it, one box beyond each edge
-// (so that the region of definition of the enlarged image, from q s1 + h to q s2 - h, is the reference's)
+// - 1 to floor((a2 + h) / q), the boxes that cover the Source and, where the edge allows it, one box beyond each edge.
+// The boxes beyond the Source take its edge pixels, so that the bilinear enlargement near the edge reads an image
+// clamped at its edge, and the enlarged image is cut at the centres of the outer boxes (from q s1 + h to
+// q s2 - h), past which the enlargement would only repeat them.
 static void
 shrinkRange(int a1,
             int a2,
@@ -758,7 +760,7 @@ private:
         return ray;
     }
 
-    // Zoom: the sum of the samples of the pixel (x, y) along its ray, into acc, and their divisor.
+    // Zoom: the sum of the samples of the pixel (x, y) along its ray, into acc (their divisor is ray.n).
     // - Pixel Offset: a positive one makes the first samples black (they still count); a negative one adds as
     //   many samples before the pixel (k < 0, on the other side from the centre, or towards it with a negative
     //   Length), which do not change the divisor, so the result may be brighter than the Source.
@@ -766,11 +768,11 @@ private:
     //   walk goes on, until it has the number of samples or is more than one pixel past the centre along the ray
     //   (away from the centre: more than the length from the pixel). The samples that a negative Pixel Offset
     //   adds count towards that number then, and are never left out. The divisor stays ray.n.
-    int zoomWalk(int x,
-                 int y,
-                 const ZoomRay& ray,
-                 int holdout,
-                 Acc* acc) const
+    void zoomWalk(int x,
+                  int y,
+                  const ZoomRay& ray,
+                  int holdout,
+                  Acc* acc) const
     {
         const bool countBefore = (holdout >= 0) && (_s.skip < 0);
         const int wanted = countBefore ? ray.n - _s.skip : ray.n;
@@ -796,8 +798,6 @@ private:
             }
             add(p, acc);
         }
-
-        return ray.n;
     }
 
     // Zoom: the sum of the samples of the pixel (x, y) and their divisor; the pixel at the centre has no
@@ -815,12 +815,14 @@ private:
             return 1;
         }
 
-        return zoomWalk(x, y, ray, holdout, acc);
+        zoomWalk(x, y, ray, holdout, acc);
+
+        return ray.n;
     }
 
     // ---- Radial: the samples on the arc of the pixel around the centre
 
-    // Radial: the polar angle of the vector (vxs, vy) from the centre, x times Pixel Aspect, in (-pi / 2, pi / 2]:
+    // Radial: the polar angle of the vector (vxs, vy) from the centre, x times Pixel Aspect, in [-pi / 2, pi / 2]:
     // the arc tangent of vy / vxs, up or down on the vertical line through the centre (0 at the centre). Left of
     // the centre the distance is taken negative instead (radial()).
     static double radialStartAngle(double vxs,
@@ -1113,10 +1115,10 @@ private:
     // the settings of the blur at the render scale renderScale, for a Source of pixel aspect ratio par, and their
     // stages
     DirBlur2Settings blurSettings(double time, const OfxPointD& renderScale, double par) const;
-    void sampleSettings(double time, double renderScale, double q, DirBlur2Settings* s) const;
-    void linearGeometry(double time, double par, DirBlur2Settings* s) const;
-    void centreGeometry(double time, const OfxPointD& renderScale, double par, double q, DirBlur2Settings* s) const;
-    void zoomOptions(double time, double renderScale, DirBlur2Settings* s) const;
+    void sampleSettings(double time, double renderScale, double q, DirBlur2Settings& s) const;
+    void linearGeometry(double time, double par, DirBlur2Settings& s) const;
+    void centreGeometry(double time, const OfxPointD& renderScale, double par, double q, DirBlur2Settings& s) const;
+    void zoomOptions(double time, double renderScale, DirBlur2Settings& s) const;
 
     void updateEnabled()
     {
@@ -1406,8 +1408,10 @@ DirBlur2Plugin::setupAndProcess(DirBlur2ProcessorBase &processor,
 } // DirBlur2Plugin::setupAndProcess
 
 // The settings of the blur, shared by all pixels, in pixels of the image being rendered (Quality times smaller
-// when it is above 1): the samples (sampleSettings()), then the geometry of the type (linearGeometry() for Linear,
-// centreGeometry() for Zoom and Radial), then the options of Zoom (zoomOptions()) and of Radial
+// when it is above 1): the type, then the samples (sampleSettings(), which reads the type), then the geometry of
+// the type (linearGeometry() for Linear, centreGeometry() for Zoom and Radial), then the options of Zoom
+// (zoomOptions()) and of Radial. Each stage writes its own fields of the settings, except that linearGeometry()
+// resets the sample count when there is no direction.
 DirBlur2Settings
 DirBlur2Plugin::blurSettings(double time,
                              const OfxPointD& renderScale,
@@ -1419,14 +1423,14 @@ DirBlur2Plugin::blurSettings(double time,
     const double q = shrinkFactor(time);
 
     s.type = (TypeEnum)_type->getValueAtTime(time);
-    sampleSettings(time, renderScale.x, q, &s);
+    sampleSettings(time, renderScale.x, q, s);
     if (s.type == eTypeLinear) {
-        linearGeometry(time, par, &s);
+        linearGeometry(time, par, s);
     } else {
-        centreGeometry(time, renderScale, par, q, &s);
+        centreGeometry(time, renderScale, par, q, s);
     }
     if (s.type == eTypeZoom) {
-        zoomOptions(time, renderScale.x, &s);
+        zoomOptions(time, renderScale.x, s);
     }
     s.theta = length; // Radial: an angle does not depend on the render scale
     s.turn = negative ? -1. : 1.;
@@ -1434,25 +1438,25 @@ DirBlur2Plugin::blurSettings(double time,
     return s;
 }
 
-// Samples, Pixel Aspect, and for Linear and Zoom the length in pixels of the image being rendered (at the render
-// scale renderScale, divided by Quality q) and the number of samples of a pixel; above kMaxSamples, they are
-// spread over the length
+// Samples, Pixel Aspect, and for Linear and Zoom (s.type) the length in pixels of the image being rendered (at
+// the render scale renderScale, divided by Quality q) and the number of samples of a pixel; above kMaxSamples,
+// they are spread over the length
 void
 DirBlur2Plugin::sampleSettings(double time,
                                double renderScale,
                                double q,
-                               DirBlur2Settings* s) const
+                               DirBlur2Settings& s) const
 {
     const double pa = pixelAspect(time);
     const double lengthPixels = absLength(time) * renderScale / q;
 
-    s->samples = samples(time);
-    s->pixelAspect = pa;
-    s->pixelAspectSize = std::fabs(pa);
-    s->nLinear = clampSamples( sampleCount(lengthPixels, s->samples, s->type == eTypeZoom) );
-    s->length = lengthPixels;
-    if ( (s->type != eTypeRadial) && (lengthPixels * s->samples > kMaxSamples) ) {
-        s->spread = lengthPixels / kMaxSamples;
+    s.samples = samples(time);
+    s.pixelAspect = pa;
+    s.pixelAspectSize = std::fabs(pa);
+    s.nLinear = clampSamples( sampleCount(lengthPixels, s.samples, s.type == eTypeZoom) );
+    s.length = lengthPixels;
+    if ( (s.type != eTypeRadial) && (lengthPixels * s.samples > kMaxSamples) ) {
+        s.spread = lengthPixels / kMaxSamples;
     }
 }
 
@@ -1462,16 +1466,16 @@ DirBlur2Plugin::sampleSettings(double time,
 void
 DirBlur2Plugin::linearGeometry(double time,
                                double par,
-                               DirBlur2Settings* s) const
+                               DirBlur2Settings& s) const
 {
     double dx = 0., dy = 0.;
 
     if ( !linearDirection(time, par, &dx, &dy) ) {
-        s->nLinear = 1;
-        s->spread = 0.;
+        s.nLinear = 1;
+        s.spread = 0.;
     }
-    s->dx = dx / s->pixelAspect;
-    s->dy = dy;
+    s.dx = dx / pixelAspect(time);
+    s.dy = dy;
 }
 
 // Zoom, Radial: the centre, divided by Quality q (in the image q times smaller, pixel i covers q i to q i + q), at
@@ -1482,15 +1486,15 @@ DirBlur2Plugin::centreGeometry(double time,
                                const OfxPointD& renderScale,
                                double par,
                                double q,
-                               DirBlur2Settings* s) const
+                               DirBlur2Settings& s) const
 {
     const OfxPointD center = _center->getValueAtTime(time);
     // from the bottom left corner of pixel (0, 0)
     const double cx = center.x * renderScale.x / par;
     const double cy = center.y * renderScale.y;
 
-    s->zcx = cx / q - 0.5;
-    s->zcy = cy / q - 0.5;
+    s.zcx = cx / q - 0.5;
+    s.zcy = cy / q - 0.5;
 }
 
 // Zoom: the way (towards the centre, away from it with a negative Length), Pixel Offset (the first samples that
@@ -1499,12 +1503,12 @@ DirBlur2Plugin::centreGeometry(double time,
 void
 DirBlur2Plugin::zoomOptions(double time,
                             double renderScale,
-                            DirBlur2Settings* s) const
+                            DirBlur2Settings& s) const
 {
-    s->outward = _length->getValueAtTime(time) < 0.;
+    s.outward = _length->getValueAtTime(time) < 0.;
     if (absLength(time) > 0.) {
-        s->skip = pixelOffsetSamples(time, renderScale);
-        s->holdout = (HoldoutEnum)_holdout->getValueAtTime(time);
+        s.skip = pixelOffsetSamples(time, renderScale);
+        s.holdout = (HoldoutEnum)_holdout->getValueAtTime(time);
     }
 }
 
