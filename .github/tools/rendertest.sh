@@ -5,7 +5,13 @@
 # Linux, macOS and Windows (MSYS2, e.g. UCRT64, with its python and a hostDemo from
 # -DOFX_BUILD_HOSTDEMO=ON, which needs its expat). The checks need python3.
 #
-# Usage (from the top of the source tree): .github/tools/rendertest.sh DIR...
+# Usage (from the top of the source tree): .github/tools/rendertest.sh [-j N] DIR...
+# -j N (or RENDERTEST_JOBS=N; -j wins): run the test cases N at a time (default 1: one at a time, in
+# this shell, as always). With N > 1, each case (a line of the test list below, at all its depths) runs
+# in the background in a directory of its own, and its output is printed in the order of the list once
+# it and the cases before it are done, so that the output and the exit status do not depend on N (only
+# the times do). A case with a tight time limit (maxsec= under 60 s) runs alone, except in a debug
+# build, which has no time limits.
 # RENDERTEST_ONLY=ERE: only the renders whose label (the first field of the test
 # list below) matches the extended regular expression ERE, e.g. ^CImgConvolve.
 # RENDERTEST_TIMEOUT=N: kill a hostDemo run after N seconds (default 300).
@@ -92,6 +98,18 @@ esac
 
 top=$PWD
 start=$(date +%s)
+# -j N, else RENDERTEST_JOBS, else 1: the number of test cases that run at a time
+njobs=${RENDERTEST_JOBS:-1}
+if [ "${1:-}" = -j ]; then
+    njobs=${2:-}
+    shift 2 || shift
+fi
+case "$njobs" in
+    ''|*[!0-9]*|0*)
+        echo "rendertest: -j N (or RENDERTEST_JOBS=N): N must be a positive integer, not '$njobs'"
+        exit 2
+        ;;
+esac
 # an absolute path: the renders run in $work. An earlier run's renders would stay mixed in: a
 # directory that is not empty is an error.
 if [ -n "$RENDERTEST_KEEP" ]; then
@@ -102,7 +120,27 @@ if [ -n "$RENDERTEST_KEEP" ]; then
     fi
 fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/rendertest.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+# On exit, the test cases that still run in the background (running: -j N, below) are stopped with
+# their renders (each is a process group of its own; on Windows, lib.sh's kill_tree also stops the
+# native hostDemo), and waited for, with their renders, before their directories are removed.
+running=()
+cleanup() {
+    local p
+    for p in ${running[@]+"${running[@]}"}; do
+        kill -TERM -- "-$p" 2> /dev/null || kill -TERM "$p" 2> /dev/null || true
+        [ "$windows" = 0 ] || kill_tree "$p"
+    done
+    [ ${#running[@]} = 0 ] || wait 2> /dev/null || true
+    # (and their renders, which end a little later, at most 10 s: they may still write into $work)
+    for p in ${running[@]+"${running[@]}"}; do
+        for _ in $(seq 100); do
+            kill -0 -- "-$p" 2> /dev/null || break
+            sleep 0.1
+        done
+    done
+    rm -rf "$work"
+}
+trap cleanup EXIT
 
 # The plugin path: the directories that hold our bundles, and nothing else
 # (hostDemo --no-std-paths). Skip the openfx submodule (not our plugins),
@@ -111,7 +149,7 @@ trap 'rm -rf "$work"' EXIT
 # with OpenGL): these two are only added for the OpenGL renders (gl_path below). The prunes
 # match names, so that they also work with explicit DIRs.
 if [ $# -eq 0 ]; then
-    echo "Usage: $0 DIR... (e.g. a CMake install prefix)"
+    echo "Usage: $0 [-j N] DIR... (e.g. a CMake install prefix)"
     exit 2
 fi
 bundles=$(cd "$top" && find "$@" \( -name openfx -o -name DebugProxy \
@@ -3361,12 +3399,15 @@ keep_render() {
     echo "$name|$1" > "$dir/status"
 }
 
-n=0 failed=() xfailed=() skipped=() gl_skipped=0
-for t in "${tests[@]}"; do
+# render_case T N: the renders of the test case T (a line of the test list) at each of its depths,
+# numbered from N + 1, in the current directory ($work, or with -j N the case's own directory, with
+# links to the input files). Prints their results, and writes the failed, known-bug (XFAIL) and
+# skipped renders to the file "results", one per line ("failed|NAME", "xfailed|NAME",
+# "skipped|NAME"), and the number of the skipped OpenGL renders ("gl_skipped|N").
+render_case() {
+    local t=$1 n=$2
+    local failed=() xfailed=() skipped=() gl_skipped=0
     IFS='|' read -r label id ctx depths expect bug args <<< "$t"
-    if [ -n "$RENDERTEST_ONLY" ] && ! echo "$label" | grep -E -e "$RENDERTEST_ONLY" > /dev/null; then
-        continue
-    fi
     [ "$depths" != '*' ] || depths="byte short float"
     case "$bug" in debug:*) [ $debug = 1 ] && bug=${bug#debug:} || bug= ;; esac
     # debug builds (-O0) render up to 9 times slower: no time limit (maxsec=), only the
@@ -3559,7 +3600,123 @@ print(str(f["supportsMultipleClipPARs"]).lower(), ",".join(f.get("clipPreference
             failed+=("$name")
         fi
     done
+    {
+        for x in ${failed[@]+"${failed[@]}"}; do echo "failed|$x"; done
+        for x in ${xfailed[@]+"${xfailed[@]}"}; do echo "xfailed|$x"; done
+        for x in ${skipped[@]+"${skipped[@]}"}; do echo "skipped|$x"; done
+        echo "gl_skipped|$gl_skipped"
+    } > results
+}
+
+# The test cases that RENDERTEST_ONLY selects (cases), the number of the render before the first one
+# of each (firsts: the renders are numbered across the cases, as RENDERTEST_KEEP's NNNN), and whether
+# it runs alone (alone: a tight time limit, maxsec= under 60 s, which other renders running at the same
+# time could exceed; not in a debug build, which has no time limits; the 120 s limit of the Shadertoy
+# presets is a guard against hangs, for renders of a few seconds)
+cases=() firsts=() alone=() n=0
+for t in "${tests[@]}"; do
+    IFS='|' read -r label _ _ depths expect _ <<< "$t"
+    if [ -n "$RENDERTEST_ONLY" ] && ! echo "$label" | grep -E -e "$RENDERTEST_ONLY" > /dev/null; then
+        continue
+    fi
+    [ "$depths" != '*' ] || depths="byte short float"
+    a=0
+    if [ "$debug" != 1 ]; then
+        for x in ${expect//+/ }; do
+            case "$x" in maxsec=*) [ "${x#maxsec=}" -ge 60 ] 2> /dev/null || a=1 ;; esac
+        done
+    fi
+    cases+=("$t") firsts+=("$n") alone+=("$a")
+    # shellcheck disable=SC2086 # one word per depth
+    set -- $depths
+    n=$((n + $#))
 done
+
+# add_results FILE: add the results of a test case (the "results" file of render_case) to the totals
+failed=() xfailed=() skipped=() gl_skipped=0
+add_results() {
+    local kind x
+    while IFS='|' read -r kind x; do
+        case "$kind" in
+            failed) failed+=("$x") ;;
+            xfailed) xfailed+=("$x") ;;
+            skipped) skipped+=("$x") ;;
+            gl_skipped) gl_skipped=$((gl_skipped + x)) ;;
+        esac
+    done < "$1"
+}
+
+ncases=${#cases[@]}
+if [ "$njobs" = 1 ]; then
+    # One at a time (the default): in this shell, in $work, as the cases always ran
+    for ((i = 0; i < ncases; i++)); do
+        render_case "${cases[$i]}" "${firsts[$i]}"
+        add_results results
+    done
+else
+    # -j N: N at a time, each in the background in its own directory ($work/case.I), with its output in
+    # $work/case.I.out, and its exit status in $work/case.I.status, which a wrapper around the case
+    # writes once the case has ended, whatever ended it (a set -e stop, a signal). The outputs are
+    # printed in the order of the cases, each once it and every case before it are done; a case that
+    # failed with an error stops the test there, as it would one at a time. Each case is a process
+    # group of its own (set -m when it starts), so that the EXIT trap stops its renders too.
+    started=0 printed=0 pids=()
+    while [ $printed -lt "$ncases" ]; do
+        # the cases that run now (started, without a status), and whether one of them runs alone
+        active=0 alone_running=0
+        for ((j = printed; j < started; j++)); do
+            if [ ! -f "$work/case.$j.status" ]; then
+                active=$((active + 1))
+                [ "${alone[$j]}" = 0 ] || alone_running=1
+            fi
+        done
+        # start the next cases, as long as there is a free slot (a case that runs alone takes them all)
+        while [ $started -lt "$ncases" ] && [ $active -lt "$njobs" ] && [ $alone_running = 0 ]; do
+            [ "${alone[$started]}" = 0 ] || [ $active = 0 ] || break
+            d=$work/case.$started
+            mkdir "$d"
+            # the input files: hard links (cheap, also on NTFS), else copies
+            ln "$work"/*.pfm "$d/" 2> /dev/null || cp "$work"/*.pfm "$d/"
+            set -m
+            {
+                set +m
+                # (the case in a subshell of its own, so that set -e still stops it on an error; the
+                # status is written, then renamed: the status file is complete once it exists)
+                ( cd "$d" && render_case "${cases[$started]}" "${firsts[$started]}" ) &
+                wait $! && status=0 || status=$?
+                echo "$status" > "$d.st"
+                mv "$d.st" "$d.status"
+            } > "$d.out" 2>&1 &
+            pids[started]=$!
+            set +m
+            # shellcheck disable=SC2206 # process IDs: one word each
+            running=(${pids[@]+"${pids[@]}"})
+            active=$((active + 1))
+            [ "${alone[$started]}" = 0 ] || alone_running=1
+            started=$((started + 1))
+        done
+        # print the cases that are done, in order
+        progress=0
+        while [ $printed -lt $started ] && [ -f "$work/case.$printed.status" ]; do
+            d=$work/case.$printed
+            wait "${pids[$printed]}" 2> /dev/null || true
+            read -r status < "$d.status"
+            cat "$d.out"
+            if [ "$status" != 0 ]; then
+                echo "rendertest: stopped by an error (exit status $status) in the test case: ${cases[$printed]%%|*}"
+                exit "$status"
+            fi
+            add_results "$d/results"
+            rm -rf "$d" "$d.out" "$d.status"
+            unset "pids[$printed]"
+            # shellcheck disable=SC2206 # process IDs: one word each
+            running=(${pids[@]+"${pids[@]}"})
+            printed=$((printed + 1)) progress=1
+        done
+        # (bash 3.2, macOS's /bin/bash, has no wait -n: poll)
+        [ $progress = 1 ] || sleep 0.1
+    done
+fi
 
 if [ $n = 0 ]; then
     echo "no render matches RENDERTEST_ONLY=$RENDERTEST_ONLY"
