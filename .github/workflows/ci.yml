@@ -292,7 +292,12 @@ jobs:
         timeout-minutes: 15
         env:
           RENDERTEST_GPU: require
-        run: .github/tools/rendertest.sh install
+          # the OpenMP plug-ins (CImg) on 2 threads: they still run multithreaded, and the 2 cases
+          # at a time below, with 2 threads each, use the runner's cores without oversubscribing them
+          OMP_NUM_THREADS: 2
+        # (-j: half as many test cases at a time as cores, their output in order)
+        run: |
+          .github/tools/rendertest.sh -j "$(( $(nproc) / 2 > 1 ? $(nproc) / 2 : 1 ))" install
       - name: Smoke test (hostDemo, all plug-ins)
         # Renders every plug-in with its default parameters, in its most general
         # context (--quick: general, else filter; nightly.yml renders both), at each

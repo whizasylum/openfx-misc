@@ -238,9 +238,11 @@ request runs the full suites.
   describes and renders every plug-in (every identifier and major version) with
   its default parameters. SupportExt's CI also runs it, so keep its interface
   stable.
-- `.github/tools/rendertest.sh <prefix>`: checks the output values of selected
-  renders; `RENDERTEST_ONLY=<regex>` runs some of them. Add a case for each fix,
-  and a `-m <major>` case for an obsolete major version.
+- `.github/tools/rendertest.sh [-j N] <prefix>`: checks the output values of
+  selected renders; `RENDERTEST_ONLY=<regex>` runs some of them, and `-j N` (or
+  `RENDERTEST_JOBS=N`) runs N test cases at a time, with the same output and exit
+  status as one at a time. Add a case for each fix, and a `-m <major>` case for
+  an obsolete major version.
   `RENDERTEST_KEEP=<dir>` (an empty or new directory) keeps each render's
   `--report` JSON (with its output CRC32s) and status under `<dir>`, and
   `RENDERTEST_KEEP_IMAGES=1` its output images too.

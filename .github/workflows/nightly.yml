@@ -227,7 +227,8 @@ jobs:
       - name: Render test (hostDemo)
         if: matrix.rendertest
         timeout-minutes: 15
-        run: .github/tools/rendertest.sh install-${{ matrix.config }}
+        # (-j: the test cases on every core, their output in order)
+        run: .github/tools/rendertest.sh -j "$(sysctl -n hw.ncpu)" install-${{ matrix.config }}
       - name: Smoke test (hostDemo, all plug-ins)
         if: matrix.rendertest
         timeout-minutes: 15
@@ -306,8 +307,17 @@ jobs:
         # debug (-O0): the same limit as the smoke test (the release render test takes about 8 min)
         timeout-minutes: ${{ matrix.config == 'debug' && 50 || 15 }}
         run: |
-          [ "${{ matrix.config }}" != debug ] || export RENDERTEST_DEBUG=1
-          .github/tools/rendertest.sh install-${{ matrix.config }}
+          # -j: half as many test cases at a time as cores (their output in order), with the OpenMP
+          # plug-ins (CImg) on 2 threads each, as ci.yml; debug (-O0, OpenMP): one at a time, as before,
+          # since each render may take most of RENDERTEST_TIMEOUT
+          jobs=$(( $(nproc) / 2 > 1 ? $(nproc) / 2 : 1 ))
+          if [ "${{ matrix.config }}" = debug ]; then
+            export RENDERTEST_DEBUG=1
+            jobs=1
+          else
+            export OMP_NUM_THREADS=2
+          fi
+          .github/tools/rendertest.sh -j "$jobs" install-${{ matrix.config }}
       - name: Smoke test (hostDemo, all plug-ins)
         if: matrix.rendertest
         # debug (-O0): SMOKETEST_DEBUG=1 for the "debug:" entries, and 600 s per render
