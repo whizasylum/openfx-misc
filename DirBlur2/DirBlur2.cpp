@@ -1208,33 +1208,52 @@ private:
                   _processB->getValueAtTime(time) && _processA->getValueAtTime(time) );
     }
 
-    // Linear, Zoom: how far a sample may be from its pixel, in pixels of the image being rendered, plus one
-    static double reach(double length,
-                        double renderScale)
+    // Linear, Zoom: how far the samples of a pixel are from it at most, along x and y, in pixels of the image
+    // the blur is done on (at the render scale renderScale, with Length lq in those pixels). Linear: Length along
+    // its direction, x divided by |Pixel Aspect| as its steps are (0 without a direction). Zoom: Length, or the
+    // reach of the samples that a negative Pixel Offset adds (that many samples, 1 / Samples pixel apart), along
+    // any ray, whose horizontal steps are up to 1 / |Pixel Aspect| pixels wide. Radial: 0 (radialRod()). The
+    // regions of definition and of interest of every Quality all grow by it.
+    OfxPointD sampleReach(double time,
+                          double par,
+                          double renderScale,
+                          double lq) const
     {
-        return std::ceil(length * renderScale) + 1.;
+        const TypeEnum type = (TypeEnum)_type->getValueAtTime(time);
+        const double pa = std::fabs( pixelAspect(time) );
+        OfxPointD r = {0., 0.};
+
+        if (type == eTypeLinear) {
+            double dx = 0., dy = 0.;
+            if ( linearDirection(time, par, &dx, &dy) ) {
+                r.x = std::fabs(lq * dx) / pa;
+                r.y = std::fabs(lq * dy);
+            }
+        } else if (type == eTypeZoom) {
+            double reach = lq;
+            const int skip = pixelOffsetSamples(time, renderScale);
+            if (skip < 0) {
+                reach = (std::max)( reach, -skip / samples(time) );
+            }
+            r.x = reach * (std::max)(1., 1. / pa);
+            r.y = reach;
+        }
+
+        return r;
     }
 
-    // Linear, Zoom: the reach of the samples, in canonical coordinates (*padX, *padY): Length, and for Zoom the
-    // samples that a negative Pixel Offset adds (|Pixel Offset| / Samples pixels); with Pixel Aspect below 1 in
-    // size, a step of the samples is up to 1 / |Pixel Aspect| pixels wide
+    // Linear, Zoom: the reach of the samples (sampleReach()), in canonical coordinates (*padX, *padY), rounded up
+    // to whole pixels of the image being rendered, plus one for the rounding of the samples to the nearest pixel
     void linearPad(double time,
                    const OfxPointD& renderScale,
                    double par,
                    double* padX,
                    double* padY) const
     {
-        double length = absLength(time);
-        if ( (TypeEnum)_type->getValueAtTime(time) == eTypeZoom ) {
-            const double offset = std::trunc( _pixelOffset->getValueAtTime(time) );
-            if (offset < 0.) {
-                length = (std::max)( length, (std::min)(-offset, (double)kMaxSamples) / samples(time) );
-            }
-        }
-        const double pa = std::fabs( pixelAspect(time) );
+        const OfxPointD r = sampleReach(time, par, renderScale.x, absLength(time) * renderScale.x);
 
-        *padX = reach( length * (std::max)(1., 1. / pa), renderScale.x ) / renderScale.x * par;
-        *padY = reach(length, renderScale.y) / renderScale.y;
+        *padX = ( std::ceil(r.x) + 1. ) / renderScale.x * par;
+        *padY = ( std::ceil(r.y) + 1. ) / renderScale.y;
     }
 
     // the region of definition of the blur of the pixels src (pixels of the image it is done on, at the render
@@ -1247,8 +1266,9 @@ private:
                      const OfxPointD& c) const;
     // its stages, one per type
     OfxRectD linearRod(double time, double par, const OfxRectD& src, double lq) const;
-    OfxRectD zoomRod(double time, double renderScale, const OfxRectD& src, double lq, const OfxPointD& c) const;
-    static OfxRectD radialRod(const OfxRectD& src, const OfxPointD& c);
+    OfxRectD zoomRod(double time, double par, double renderScale, const OfxRectD& src, double lq,
+                     const OfxPointD& c) const;
+    OfxRectD radialRod(double time, const OfxRectD& src, const OfxPointD& c) const;
 
     // Quality above 1, the pixels of the image Quality times smaller (all at the render scale): its Source (the
     // boxes that cover the Source, one more on each side), the region of definition of its blur, the pixels of
@@ -1684,17 +1704,19 @@ DirBlur2Plugin::blurRod(double time,
         return linearRod(time, par, src, lq);
     case eTypeZoom:
 
-        return zoomRod(time, renderScale, src, lq, c);
+        return zoomRod(time, par, renderScale, src, lq, c);
     case eTypeRadial:
 
-        return radialRod(src, c);
+        return radialRod(time, src, c);
     }
 
     return src;
 }
 
-// Linear: the Source grown by the length of the blur along each axis, rounded down, plus one pixel (the length
-// along an axis may be a whole number only up to rounding); without a direction, the Source
+// Linear: the Source grown by the reach of the samples along each axis (sampleReach()), rounded down, plus one
+// pixel (the reach along an axis may be a whole number only up to rounding); without a direction, the Source.
+// Within the format, it holds every pixel the samples can fill; past the format, where the samples repeat the
+// format's edge pixels, it cuts that extension at the reach.
 OfxRectD
 DirBlur2Plugin::linearRod(double time,
                           double par,
@@ -1705,8 +1727,9 @@ DirBlur2Plugin::linearRod(double time,
     double dx = 0., dy = 0.;
 
     if ( linearDirection(time, par, &dx, &dy) ) {
-        const double padX = std::floor( std::fabs(lq * dx) ) + 1.;
-        const double padY = std::floor( std::fabs(lq * dy) ) + 1.;
+        const OfxPointD reach = sampleReach(time, par, 1., lq);
+        const double padX = std::floor(reach.x) + 1.;
+        const double padY = std::floor(reach.y) + 1.;
         r.x1 -= padX;
         r.x2 += padX;
         r.y1 -= padY;
@@ -1716,26 +1739,21 @@ DirBlur2Plugin::linearRod(double time,
     return r;
 }
 
-// Zoom: the samples of a pixel are at most the length away from it, along its ray (the walk of a holdout goes on
-// only over held pixels, which are in the Source), or the reach of the samples that a negative Pixel Offset adds;
-// a horizontal step is up to 1 / |Pixel Aspect| pixels wide; plus one pixel for the rounding to the nearest pixel.
-// The region also covers the centre, with one pixel around it, the same on every side.
+// Zoom: the samples of a pixel are at most the reach of the samples away from it (sampleReach(); the walk of a
+// holdout goes on only over held pixels, which are in the Source), plus one pixel for the rounding to the nearest
+// pixel. The region also covers the centre, with one pixel around it, the same on every side.
 OfxRectD
 DirBlur2Plugin::zoomRod(double time,
+                        double par,
                         double renderScale,
                         const OfxRectD& src,
                         double lq,
                         const OfxPointD& c) const
 {
     OfxRectD r;
-    double reach = lq;
-    const int skip = pixelOffsetSamples(time, renderScale);
-
-    if (skip < 0) {
-        reach = (std::max)( reach, -skip / samples(time) );
-    }
-    const double padX = std::floor( reach * (std::max)( 1., 1. / std::fabs( pixelAspect(time) ) ) ) + 1.;
-    const double padY = std::floor(reach) + 1.;
+    const OfxPointD reach = sampleReach(time, par, renderScale, lq);
+    const double padX = std::floor(reach.x) + 1.;
+    const double padY = std::floor(reach.y) + 1.;
     r.x1 = (std::min)( src.x1, std::floor(c.x) - 1. ) - padX;
     r.y1 = (std::min)( src.y1, std::floor(c.y) - 1. ) - padY;
     r.x2 = (std::max)( src.x2, std::floor(c.x) + 2. ) + padX;
@@ -1755,24 +1773,29 @@ DirBlur2Plugin::zoomRod(double time,
     return r;
 }
 
-// Radial: the box of the circle around the centre through the farthest corner of the Source, plus one pixel (a
-// negative Length turns the other way, on the same circle)
+// Radial: the samples of a pixel are on its ellipse around the centre, x times |Pixel Aspect| at the same
+// distance r (radial()), and a pixel reads the Source only if its r is at most that of the farthest corner of the
+// Source, rho; so the region is the box of the ellipse through that corner, rho / |Pixel Aspect| wide on each side
+// of the centre and rho high, plus one pixel (a negative Length turns the other way, on the same ellipse)
 OfxRectD
-DirBlur2Plugin::radialRod(const OfxRectD& src,
-                          const OfxPointD& c)
+DirBlur2Plugin::radialRod(double time,
+                          const OfxRectD& src,
+                          const OfxPointD& c) const
 {
     OfxRectD r;
-    double radius = 0.;
+    const double pa = std::fabs( pixelAspect(time) );
+    double rho = 0.;
 
     for (int j = 0; j < 4; ++j) {
-        const double vx = ( (j & 1) ? src.x2 : src.x1 ) - c.x;
+        const double vx = ( ( (j & 1) ? src.x2 : src.x1 ) - c.x ) * pa;
         const double vy = ( (j >> 1) ? src.y2 : src.y1 ) - c.y;
-        radius = (std::max)( radius, std::sqrt(vx * vx + vy * vy) );
+        rho = (std::max)( rho, std::sqrt(vx * vx + vy * vy) );
     }
-    r.x1 = (std::min)(src.x1, std::ceil(c.x - radius) - 1.);
-    r.y1 = (std::min)(src.y1, std::ceil(c.y - radius) - 1.);
-    r.x2 = (std::max)(src.x2, std::floor(c.x + radius) + 1.);
-    r.y2 = (std::max)(src.y2, std::floor(c.y + radius) + 1.);
+    const double rhoX = rho / pa;
+    r.x1 = (std::min)(src.x1, std::ceil(c.x - rhoX) - 1.);
+    r.y1 = (std::min)(src.y1, std::ceil(c.y - rho) - 1.);
+    r.x2 = (std::max)(src.x2, std::floor(c.x + rhoX) + 1.);
+    r.y2 = (std::max)(src.y2, std::floor(c.y + rho) + 1.);
 
     return r;
 }
@@ -1868,16 +1891,9 @@ DirBlur2Plugin::shrinkWindows(double time,
     const bool holdout = (type == eTypeZoom) && ( (HoldoutEnum)_holdout->getValueAtTime(time) != eHoldoutNone );
     OfxRectI r = sh->src;
     if ( (type != eTypeRadial) && !holdout ) {
-        double length = lq;
-        if (type == eTypeZoom) {
-            const int skip = pixelOffsetSamples(time, renderScale.x);
-            if (skip < 0) {
-                length = (std::max)( length, -skip / samples(time) );
-            }
-        }
-        const double pa = std::fabs( pixelAspect(time) );
-        const double padX = (std::min)( std::ceil( length * (std::max)(1., 1. / pa) ) + 1., (double)(INT_MAX / 4) );
-        const double padY = (std::min)( std::ceil(length) + 1., (double)(INT_MAX / 4) );
+        const OfxPointD reach = sampleReach(time, par, renderScale.x, lq);
+        const double padX = (std::min)( std::ceil(reach.x) + 1., (double)(INT_MAX / 4) );
+        const double padY = (std::min)( std::ceil(reach.y) + 1., (double)(INT_MAX / 4) );
         r.x1 = clampPixel( (double)sh->read.x1 - padX );
         r.x2 = clampPixel( (double)sh->read.x2 + padX );
         r.y1 = clampPixel( (double)sh->read.y1 - padY );

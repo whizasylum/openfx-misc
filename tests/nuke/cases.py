@@ -5940,7 +5940,9 @@ def _db_rod(name, knobs, **kwargs):
     read the Source there, and its Linear is rounded to its own residues
     (the maintainer's decisions of 2026-12-10 and 2026-12-11); its Radial
     box is that of the circle around its centre, half a pixel lower left
-    than DirBlur2's (see _db_params()).
+    than DirBlur2's (see _db_params()). Where the reference's region holds
+    pixels that cannot read the Source (Radial with a Pixel Aspect other
+    than 1), DirBlur2's is smaller: a documented difference (KNOWN).
     """
     return _db(name + ", RoD", knobs,
                **dict(dict(compare="rod", tolerance=1e-6, encloses=True),
@@ -8588,6 +8590,23 @@ KNOWN = {
         ("DirBlur radial, length 20, Quality 2", None),
         ("DirBlurWrapper radial, Quality 3.5, RoD", None),
         ("DirBlur radial, Quality 3.5, RoD", None),
+        # - Radial with a Pixel Aspect other than 1, the region of definition:
+        #   the reference's is the box of the circle around the centre through
+        #   the farthest corner of the Source, whatever Pixel Aspect is, but
+        #   its samples, like DirBlur2's, lie on an ellipse (x divided by Pixel
+        #   Aspect at the same distance): at Pixel Aspect 2 its region is wider
+        #   than what its samples fill, and lower than it, which cuts its blur
+        #   above and below. DirBlur2's region is the box of the ellipse
+        #   through that corner (DirBlur2 had the circle from the commit
+        #   "DirBlur2: the reference's defaults, edges, region of definition
+        #   and pixels" until "DirBlur2: the Linear and Radial regions of
+        #   definition follow Pixel Aspect"). Measured, Pixel Aspect 2, Pixel
+        #   Offset 2, Samples 3, centre (16, 16) on hash: the reference (-7,
+        #   -7, 39, 39), DirBlur2 (-2, -21, 35, 54), 5 and 4 pixels inside
+        #   along x, 14 and 15 outside along y. The case has its twin, at a
+        #   tolerance of 5.1 (TWINS).
+        ("DirBlurWrapper radial, PixelAspect 2, pixeloffset 2, samples 3, "
+         "RoD", None),
         # HistEQCImg, Mode Fraction: a brightness of 0 or less is shifted (the
         # same amount added to R, G and B, as our hint says), where the
         # reference outputs a grey that loses the colour; and a mask between
@@ -8985,6 +9004,8 @@ TWINS = {
         {"outliers": 3, "outlier_tolerance": 0.75},
     "DirBlurWrapper zoom, holdout alpha, pixeloffset -2, centre between pixels":
         {"outliers": 3, "outlier_tolerance": 2.1},
+    "DirBlurWrapper radial, PixelAspect 2, pixeloffset 2, samples 3, RoD":
+        {"tolerance": 5.1},
 }
 for _name, _bound in TWINS.items():
     if _name not in _BY_NAME or _BY_NAME[_name]["known"] is None:

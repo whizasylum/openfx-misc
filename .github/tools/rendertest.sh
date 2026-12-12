@@ -2944,6 +2944,17 @@ tests=(
     # (the length rounded down, plus one) along x and by 1 along y, as at any angle (it grew by 5 and 0, from Angle
     # - 270 degrees); the render window, the region clipped to the project, starts at 0, 0
     "DirBlur2 Linear region angle 270|net.sf.openfx.DirBlur2|filter|float|bounds=0,0,70,49||-i Source=file:dirblur2a.pfm -i Mask=none type=Linear length=5 angle=270 --frames 0"
+    # Linear, Pixel Aspect 0.5, Length 10, Angle 90 (to the right) on dirblur2a.pfm: the 10 samples are 2 pixels
+    # apart, so (78, 24), 15 pixels right of the Source, still reads it (its last samples are 18 pixels back; the
+    # format of a file input is its box, whose edge pixels Linear reads beyond it: 0.5; alpha 0: not blurred,
+    # outside of the Source); the region of definition holds it (it grew by 11 pixels, the length without the
+    # division by Pixel Aspect)
+    "DirBlur2 Linear region Pixel Aspect 0.5|net.sf.openfx.DirBlur2|filter|float|bounds=78,24,79,25+tol=1e-6+mean=0.5,0.5,0.5,0||-i Source=file:dirblur2a.pfm -i Mask=none type=Linear length=10 angle=90 pixelAspect=0.5 --frames 0 --window 78,24,79,25"
+    # Radial, Pixel Aspect 2, Length 90, Samples 4, centred on pixel (16, 16) of dirblur2a.pfm (x 17.6 at the PAR
+    # 768/720): the samples of a pixel are on an ellipse twice as high as it is wide, and (17, -55) reads the
+    # Source with 75 of its 447 (0.0838926); the region of definition holds it (it was the box of a circle, down
+    # to y = -41)
+    "DirBlur2 Radial region Pixel Aspect 2|net.sf.openfx.DirBlur2|filter|float|bounds=17,-55,18,-54+tol=1e-6+mean=0.0838926,0.0838926,0.0838926,0||-i Source=file:dirblur2a.pfm -i Mask=none type=Radial length=90 samples=4 pixelAspect=2 center=17.6,16.5 --frames 0 --window 17,-55,18,-54"
     # DirBlur2Bare (obsolete): Quality only divides Length and Center, at full resolution: Length 0 is an
     # identity (DirBlur2 shrinks and enlarges, above), and Length 10 with Quality 2 takes 5 samples, the first one
     # black with Pixel Offset 1 (0.8; 10 samples would give 0.9)
