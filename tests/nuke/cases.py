@@ -5806,10 +5806,10 @@ CASES += [
 # blurred keep the Source (the reference's Linear gives them the value of the
 # left edge of the format: documented, not copied).
 # A negative Length blurs Zoom away from the centre and Radial clockwise.
-# The reference's DirBlur is the inner step of the node its menu creates,
-# DirBlurWrapper (see _dbw): DirBlur2Bare, obsolete (kept out of the menus),
-# is compared with DirBlur, and DirBlur2 with DirBlurWrapper. The two differ
-# only at Quality 2 and above.
+# The reference's menu creates DirBlurWrapper, which the cases compare with
+# DirBlur2; its inner step, DirBlur, is compared with DirBlur2Bare, obsolete
+# (kept out of the menus), in its Quality cases only: the two differ only at
+# Quality 2 and above.
 DIRBLUR2 = ofx_id("DirBlur2")
 DIRBLUR2_BARE = ofx_id("DirBlur2Bare")
 # BlurLayer: the channels to blur (R, G and B by default).
@@ -5898,17 +5898,19 @@ _DB_EQUAL_NAMES = ("zoom, PixelAspect 0",)
 # (see _db_params())
 _DB_Q3_OPTIONS = ("zoom, holdout alpha, Quality 3",
                   "zoom, pixeloffset 2, Quality 3", "zoom, mix 0.5, Quality 3",
-                  "zoom, mask, Quality 3", "zoom, alpha not blurred, Quality 3",
+                  "zoom, mask, Quality 3",
+                  "zoom, alpha not blurred, Quality 3",
                   "zoom, alpha not blurred, Quality 3, RGB",
                   "zoom, Source smaller than the format, Quality 3")
 
 
-def _db(name, knobs, node="DirBlur", shift=.5, **kwargs):
-    """A DirBlur2Bare case: the reference's knobs, RGBA of "hash" compared.
+def _db(name, knobs, node="DirBlurWrapper", shift=.5, **kwargs):
+    """A DirBlur2 case: the reference's knobs, RGBA of "hash" compared.
 
     With few samples, the quality criterion instead (see _DB_QUALITY).
     The reference is its node `node`, whose name starts the case name:
-    DirBlurWrapper compares DirBlur2 (_dbw).
+    DirBlurWrapper, the node of its menu, compares DirBlur2, and DirBlur,
+    its inner step, DirBlur2Bare (its Quality cases only).
     """
     if name in _DB_Q3_OPTIONS:
         shift = 1.5
@@ -5925,7 +5927,7 @@ def _db(name, knobs, node="DirBlur", shift=.5, **kwargs):
 
 
 def _db_rod(name, knobs, **kwargs):
-    """A DirBlur2Bare case that compares the regions of definition (bbox).
+    """A DirBlur2 case that compares the regions of definition (bbox).
 
     The region may be larger than the reference's, never smaller
     ("encloses"): DirBlur2 grows the Source by the reach of the samples, the
@@ -5941,18 +5943,10 @@ def _db_rod(name, knobs, **kwargs):
                       **kwargs))
 
 
-# Quality: the reference's menu creates DirBlurWrapper, which renders its
-# inner DirBlur on the input made Quality times smaller (each pixel the mean
-# of a box of Quality by Quality pixels), with Length and Center divided by
-# Quality, and enlarges the result bilinearly. Its knobs are DirBlur's.
-def _dbw(name, knobs, **kwargs):
-    """A DirBlur2 case against the reference's DirBlurWrapper."""
-    return _db(name, knobs, node="DirBlurWrapper", **kwargs)
-
-
-def _dbw_rod(name, knobs, **kwargs):
-    """A DirBlur2 case that compares the bbox of DirBlurWrapper."""
-    return _db_rod(name, knobs, node="DirBlurWrapper", **kwargs)
+# Quality: DirBlurWrapper renders its inner DirBlur on the input made
+# Quality times smaller (each pixel the mean of a box of Quality by Quality
+# pixels), with Length and Center divided by Quality, and enlarges the
+# result bilinearly. Its knobs are DirBlur's.
 
 
 _DB_LIN = {"BlurType": "linear"}
@@ -6023,48 +6017,48 @@ CASES += [
     # Quality: the blur of the Source made Quality times smaller (its whole
     # part), with Length and Center divided by it, enlarged; an odd Quality
     # on both axes and with a centre (an even one is a documented difference)
-    _dbw("zoom, length 13, Quality 2.7",
-         dict(_DB_C, BlurLength=13, Quality=2.7)),
+    _db("zoom, length 13, Quality 2.7",
+        dict(_DB_C, BlurLength=13, Quality=2.7)),
     # DirBlur2Bare: its whole part divides Length (Linear, Zoom) and the
     # centre (Zoom, Radial), at full resolution
     _db("zoom, length 13, Quality 2.7",
-        dict(_DB_C, BlurLength=13, Quality=2.7)),
-    _dbw("zoom, length 13, Quality 3", dict(_DB_C, BlurLength=13, Quality=3)),
-    _dbw("zoom, length -6, Quality 3.5",
-         dict(_DB_C, BlurLength=-6, Quality=3.5)),
-    _dbw("zoom, length 0, Quality 3", dict(_DB_C, BlurLength=0, Quality=3)),
-    _dbw("radial, length 20, Quality 3",
-         dict(_DB_RAD, BlurLength=20, BlurCenter=[21, 41], Quality=3)),
-    _dbw("linear, Quality 3, samples 2",
-         dict(_DB_LIN, BlurAngle=30, Quality=3, Samples=2)),
-    _dbw("linear, length 9, angle 100, Quality 3",
-         dict(_DB_LIN, BlurLength=9, BlurAngle=100, Quality=3)),
+        dict(_DB_C, BlurLength=13, Quality=2.7), node="DirBlur"),
+    _db("zoom, length 13, Quality 3", dict(_DB_C, BlurLength=13, Quality=3)),
+    _db("zoom, length -6, Quality 3.5",
+        dict(_DB_C, BlurLength=-6, Quality=3.5)),
+    _db("zoom, length 0, Quality 3", dict(_DB_C, BlurLength=0, Quality=3)),
+    _db("radial, length 20, Quality 3",
+        dict(_DB_RAD, BlurLength=20, BlurCenter=[21, 41], Quality=3)),
+    _db("linear, Quality 3, samples 2",
+        dict(_DB_LIN, BlurAngle=30, Quality=3, Samples=2)),
+    _db("linear, length 9, angle 100, Quality 3",
+        dict(_DB_LIN, BlurLength=9, BlurAngle=100, Quality=3)),
     # Quality 3 with each option: Holdout, Pixel Offset, mix and mask, a
     # channel that is not blurred, a Source smaller than the format (the
     # centre shifted by 1.5 pixels, see _db_params())
     # (RGB only: the alpha, not blurred, is the other documented difference)
-    _dbw("zoom, holdout alpha, Quality 3",
-         dict(_DB_C, BlurLength=6, holdout="rgba.alpha", Quality=3),
-         input="hash_holdout", channels="rgb"),
-    _dbw("zoom, pixeloffset 2, Quality 3",
-         dict(_DB_C, BlurLength=6, pixeloffset=2, Quality=3)),
-    _dbw("zoom, mix 0.5, Quality 3",
-         dict(_DB_C, BlurLength=6, Quality=3, mix=.5)),
-    _dbw("zoom, mask, Quality 3", dict(_DB_C, BlurLength=6, Quality=3),
-         input=None, nuke_inputs=["hash", "mask"],
-         clips={"Source": "hash", "Mask": "mask"}),
-    _dbw("zoom, alpha not blurred, Quality 3",
-         dict(_DB_C, BlurLength=6, Quality=3), input="hash_alpha_ramp"),
+    _db("zoom, holdout alpha, Quality 3",
+        dict(_DB_C, BlurLength=6, holdout="rgba.alpha", Quality=3),
+        input="hash_holdout", channels="rgb"),
+    _db("zoom, pixeloffset 2, Quality 3",
+        dict(_DB_C, BlurLength=6, pixeloffset=2, Quality=3)),
+    _db("zoom, mix 0.5, Quality 3",
+        dict(_DB_C, BlurLength=6, Quality=3, mix=.5)),
+    _db("zoom, mask, Quality 3", dict(_DB_C, BlurLength=6, Quality=3),
+        input=None, nuke_inputs=["hash", "mask"],
+        clips={"Source": "hash", "Mask": "mask"}),
+    _db("zoom, alpha not blurred, Quality 3",
+        dict(_DB_C, BlurLength=6, Quality=3), input="hash_alpha_ramp"),
     # (RGB only: the alpha, not blurred, is a documented difference)
-    _dbw("zoom, alpha not blurred, Quality 3, RGB",
-         dict(_DB_C, BlurLength=6, Quality=3), input="hash_alpha_ramp",
-         channels="rgb"),
+    _db("zoom, alpha not blurred, Quality 3, RGB",
+        dict(_DB_C, BlurLength=6, Quality=3), input="hash_alpha_ramp",
+        channels="rgb"),
     # (the pixels in the reference's region of definition: DirBlur2's is
     # larger, the maintainer's decision of 2026-12-11, and outside of it the
     # blur of the boxes beyond the Source shows, where the reference's is cut)
-    _dbw("zoom, Source smaller than the format, Quality 3",
-         {"BlurCenter": [16, 16], "Quality": 3}, input="element",
-         channels="rgb", region=(1, 1, 20, 29)),
+    _db("zoom, Source smaller than the format, Quality 3",
+        {"BlurCenter": [16, 16], "Quality": 3}, input="element",
+        channels="rgb", region=(1, 1, 20, 29)),
     # pixeloffset: the first samples count as black
     _db("zoom, pixeloffset 1", dict(_DB_C, BlurLength=6, pixeloffset=1)),
     # (centre (-6.3, -9.6), not (10, 20): ties and the row of the centre, as
@@ -6107,8 +6101,6 @@ CASES += [
     # the centre the value of the pixel nearest the centre: documented below)
     _db("zoom, length -6, centre between pixels on its row",
         {"BlurCenter": [10.5, 20], "BlurLength": -6}, region=(8, 20, 14, 21)),
-    _dbw("zoom, length -6, centre between pixels on its row",
-         {"BlurCenter": [10.5, 20], "BlurLength": -6}, region=(8, 20, 14, 21)),
     _db("zoom, pixeloffset 1, centre between pixels on its row",
         {"BlurCenter": [10.5, 20], "BlurLength": 6, "pixeloffset": 1},
         region=(8, 20, 14, 21)),
@@ -6167,10 +6159,11 @@ CASES += [
     _db("radial, length 20, PixelAspect 1.5",
         dict(_DB_RAD, BlurLength=20, BlurCenter=[10.5, 20.5],
              PixelAspect=1.5)),
-    _dbw("radial, length 20, Quality 2",
-         dict(_DB_RAD, BlurLength=20, BlurCenter=[21, 41], Quality=2)),
     _db("radial, length 20, Quality 2",
         dict(_DB_RAD, BlurLength=20, BlurCenter=[21, 41], Quality=2)),
+    _db("radial, length 20, Quality 2",
+        dict(_DB_RAD, BlurLength=20, BlurCenter=[21, 41], Quality=2),
+        node="DirBlur"),
     _db("radial, Source smaller than the format",
         dict(_DB_RAD, BlurLength=10, BlurCenter=[16, 16]), input="element",
         channels="rgb"),
@@ -6243,24 +6236,25 @@ CASES += [
     _db("linear, UseTarget, Target on Center",
         dict(_DB_LIN, UseTarget=True, BlurCenter=[16, 16], target=[16, 16]),
         input="hash_alpha_ramp"),
-    _dbw("linear, UseTarget, Target on Center, samples 4, Quality 2, "
-         "PixelAspect 2",
-         dict(_DB_LIN, UseTarget=True, BlurCenter=[5, 25], target=[5, 25],
-              Samples=4, Quality=2, PixelAspect=2), input="hash_alpha_ramp"),
     _db("linear, UseTarget, Target on Center, samples 4, Quality 2, "
         "PixelAspect 2",
         dict(_DB_LIN, UseTarget=True, BlurCenter=[5, 25], target=[5, 25],
              Samples=4, Quality=2, PixelAspect=2), input="hash_alpha_ramp"),
+    _db("linear, UseTarget, Target on Center, samples 4, Quality 2, "
+        "PixelAspect 2",
+        dict(_DB_LIN, UseTarget=True, BlurCenter=[5, 25], target=[5, 25],
+             Samples=4, Quality=2, PixelAspect=2), input="hash_alpha_ramp",
+        node="DirBlur"),
     # PixelAspect: the blur is done with pixels this many times wider
     _db("linear, UseTarget, PixelAspect 2",
         dict(_DB_LIN, UseTarget=True, BlurCenter=[10, 20], target=[25, 3],
              PixelAspect=2)),
     _db("linear, PixelAspect 0.5",
         dict(_DB_LIN, BlurAngle=30, PixelAspect=.5)),
-    _dbw("linear, Quality 2, samples 2",
-         dict(_DB_LIN, BlurAngle=30, Quality=2, Samples=2)),
     _db("linear, Quality 2, samples 2",
         dict(_DB_LIN, BlurAngle=30, Quality=2, Samples=2)),
+    _db("linear, Quality 2, samples 2",
+        dict(_DB_LIN, BlurAngle=30, Quality=2, Samples=2), node="DirBlur"),
     # --- The region of definition (bbox) of each Type: the Source grown
     # by the blur, for Length 0, 5 and 100, Use Target, Quality, centres
     # inside and outside, and Sources smaller and larger than the format
@@ -6271,15 +6265,16 @@ CASES += [
             {"BlurLength": 10.7, "BlurCenter": [-50, -30]}),
     _db_rod("zoom, centre 320.6,240.4",
             {"BlurCenter": [320.6, 240.4]}),
-    _dbw_rod("zoom, centre 100,80, length 10, Quality 2",
-             {"BlurLength": 10, "BlurCenter": [100, 80], "Quality": 2}),
     _db_rod("zoom, centre 100,80, length 10, Quality 2",
             {"BlurLength": 10, "BlurCenter": [100, 80], "Quality": 2}),
-    _dbw_rod("zoom, centre 100,80, length 10, Quality 3",
-             {"BlurLength": 10, "BlurCenter": [100, 80], "Quality": 3}),
-    _dbw_rod("zoom, length 0, Quality 4", {"BlurLength": 0, "Quality": 4}),
-    _dbw_rod("zoom, Source smaller than the format, Quality 3",
-             {"BlurCenter": [16, 16], "Quality": 3}, input="element"),
+    _db_rod("zoom, centre 100,80, length 10, Quality 2",
+            {"BlurLength": 10, "BlurCenter": [100, 80], "Quality": 2},
+            node="DirBlur"),
+    _db_rod("zoom, centre 100,80, length 10, Quality 3",
+            {"BlurLength": 10, "BlurCenter": [100, 80], "Quality": 3}),
+    _db_rod("zoom, length 0, Quality 4", {"BlurLength": 0, "Quality": 4}),
+    _db_rod("zoom, Source smaller than the format, Quality 3",
+            {"BlurCenter": [16, 16], "Quality": 3}, input="element"),
     _db_rod("zoom, length 0.4", {"BlurLength": .4, "BlurCenter": [40, 8]}),
     _db_rod("zoom, Source smaller than the format",
             {"BlurCenter": [16, 16]}, input="element"),
@@ -6291,10 +6286,10 @@ CASES += [
     _db_rod("radial, length 0", dict(_DB_RAD, BlurLength=0)),
     _db_rod("radial, length 100, centre 100.3,7.8",
             dict(_DB_RAD, BlurLength=100, BlurCenter=[100.3, 7.8])),
-    _dbw_rod("radial, Quality 3.5",
-             dict(_DB_RAD, BlurCenter=[16, 16], Quality=3.5)),
     _db_rod("radial, Quality 3.5",
             dict(_DB_RAD, BlurCenter=[16, 16], Quality=3.5)),
+    _db_rod("radial, Quality 3.5",
+            dict(_DB_RAD, BlurCenter=[16, 16], Quality=3.5), node="DirBlur"),
     _db_rod("radial, Source smaller than the format",
             dict(_DB_RAD, BlurCenter=[16, 16]), input="element"),
     _db_rod("radial, Source larger than the format",
@@ -6308,10 +6303,10 @@ CASES += [
     _db_rod("linear, angle 270", dict(_DB_LIN, BlurAngle=270)),
     _db_rod("linear, angle -110, length 7.5",
             dict(_DB_LIN, BlurAngle=-110, BlurLength=7.5)),
-    _dbw_rod("linear, length 100, Quality 2",
-             dict(_DB_LIN, BlurLength=100, Quality=2)),
     _db_rod("linear, length 100, Quality 2",
             dict(_DB_LIN, BlurLength=100, Quality=2)),
+    _db_rod("linear, length 100, Quality 2",
+            dict(_DB_LIN, BlurLength=100, Quality=2), node="DirBlur"),
     _db_rod("linear, PixelAspect 0.5", dict(_DB_LIN, PixelAspect=.5)),
     _db_rod("linear, UseTarget, defaults", dict(_DB_LIN, UseTarget=True),
             **_DB_DEFPOS),
@@ -6358,10 +6353,11 @@ CASES += [
             {"BlurLength": -10.7, "BlurCenter": [-50.5, -30.7]}),
     _db_rod("zoom, length -5, centre 320.6,240.4",
             {"BlurLength": -5, "BlurCenter": [320.6, 240.4]}),
-    _dbw_rod("zoom, length -10, centre 100,80, Quality 2",
-             {"BlurLength": -10, "BlurCenter": [100, 80], "Quality": 2}),
     _db_rod("zoom, length -10, centre 100,80, Quality 2",
             {"BlurLength": -10, "BlurCenter": [100, 80], "Quality": 2}),
+    _db_rod("zoom, length -10, centre 100,80, Quality 2",
+            {"BlurLength": -10, "BlurCenter": [100, 80], "Quality": 2},
+            node="DirBlur"),
     _db_rod("radial, length -20", dict(_DB_RAD, BlurLength=-20,
                                        BlurCenter=[40, 8])),
     _db_rod("linear, length -12, angle 120",
@@ -8266,15 +8262,16 @@ KNOWN = {
         # - Linear gives the channels that are not blurred (alpha, by
         #   default) the value of the left edge of the format, on the same
         #   row; DirBlur2 keeps the Source there, as Zoom and Radial do
-        ("DirBlur linear, defaults", None),
-        ("DirBlur linear, length 0.4", None),
-        ("DirBlur linear, alpha not blurred", None),
-        ("DirBlur linear, alpha not blurred, length 10, angle 120.3", None),
-        ("DirBlur linear, BlurLayer rgba.red", None),
-        ("DirBlur linear, BlurLayer alpha", None),
-        ("DirBlur linear, BlurLayer none", None),
-        ("DirBlur linear, BlurLayer rgba.blue", None),
-        ("DirBlur linear, holdout alpha", None),
+        ("DirBlurWrapper linear, defaults", None),
+        ("DirBlurWrapper linear, length 0.4", None),
+        ("DirBlurWrapper linear, alpha not blurred", None),
+        ("DirBlurWrapper linear, alpha not blurred, length 10, angle "
+         "120.3", None),
+        ("DirBlurWrapper linear, BlurLayer rgba.red", None),
+        ("DirBlurWrapper linear, BlurLayer alpha", None),
+        ("DirBlurWrapper linear, BlurLayer none", None),
+        ("DirBlurWrapper linear, BlurLayer rgba.blue", None),
+        ("DirBlurWrapper linear, holdout alpha", None),
         # - At a Quality above 1, the channels that are not blurred keep the
         #   Source; the reference's wrapper (DirBlurWrapper, the node of its
         #   menu) passes them through its shrink and enlargement as well, so
@@ -8293,21 +8290,22 @@ KNOWN = {
         ("DirBlurWrapper zoom, alpha not blurred, Quality 3", None),
         # - Linear, Use Target with Target on Center (no direction): every
         #   channel is that left-edge pixel; DirBlur2 does not blur
-        ("DirBlur linear, UseTarget, Target on Center", None),
+        ("DirBlurWrapper linear, UseTarget, Target on Center", None),
         ("DirBlur linear, UseTarget, Target on Center, samples 4, Quality 2, "
          "PixelAspect 2", None),
-        ("DirBlur linear, length -5, UseTarget, Target on Center", None),
+        ("DirBlurWrapper linear, length -5, UseTarget, Target on "
+         "Center", None),
         # (and, at Quality 2, the shift of DirBlurWrapper below)
         ("DirBlurWrapper linear, UseTarget, Target on Center, samples 4, "
          "Quality 2, PixelAspect 2", None),
         # - Pixel Aspect 0: the samples read column 0; DirBlur2 takes 1e-6
         #   (the limit of a small Pixel Aspect)
-        ("DirBlur zoom, PixelAspect 0", None),
-        ("DirBlur zoom, length -5, PixelAspect 0", None),
-        ("DirBlur zoom, holdout alpha, PixelAspect 0", None),
-        ("DirBlur radial, PixelAspect 0", None),
-        ("DirBlur radial, centre on a pixel, PixelAspect 0", None),
-        ("DirBlur linear, PixelAspect 0", None),
+        ("DirBlurWrapper zoom, PixelAspect 0", None),
+        ("DirBlurWrapper zoom, length -5, PixelAspect 0", None),
+        ("DirBlurWrapper zoom, holdout alpha, PixelAspect 0", None),
+        ("DirBlurWrapper radial, PixelAspect 0", None),
+        ("DirBlurWrapper radial, centre on a pixel, PixelAspect 0", None),
+        ("DirBlurWrapper linear, PixelAspect 0", None),
         # - With Zoom and a negative Pixel Offset, the reference adds as many
         #   samples beyond each pixel, but drops those on a row farther from
         #   the centre than the pixel's row and, with a negative Length, those
@@ -8320,10 +8318,10 @@ KNOWN = {
         #   For example, on a white solid with Zoom, Length 5 and Pixel
         #   Offset -2, a pixel 200 rows above the centre is 1 in the
         #   reference and 1.4 in DirBlur2.
-        ("DirBlur zoom, pixeloffset -1", None),
-        ("DirBlur zoom, pixeloffset -5.5", None),
-        ("DirBlur zoom, length -5, pixeloffset -10", None),
-        ("DirBlur zoom, length -2, pixeloffset -10", None),
+        ("DirBlurWrapper zoom, pixeloffset -1", None),
+        ("DirBlurWrapper zoom, pixeloffset -5.5", None),
+        ("DirBlurWrapper zoom, length -5, pixeloffset -10", None),
+        ("DirBlurWrapper zoom, length -2, pixeloffset -10", None),
         # - Zoom, on the row of a centre that is not on a whole pixel (a
         #   horizontal ray): the reference gives the pixel just left of the
         #   centre the Source value of the pixel nearest the centre (its own
@@ -8351,12 +8349,11 @@ KNOWN = {
         #   as DirBlur2 does. It is a defect: on the row of the centre only,
         #   and on one side of the centre only, a pixel takes the value of
         #   another pixel.
-        ("DirBlur zoom, length -6, centre between pixels on its row", None),
         ("DirBlurWrapper zoom, length -6, centre between pixels on its "
          "row", None),
-        ("DirBlur zoom, pixeloffset 1, centre between pixels on its "
+        ("DirBlurWrapper zoom, pixeloffset 1, centre between pixels on its "
          "row", None),
-        ("DirBlur zoom, centre between pixels on its row, past the "
+        ("DirBlurWrapper zoom, centre between pixels on its row, past the "
          "middle", None),
         # - With Zoom and a Holdout, the reference goes on smearing past the
         #   centre to replace held samples, and stops on the first row one
@@ -8386,21 +8383,23 @@ KNOWN = {
         #   (19, 19), G: the reference 0.264, DirBlur2 0, the reference at
         #   Samples 100 0.383; in G, 28 pixels are 0 in DirBlur2 and above 0.1
         #   in the reference.
-        ("DirBlur zoom, holdout alpha", None),
-        ("DirBlur zoom, holdout red, samples 3", None),
-        ("DirBlur zoom, holdout alpha, length 20", None),
-        ("DirBlur zoom, length -5.5, holdout alpha", None),
-        ("DirBlur zoom, length -6, holdout alpha, samples 2", None),
-        ("DirBlur zoom, holdout green", None),
-        ("DirBlur zoom, holdout blue", None),
-        ("DirBlur zoom, holdout alpha, centre between rows", None),
-        ("DirBlur zoom, holdout alpha, PixelAspect -1", None),
-        ("DirBlur zoom, holdout alpha, PixelAspect -0.5", None),
-        ("DirBlur zoom, length -5, holdout alpha, pixeloffset -8", None),
-        ("DirBlur zoom, length -2, holdout alpha, pixeloffset -3", None),
-        ("DirBlur zoom, holdout alpha, pixeloffset -3", None),
-        ("DirBlur zoom, holdout red, length 6.1, pixeloffset -1, samples "
-         "3", None),
+        ("DirBlurWrapper zoom, holdout alpha", None),
+        ("DirBlurWrapper zoom, holdout red, samples 3", None),
+        ("DirBlurWrapper zoom, holdout alpha, length 20", None),
+        ("DirBlurWrapper zoom, length -5.5, holdout alpha", None),
+        ("DirBlurWrapper zoom, length -6, holdout alpha, samples 2", None),
+        ("DirBlurWrapper zoom, holdout green", None),
+        ("DirBlurWrapper zoom, holdout blue", None),
+        ("DirBlurWrapper zoom, holdout alpha, centre between rows", None),
+        ("DirBlurWrapper zoom, holdout alpha, PixelAspect -1", None),
+        ("DirBlurWrapper zoom, holdout alpha, PixelAspect -0.5", None),
+        ("DirBlurWrapper zoom, length -5, holdout alpha, pixeloffset "
+         "-8", None),
+        ("DirBlurWrapper zoom, length -2, holdout alpha, pixeloffset "
+         "-3", None),
+        ("DirBlurWrapper zoom, holdout alpha, pixeloffset -3", None),
+        ("DirBlurWrapper zoom, holdout red, length 6.1, pixeloffset -1, "
+         "samples 3", None),
         ("DirBlurWrapper zoom, holdout alpha, Quality 3", None),
         # - DirBlurWrapper (the node of the reference's menu) with an even
         #   Quality q moves its result half a pixel to the right, on x only:
@@ -8436,10 +8435,10 @@ KNOWN = {
         #   0.0232 (0.224, 0.0155) with centre (16, 12), Length 30 and
         #   Samples 2; and, at Quality 3 (centre (21, 41), column 7 of the
         #   image made 3 times smaller), 0.5, 0.00608 (0.0255, 0.00356).
-        ("DirBlur radial, centre on a whole pixel", None),
-        ("DirBlur radial, centre on a whole pixel, length 2, PixelAspect "
-         "2", None),
-        ("DirBlur radial, centre on a whole pixel, length 30, samples "
+        ("DirBlurWrapper radial, centre on a whole pixel", None),
+        ("DirBlurWrapper radial, centre on a whole pixel, length 2, "
+         "PixelAspect 2", None),
+        ("DirBlurWrapper radial, centre on a whole pixel, length 30, samples "
          "2", None),
         ("DirBlurWrapper radial, length 20, Quality 3", None),
         # - Zoom with a positive Length: in the reference, a pixel closer to
@@ -8466,9 +8465,9 @@ KNOWN = {
         #   the reference (held, kept) and 0 in DirBlur2 (no free sample
         #   before the walk stops, one pixel past the centre); with Pixel
         #   Offset -2 too, 0.217 in B against 2.13.
-        ("DirBlur zoom, pixeloffset -2, centre between pixels", None),
-        ("DirBlur zoom, holdout alpha, centre between pixels", None),
-        ("DirBlur zoom, holdout alpha, pixeloffset -2, centre between "
+        ("DirBlurWrapper zoom, pixeloffset -2, centre between pixels", None),
+        ("DirBlurWrapper zoom, holdout alpha, centre between pixels", None),
+        ("DirBlurWrapper zoom, holdout alpha, pixeloffset -2, centre between "
          "pixels", None),
         # - Zoom and Radial at a Quality above 1: the reference places its
         #   centre in pixel indices (pixel (x, y) sampled at (x, y)) and
