@@ -1741,7 +1741,10 @@ DirBlur2Plugin::linearRod(double time,
 
 // Zoom: the samples of a pixel are at most the reach of the samples away from it (sampleReach(); the walk of a
 // holdout goes on only over held pixels, which are in the Source), plus one pixel for the rounding to the nearest
-// pixel. The region also covers the centre, with one pixel around it, the same on every side.
+// pixel. The region also covers the centre, with one pixel around it, the same on every side. With a negative
+// Length, the samples go away from the centre (those that a negative Pixel Offset adds go towards it, within the
+// reach), so a pixel outside of the box of the Source and the centre reads the Source only within the reach:
+// the same bound holds.
 OfxRectD
 DirBlur2Plugin::zoomRod(double time,
                         double par,
@@ -1758,17 +1761,6 @@ DirBlur2Plugin::zoomRod(double time,
     r.y1 = (std::min)( src.y1, std::floor(c.y) - 1. ) - padY;
     r.x2 = (std::max)( src.x2, std::floor(c.x) + 2. ) + padX;
     r.y2 = (std::max)( src.y2, std::floor(c.y) + 2. ) + padY;
-    if (_length->getValueAtTime(time) < 0.) {
-        // with a negative Length, at least the region of the reference: from the Source and the centre
-        // (towards the bottom left, from c - 0.5, the index of the pixel whose centre it is), by the length
-        // plus its whole part f, rounded outwards, one pixel less towards the bottom left and one more
-        // towards the top right
-        const double f = std::floor(lq);
-        r.x1 = (std::min)( r.x1, std::ceil( (std::min)(src.x1, c.x - 0.5) - lq ) + 1. - f );
-        r.y1 = (std::min)( r.y1, std::ceil( (std::min)(src.y1, c.y - 0.5) - lq ) + 1. - f );
-        r.x2 = (std::max)( r.x2, std::floor( (std::max)(src.x2, c.x) + lq ) + f + 1. );
-        r.y2 = (std::max)( r.y2, std::floor( (std::max)(src.y2, c.y) + lq ) + f + 1. );
-    }
 
     return r;
 }

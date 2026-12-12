@@ -5941,8 +5941,9 @@ def _db_rod(name, knobs, **kwargs):
     (the maintainer's decisions of 2026-12-10 and 2026-12-11); its Radial
     box is that of the circle around its centre, half a pixel lower left
     than DirBlur2's (see _db_params()). Where the reference's region holds
-    pixels that cannot read the Source (Radial with a Pixel Aspect other
-    than 1), DirBlur2's is smaller: a documented difference (KNOWN).
+    pixels that cannot read the Source (Zoom with a negative Length, Radial
+    with a Pixel Aspect other than 1), DirBlur2's is smaller on those sides:
+    a documented difference (KNOWN).
     """
     return _db(name + ", RoD", knobs,
                **dict(dict(compare="rod", tolerance=1e-6, encloses=True),
@@ -8590,6 +8591,42 @@ KNOWN = {
         ("DirBlur radial, length 20, Quality 2", None),
         ("DirBlurWrapper radial, Quality 3.5, RoD", None),
         ("DirBlur radial, Quality 3.5, RoD", None),
+        # - Zoom with a negative Length, the region of definition: the
+        #   reference's grows the box of the Source and the centre (towards the
+        #   bottom left from c - 0.5, the index of the pixel whose centre it
+        #   is; towards the top right from c) by the length L plus its whole
+        #   part, rounded outwards, one pixel less towards the bottom left and
+        #   one more towards the top right: x1 = ceil(min(x1, c - 0.5) - L) + 1
+        #   - floor(L), x2 = floor(max(x2, c) + L) + floor(L) + 1, the same
+        #   along y. With a negative Length the samples go away from the
+        #   centre, so a pixel outside of the box of the Source and the centre
+        #   reads the Source only within the reach of the samples (L, or the
+        #   samples that a negative Pixel Offset adds): the reference's pixels
+        #   beyond that are black. DirBlur2's region is that box grown by the
+        #   reach, rounded down, plus one pixel, on every side, so it is
+        #   smaller where the reference's is twice the length, and it still
+        #   holds every pixel that DirBlur2 fills (DirBlur2 had the reference's
+        #   region as a lower bound from the commit "DirBlur2: the Zoom region
+        #   of definition holds every pixel it fills" until "DirBlur2: the Zoom
+        #   region of definition with a negative Length is the one it fills").
+        #   Measured on hash (32 x 32; the reference's region, then
+        #   DirBlur2's): Length -5, centre (16, 16), (-9, -9, 43, 43) and (-6,
+        #   -6, 38, 38); Length -10.7, centre (-50.5, -30.7), (-70, -50, 53,
+        #   53) and (-62, -43, 43, 43); Length -5, centre (320.6, 240.4), (-9,
+        #   -9, 331, 251) and (-6, -6, 329, 248); Length -10, centre (100, 80),
+        #   Quality 2, in DirBlurWrapper (-20, -20, 122, 102) and (-14, -14,
+        #   116, 96), in DirBlur (-9, -9, 61, 51) and (-6, -6, 58, 48). Where
+        #   the reach is larger than twice the length (Length -0.7 and -0.4, or
+        #   Pixel Offset -60), DirBlur2's region encloses the reference's. Each
+        #   case has a twin with a tolerance just above its largest side
+        #   difference, 3 to 10 pixels on regions 44 to 140 pixels wide
+        #   (TWINS).
+        ("DirBlurWrapper zoom, length -5, RoD", None),
+        ("DirBlurWrapper zoom, length -10.7, centre bottom left, RoD", None),
+        ("DirBlurWrapper zoom, length -5, centre 320.6,240.4, RoD", None),
+        ("DirBlurWrapper zoom, length -10, centre 100,80, Quality 2, "
+         "RoD", None),
+        ("DirBlur zoom, length -10, centre 100,80, Quality 2, RoD", None),
         # - Radial with a Pixel Aspect other than 1, the region of definition:
         #   the reference's is the box of the circle around the centre through
         #   the farthest corner of the Source, whatever Pixel Aspect is, but
@@ -9006,6 +9043,16 @@ TWINS = {
         {"outliers": 3, "outlier_tolerance": 2.1},
     "DirBlurWrapper radial, PixelAspect 2, pixeloffset 2, samples 3, RoD":
         {"tolerance": 5.1},
+    "DirBlurWrapper zoom, length -5, RoD":
+        {"tolerance": 5.1},
+    "DirBlurWrapper zoom, length -10.7, centre bottom left, RoD":
+        {"tolerance": 11.},
+    "DirBlurWrapper zoom, length -5, centre 320.6,240.4, RoD":
+        {"tolerance": 3.1},
+    "DirBlurWrapper zoom, length -10, centre 100,80, Quality 2, RoD":
+        {"tolerance": 6.1},
+    "DirBlur zoom, length -10, centre 100,80, Quality 2, RoD":
+        {"tolerance": 3.1},
 }
 for _name, _bound in TWINS.items():
     if _name not in _BY_NAME or _BY_NAME[_name]["known"] is None:
