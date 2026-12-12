@@ -875,6 +875,8 @@ IMAGES["vb_box_one_u12"] = {
     "py": lambda x, y: (12. * _vb_box_one(x, y)[0], 0., 0., 1.)}
 # An element on the left of the image (Mirror).
 IMAGES["element"] = dict(IMAGES["ramp"], box=(2, 4, 12, 20))
+# The ramp in a small box (Blur: how far Expand RoD grows the output).
+IMAGES["ramp_box44"] = dict(IMAGES["ramp"], box=(4, 4, 14, 14))
 # The ramp without alpha (an RGB Source, general context in OFX).
 IMAGES["ramp_rgb"] = dict(IMAGES["ramp"], rgb=True)
 # "Aa" and "Ba" without colour channels (Alpha streams; Alpha inputs in OFX).
@@ -4388,6 +4390,28 @@ CASES += [
          (CIMG + "CImgBlur", {"size": [16, 16], "quality": 4,
                               "boundary": "Nearest"}),
          input="ramp", channels="rgba", tolerance=1e-5),
+    # On the ramp defined in a box only, Expand RoD grows the output by the
+    # reach of the blur: floor(1.5 size) at size 7 (not reduced), the reach
+    # of the reduced blur at size 17 (by 2). With Boundary Nearest, a larger
+    # RoD would show the repeated edges of the box beyond that reach.
+    case("Blur size 7, ramp in a box, Expand RoD (crop off), BlurCImg "
+         "boundary Nearest",
+         ("Blur", {"size": 7, "crop": False}),
+         (CIMG + "CImgBlur", {"size": [7, 7], "boundary": "Nearest"}),
+         input="ramp_box44", channels="rgba", tolerance=1e-5),
+    case("Blur size 17, ramp in a box, Expand RoD (crop off), BlurCImg "
+         "boundary Nearest",
+         ("Blur", {"size": 17, "crop": False}),
+         (CIMG + "CImgBlur", {"size": [17, 17], "boundary": "Nearest"}),
+         input="ramp_box44", channels="rgba", tolerance=1e-5),
+    case("Blur size 7, ramp in a box, Expand RoD (crop off), RoD",
+         ("Blur", {"size": 7, "crop": False}),
+         (CIMG + "CImgBlur", {"size": [7, 7], "boundary": "Nearest"}),
+         input="ramp_box44", channels="rgba", compare="rod", tolerance=1e-6),
+    case("Blur size 17, ramp in a box, Expand RoD (crop off), RoD",
+         ("Blur", {"size": 17, "crop": False}),
+         (CIMG + "CImgBlur", {"size": [17, 17], "boundary": "Nearest"}),
+         input="ramp_box44", channels="rgba", compare="rod", tolerance=1e-6),
     case("Laplacian size 3, tail", ("Laplacian", {"size": 3}),
          (CIMG + "CImgLaplacian", {"size": [3, 3]}),
          input="impulse", tolerance=1e-5),
@@ -9246,15 +9270,18 @@ KNOWN = {
         # off): 960 of 1024 pixels, up to 0.0614; ErodeBlur size 12
         # (Quality 15, also with the source at 3,5): 32 pixels (x = 29), up
         # to 0.42; size -12, Blur 0.5: 288 pixels, up to 0.076; size 4,
-        # Quality 5: 64 pixels (x = 23, 24), up to 0.29. Twins: the five
-        # Blur cases where every pixel differs bound the value
-        # (value_twin); the others allow their pixels past the tolerance,
-        # each within a bound (twin).
+        # Quality 5: 64 pixels (x = 23, 24), up to 0.29; Blur size 17
+        # gaussian on the ramp in a box (Quality 15, crop off): all 1024
+        # pixels, up to 0.030. Twins: the six Blur cases where every pixel
+        # differs bound the value (value_twin); the others allow their
+        # pixels past the tolerance, each within a bound (twin).
         ("Blur size 5, Quality 4, triangle", value_twin(0.063)),
         ("Blur size 5, Quality 4, quadratic", value_twin(0.063)),
         ("Blur size 7, Quality 4, gaussian", value_twin(0.063)),
         ("Blur size 24, default Quality, gaussian", value_twin(0.056)),
         ("Blur size 30, default Quality, quadratic", value_twin(0.045)),
+        ("Blur size 17, ramp in a box, Expand RoD (crop off), BlurCImg "
+         "boundary Nearest", value_twin(0.031)),
         ("Blur size 16, Quality 4, gaussian", twin(970, 0.062)),
         ("Blur size 16, Quality 4, gaussian, Expand RoD (crop off)",
          twin(970, 0.062)),
@@ -9303,6 +9330,17 @@ KNOWN = {
         # reference, 2.70 for ours), a fifth of the range of the values, so
         # no twin.
         ("Blur size 12, Quality 0, gaussian", None),
+        # Expand RoD with a reduction (#543). Ours grows the output by the
+        # reach of the reduced blur: the reduced pixels whose block meets
+        # the source, the radius of the reduced kernel, and the pixels
+        # that the enlargement gives a weight. The reference's bounding box
+        # is one pixel larger on each side. Measured: size 17 on the ramp in
+        # the box 4,4-14,14 (Quality 15, by 2), in pixels: ours -19,-21 to
+        # 37,39, the reference's -20,-22 to 38,40. Without a reduction (size
+        # 7), both pad the source by floor(1.5 size). The twin bounds the
+        # difference at one pixel, so that a larger RoD still fails.
+        ("Blur size 17, ramp in a box, Expand RoD (crop off), RoD",
+         value_twin(1.1)),
         # ErodeBlur's per-axis sizes (#543). Both apply only the larger
         # size in pixels (x if they are equal) when the signs differ, the
         # other taken as 0, and one pass with the thresholds of the radius

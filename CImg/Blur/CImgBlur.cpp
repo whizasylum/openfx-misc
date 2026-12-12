@@ -1732,6 +1732,49 @@ enlargeLine(const ReducedLine& r,
     }
 }
 
+// ErodeBlur version 5, Blur version 5: the radius, in reduced pixels, of the half kernel that blurs a line
+// reduced by f (makeReducedKernel(); firGaussian() at f = 1 has the same one)
+inline int
+reducedKernelRadius(FilterEnum filter,
+                    double size,
+                    int f)
+{
+    const double reducedSize = size / (std::max)(1, f);
+
+    return (filter == eFilterGaussianFIR) ? firGaussianRadius(reducedSize) : sampledKernelRadius(filter, reducedSize);
+}
+
+// ErodeBlur version 5, Blur version 5: [*reach1, *reach2), the pixels that the blur of reducedBlurAxis(), with
+// the factor f and the half kernel of the given radius (in reduced pixels), spreads the pixels [x1, x2) to:
+// the reduced pixels whose block meets [x1, x2), radius more on each side, then the pixels that the
+// enlargement gives a nonzero weight on one of those (the position (X + 0.5)/f - 0.5 is within one reduced
+// pixel of them). At f = 1, radius pixels on each side. It is exact with the Black boundary; with Nearest, it is
+// the reach of the source pixels, and the repeated edges beyond it are not part of the output. The RoI reads
+// more (reducedBlurMargin()): the blocks that straddle its edges.
+inline void
+reducedBlurReach(int x1,
+                 int x2,
+                 int f,
+                 int radius,
+                 int* reach1,
+                 int* reach2)
+{
+    const long long ff = (std::max)(1, f);
+    // the floor of a / ff, for ff > 0
+    auto floorDiv = [ff](long long a) {
+                        return (a >= 0) ? a / ff : -( (-a + ff - 1) / ff );
+                    };
+    const long long kMin = floorDiv(x1) - radius;
+    const long long kMax = floorDiv(static_cast<long long>(x2) - 1) + radius;
+    // the first X with (X + 0.5)/f - 0.5 > kMin - 1, and the last one with (X + 0.5)/f - 0.5 < kMax + 1
+    const long long first = ff * kMin - (ff + 2) / 2 + 1; // floor((-f - 1) / 2) is -((f + 2) / 2)
+    const long long last = ff * kMax + (3 * ff - 2) / 2;
+    const long long lo = static_cast<long long>(INT_MIN);
+    const long long hi = static_cast<long long>(INT_MAX);
+    *reach1 = static_cast<int>( (std::min)( (std::max)(first, lo), hi ) );
+    *reach2 = static_cast<int>( (std::min)( (std::max)(last + 1, lo), hi ) );
+}
+
 // ErodeBlur version 5, Blur version 5: the FIR Gaussian blur (or Blur's Box, Triangle or Quadratic filter)
 // of the given size along one axis, with the reduction factor f (reducedBlurFactor()). With f > 1, each line
 // is reduced by averaging blocks of f pixels (reduceLine()), blurred by the filter of size size/f
@@ -2543,6 +2586,20 @@ public:
         params.alphaThreshold = _alphaThreshold ? _alphaThreshold->getValueAtTime(time) : 0.;
     }
 
+    // Blur version 5, with the Quality (usesQuality()): *dstRoD is srcRoD expanded by the true reach of the
+    // blur of sizes sx, sy (reducedBlurReach()); the RoI reads more (sampledBlurMargin(), gaussianMargin())
+    static void expandRoDWithQuality(const OfxRectI& srcRoD,
+                                     const CImgBlurParams& params,
+                                     double sx,
+                                     double sy,
+                                     OfxRectI* dstRoD)
+    {
+        const int fx = blurQualityFactor(params, sx);
+        const int fy = blurQualityFactor(params, sy);
+        reducedBlurReach(srcRoD.x1, srcRoD.x2, fx, reducedKernelRadius(params.filter, sx, fx), &dstRoD->x1, &dstRoD->x2);
+        reducedBlurReach(srcRoD.y1, srcRoD.y2, fy, reducedKernelRadius(params.filter, sy, fy), &dstRoD->y1, &dstRoD->y2);
+    }
+
     bool getRegionOfDefinition(const OfxRectI& srcRoD,
                                const OfxPointD& renderScale,
                                const CImgBlurParams& params,
@@ -2559,21 +2616,32 @@ public:
             if ( !(sx > 0.) && !(sy > 0.) ) {
                 return false; // identity
             }
-            cimgPadRect(*dstRoD, erodeBlurMargin(sx, params), erodeBlurMargin(sy, params), dstRoD);
+            // the true reach of the blur (the RoI reads more: erodeBlurMargin())
+            if (sx > 0.) {
+                const int f = reducedBlurFactor(sx, params.erodeQuality);
+                reducedBlurReach(srcRoD.x1, srcRoD.x2, f, reducedKernelRadius(eFilterGaussianFIR, sx, f), &dstRoD->x1, &dstRoD->x2);
+            }
+            if (sy > 0.) {
+                const int f = reducedBlurFactor(sy, params.erodeQuality);
+                reducedBlurReach(srcRoD.y1, srcRoD.y2, f, reducedKernelRadius(eFilterGaussianFIR, sy, f), &dstRoD->y1, &dstRoD->y2);
+            }
             retval = true;
         } else if ( params.expandRoD && !Coords::rectIsEmpty(srcRoD) ) {
             if ( filterIsGaussian(params.filter) ) {
                 if ( gaussianIsNoOp(params.filter, sx, params.orderX, sy, params.orderY, 1.) ) {
                     return false; // identity
                 }
-                cimgPadRect(*dstRoD, gaussianMargin(params, sx) + params.orderX, gaussianMargin(params, sy) + params.orderY, dstRoD);
+                if ( usesQuality(params) ) {
+                    expandRoDWithQuality(srcRoD, params, sx, sy, dstRoD);
+                } else {
+                    cimgPadRect(*dstRoD, gaussianMargin(params, sx) + params.orderX, gaussianMargin(params, sy) + params.orderY, dstRoD);
+                }
             } else if ( (params.filter == eFilterBox) || (params.filter == eFilterTriangle) || (params.filter == eFilterQuadratic) ) {
                 if ( (sx <= 1) && (sy <= 1) && (params.orderX == 0) && (params.orderY == 0) ) {
                     return false; // identity
                 }
                 if ( usesQuality(params) ) {
-                    cimgPadRect(*dstRoD, sampledBlurMargin(sx, blurQualityFactor(params, sx), params),
-                                sampledBlurMargin(sy, blurQualityFactor(params, sy), params), dstRoD);
+                    expandRoDWithQuality(srcRoD, params, sx, sy, dstRoD);
                 } else {
                     // versions before 5: the Box filter applied once (Box), twice (Triangle) or three times
                     const int iter = boxIterations(params.filter);
@@ -3139,7 +3207,7 @@ public:
     }
 
     // Blur version 5: the margin, in pixels, that the Box, Triangle or Quadratic blur of size s on an image
-    // reduced by f reads around a pixel (and spreads it, for Expand RoD): the radius of the sampled kernel of
+    // reduced by f reads around a pixel (its RoI; it spreads it less, see reducedBlurReach()): the radius of the sampled kernel of
     // size s/f, in reduced pixels, plus the two reduced pixels of the reduction and of the enlargement
     static int sampledBlurMargin(double s,
                                  int f,
@@ -3199,7 +3267,7 @@ public:
     }
 
     // the margin, in pixels, that a (quasi-)Gaussian blur of size s reads around a pixel (and spreads it, for
-    // Expand RoD): 1.5 times the size (the FIR Gaussian's crop, at least 3 pixels for the IIR ones), plus the
+    // Expand RoD without the Quality: reducedBlurReach() with it): 1.5 times the size (the FIR Gaussian's crop, at least 3 pixels for the IIR ones), plus the
     // two reduced pixels of the Quality's reduction and enlargement (Blur version 5)
     static int gaussianMargin(const CImgBlurParams& params,
                               double s)
