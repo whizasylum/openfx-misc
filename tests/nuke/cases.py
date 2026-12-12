@@ -931,6 +931,20 @@ IMAGES["hash_alpha_ramp"] = {
 # "hash" beyond the format on every side (a Source larger than the format).
 IMAGES["hash_big"] = dict(IMAGES["hash"], box=(-5, -3, WIDTH + 5, HEIGHT + 3))
 
+
+def _mask_wide(x, y):
+    del y  # along x
+    return (-1. + 4. * x / (WIDTH - 1.),) * 4
+
+
+# A mask from -1 (x = 0) to 3 (the last column), RGB the same: at Mix 0.5,
+# mask x Mix is still outside [0, 1] on both sides.
+IMAGES["mask_wide"] = {
+    "nuke": ("-1 + 4 * x / %d" % (WIDTH - 1),) * 4,
+    "py": _mask_wide,
+}
+
+
 # The inverse of the reference's sRGB and rec709 curves (Colorspace input
 # sRGB or rec709), in Python and as a Nuke expression of v.
 def _from_srgb(v):
@@ -3317,6 +3331,29 @@ for _nuke_filter, _ofx_filter in (("linear", "Bilinear"), ("cubic", "Cubic"),
                     "Mitchell", "Lanczos4", "Lanczos6", "Sinc4") else {},
                 translate=[cx(_t[0]), _t[1]], filter=_ofx_filter)),
             input="checker", region=INNER, channels="rgba", tolerance=1e-3))
+# Clamp in version 2 sets the negative values to 0 and keeps the overshoot
+# above 1 of a sharp filter (#571): Rifman rings on both sides of the
+# checker's edges, whose red and green also go below 0. With Downscale
+# Filtering Rows, which also sets to 0 the negative results of its first
+# pass, it matches the reference; with the default, Exact, only the negative
+# output values are set to 0
+# (DOCUMENTED, https://github.com/NatronGitHub/openfx-supportext/issues/402).
+for _plugin, _kwargs in (
+        ("Transform", {}),
+        # its Mask clip is mandatory in hostDemo's general context
+        ("TransformMasked", dict(clips={"Source": "checker",
+                                        "Mask": "white"}))):
+    for _suffix, _downscale in ((", Rows", ROWS), (" (Exact)", {})):
+        CASES.append(case(
+            "%s filter Rifman, translate 0.3125,0.59375, clamp%s"
+            % (_plugin, _suffix),
+            (_plugin, {"translate": [.3125, .59375], "filter": "Rifman",
+                       "clamp": True}),
+            (ofx_id(_plugin + "Plugin"), dict(
+                _downscale, translate=[cx(.3125), .59375], filter="Rifman",
+                clamp=1)),
+            input="checker", region=INNER, channels="rgba", tolerance=1e-3,
+            **_kwargs))
 CASES.append(case(
     "Transform cubic, scale 0.5 (minification)",
     ("Transform", {"scale": .5, "center": CENTRE["nuke"]}),
@@ -3420,6 +3457,21 @@ CASES += [
          nuke_inputs=["checker", "mask"],
          clips={"Source": "checker", "Mask": "mask"}, region=(9, 9, 23, 23),
          channels="rgba", tolerance=1e-3),
+]
+# Version 2 weights the transformed image by mask x Mix clamped to [0, 1], at
+# every Mix (#573): a mask from -1 to 3 transforms nothing where mask x Mix
+# is 0 or less, and fully where it is 1 or more.
+for _mix in (1, .5, 1.5):
+    CASES.append(case(
+        "TransformMasked translate 3,-2 on a mask -1 to 3, mix %g" % _mix,
+        ("TransformMasked", dict(MASKED, translate=[3, -2], filter="impulse",
+                                 mix=_mix)),
+        (ofx_id("TransformMaskedPlugin"), {"translate": [cx(3), -2],
+                                           "filter": "Impulse",
+                                           "mix": _mix}),
+        nuke_inputs=["checker", "mask_wide"],
+        clips={"Source": "checker", "Mask": "mask_wide"}, channels="rgba"))
+CASES += [
     # the channels that are not transformed are the source's (#271)
     case("TransformMasked translate 3,-2, channels rgb",
          ("TransformMasked", {"translate": [3, -2], "filter": "impulse",
@@ -7846,6 +7898,21 @@ KNOWN = {
         # the axis, a defect of the reference, not matched (maintainer,
         # 2026-12-10)
         ("Transform translate 0.5,0.25 cubic, edges", twin(34, 0.98)),
+        # Transform and TransformMasked 2, Clamp with a sharp filter on an
+        # image whose first filtering pass goes below 0 (Rifman on the
+        # checker, whose red and green go below 0): the reference sets to 0
+        # the negative results of its first filtering pass as well as those
+        # of the output, so its values are higher near the edges (0.547
+        # where ours gives 0.203). Ours sets only the negative output values
+        # to 0, except with Downscale Filtering
+        # Rows, which matches the reference (the ", Rows" cases): the
+        # maintainer kept SupportExt's Clamp so
+        # (https://github.com/NatronGitHub/openfx-supportext/issues/402).
+        # 272 of 484 pixels, by up to 0.344
+        ("Transform filter Rifman, translate 0.3125,0.59375, clamp (Exact)",
+         twin(275, 0.35)),
+        ("TransformMasked filter Rifman, translate 0.3125,0.59375, clamp "
+         "(Exact)", twin(275, 0.35)),
         ("Blur size 4 on the ramp (edges)", twin(546, 1.8)),
         ("Convolve2 3x3 kernel, edges", twin(126, 1.9)),
         ("Roto no clip, Source in a box", twin(478, 2.0)),

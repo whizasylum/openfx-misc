@@ -1543,15 +1543,21 @@ tests=(
     # so each output pixel is one weight of the kernel at d = 0.75, divided by the sum of the
     # truncated kernel: Lanczos4 -0.08388 0.86861 0.233 -0.01773 (rows 31-34),
     # Lanczos6 0.03011 -0.13327 0.89277 0.27101 -0.068 0.00738 (rows 30-35), Sinc4 -0.20192 1.00962
-    # 0.33654 -0.14423 (rows 31-34); with Clamp, each 1D pass is clamped to its two nearest pixels
+    # 0.33654 -0.14423 (rows 31-34); with Clamp in version 1, each 1D pass is clamped to its two nearest pixels;
+    # in version 2, Clamp sets the negative values to 0 and keeps the overshoot above 1, with Deringing each 1D
+    # pass is clamped to the range of the values it read (#571)
     "Transform Lanczos4 impulse|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0.86861,0.86861,0.86861,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Lanczos4 --frames 0 --window 32,32,33,33"
     "Transform Lanczos4 impulse row 31|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=-0.08388,-0.08388,-0.08388,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Lanczos4 --frames 0 --window 32,31,33,32"
     "Transform Lanczos6 impulse|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0.89277,0.89277,0.89277,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Lanczos6 --frames 0 --window 32,32,33,33"
     "Transform Lanczos6 impulse row 30|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0.03011,0.03011,0.03011,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Lanczos6 --frames 0 --window 32,30,33,31"
     "Transform Sinc4 impulse|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=1.00962,1.00962,1.00962,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Sinc4 --frames 0 --window 32,32,33,33"
     "Transform Sinc4 impulse row 34|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=-0.14423,-0.14423,-0.14423,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Sinc4 --frames 0 --window 32,34,33,35"
-    "Transform Sinc4 clamp impulse|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=1,1,1,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Sinc4 clamp=1 --frames 0 --window 32,32,33,33"
+    "Transform 1 Sinc4 clamp impulse|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=1,1,1,1||-m 1 -i Source=file:kimpulse.pfm translate=0,0.25 filter=Sinc4 clamp=1 --frames 0 --window 32,32,33,33"
+    "Transform 1 Sinc4 clamp impulse row 31|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0,0,0,1||-m 1 -i Source=file:kimpulse.pfm translate=0,0.25 filter=Sinc4 clamp=1 --frames 0 --window 32,31,33,32"
+    "Transform Sinc4 clamp impulse|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=1.00962,1.00962,1.00962,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Sinc4 clamp=1 --frames 0 --window 32,32,33,33"
     "Transform Sinc4 clamp impulse row 31|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0,0,0,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Sinc4 clamp=1 --frames 0 --window 32,31,33,32"
+    "Transform Sinc4 deringing impulse|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=1,1,1,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Sinc4 deringing=1 --frames 0 --window 32,32,33,33"
+    "Transform Sinc4 deringing impulse row 31|net.sf.openfx.TransformPlugin|filter|float|tol=1e-4+mean=0,0,0,1||-i Source=file:kimpulse.pfm translate=0,0.25 filter=Sinc4 deringing=1 --frames 0 --window 32,31,33,32"
     # the 2- and 4-tap filters, the same impulse: row 32 is the weight of the next pixel at d = 0.75, row 33
     # that of the current one, times the x weight of the current pixel at d = 0 (1, but 8/9 for Mitchell,
     # 2/3 for Parzen and 1/2 for Notch, which do not interpolate): the formulas of ofxsFilter.h. Transform
@@ -3027,6 +3033,16 @@ tests=(
     # 0.870 (it was 0.824 and 0.857: no left part, and only half the source on part of the right)
     "TransformMasked mix 0.5|net.sf.openfx.TransformMaskedPlugin|general|*|mean=0.870,0.870,0.870,0.870+tol=0.005||-i Source=solid:1,1,1,1 -i Mask=none translate=200,0 mix=0.5"
     "CornerPinMasked mix 0.5|net.sf.openfx.CornerPinMaskedPlugin|general|*|mean=0.870,0.870,0.870,0.870+tol=0.005||-i Source=solid:1,1,1,1 -i Mask=none to1=200,0 to2=920,0 to3=920,576 to4=200,576 mix=0.5"
+    # #573: TransformMasked 2 weights the transformed image by mask x Mix clamped to [0, 1], at every Mix; version 1
+    # by mask x Mix, Mix clamped to [0, 1]. Translated by 200, the transformed image covers 0.740 of the project (0
+    # elsewhere) over the source 1: a weight w gives a mean of 1 - 0.260 w (mask 2: w = 1 in version 2, 2 in version
+    # 1; mask -1: 0 and -1; mask 0.5 at Mix 1.5: 0.75 and 0.5)
+    "TransformMasked mask 2|net.sf.openfx.TransformMaskedPlugin|general|float|mean=0.740,0.740,0.740,0.740+tol=0.005||-i Source=solid:1,1,1,1 -i Mask=solid:2,2,2,2 translate=200,0 --frames 0"
+    "TransformMasked 1 mask 2|net.sf.openfx.TransformMaskedPlugin|general|float|mean=0.479,0.479,0.479,0.479+tol=0.005||-m 1 -i Source=solid:1,1,1,1 -i Mask=solid:2,2,2,2 translate=200,0 --frames 0"
+    "TransformMasked mask -1|net.sf.openfx.TransformMaskedPlugin|general|float|mean=1,1,1,1+tol=0.005||-i Source=solid:1,1,1,1 -i Mask=solid:-1,-1,-1,-1 translate=200,0 --frames 0"
+    "TransformMasked 1 mask -1|net.sf.openfx.TransformMaskedPlugin|general|float|mean=1.260,1.260,1.260,1.260+tol=0.005||-m 1 -i Source=solid:1,1,1,1 -i Mask=solid:-1,-1,-1,-1 translate=200,0 --frames 0"
+    "TransformMasked mask 0.5 mix 1.5|net.sf.openfx.TransformMaskedPlugin|general|float|mean=0.805,0.805,0.805,0.805+tol=0.005||-i Source=solid:1,1,1,1 -i Mask=solid:0.5,0.5,0.5,0.5 translate=200,0 mix=1.5 --frames 0"
+    "TransformMasked 1 mask 0.5 mix 1.5|net.sf.openfx.TransformMaskedPlugin|general|float|mean=0.870,0.870,0.870,0.870+tol=0.005||-m 1 -i Source=solid:1,1,1,1 -i Mask=solid:0.5,0.5,0.5,0.5 translate=200,0 mix=1.5 --frames 0"
     # SupportExt#184: DirBlur with Motion Blur 0 rendered 0.999 of the transform (a 337.16 pixel
     # translation instead of 337.5 here). The mean of the shifted ramp on the window is 162.5/720
     # (it was 0.226291)
