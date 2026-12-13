@@ -29,12 +29,12 @@
 #include <algorithm>
 #include <cassert>
 #include <cfloat>
+#include <cmath> // std::isinf
 #include <iterator> // std::size
 
 #include "ofxsImageEffect.h"
 #include "ofxsProcessing.H"
 #include "ofxsMaskMix.h" // kParamMix, kParamMaskApply, ofxsMaskMixPix
-#include "ofxsMerging.h" // MergeImages2D::mergeFiniteInput
 #ifdef OFX_EXTENSIONS_NATRON
 #include "ofxNatron.h"
 #endif
@@ -178,8 +178,7 @@ softWeight(OfxsCurveEnum curve,
 /// The Source pixel srcPixRGBA (RGBA, not normalized), before the shape is drawn over it: Premultiply
 /// multiplies its RGB by the shape weight w (1 inside the shape, 0 outside; 1 - w with Invert), and
 /// Replace clears the processed channels. A zero weight gives 0, also for an infinite or NaN Source
-/// (inf * 0 would be NaN), and an infinite Source is made finite (+-FLT_MAX) first, as in the Merge
-/// operators (MergeImages2D::mergeFiniteInput; a NaN stays NaN where the weight is not 0).
+/// (inf * 0 would be NaN); an infinite Source stays infinite where the weight is not 0, and a NaN stays NaN.
 template<bool processR, bool processG, bool processB, bool processA>
 inline void
 prepareSource(const Options& options,
@@ -189,7 +188,7 @@ prepareSource(const Options& options,
     if (options.premult) {
         const float m = options.invert ? 1.f - w : w;
         for (int c = 0; c < 3; ++c) {
-            srcPixRGBA[c] = (m == 0.f) ? 0.f : MergeImages2D::mergeFiniteInput<float>(srcPixRGBA[c]) * m;
+            srcPixRGBA[c] = (m == 0.f) ? 0.f : srcPixRGBA[c] * m;
         }
     }
     if (options.replace) {
@@ -206,6 +205,17 @@ prepareSource(const Options& options,
             srcPixRGBA[3] = 0.f;
         }
     }
+}
+
+/// The over t + B (1 - a) of the shape color t (premultiplied, alpha a) on the Source B: where the shape is opaque
+/// (1 - a = 0), an infinite Source is covered and gives t, not t + inf * 0 = NaN; a NaN Source stays NaN. The sum
+/// is one expression, as before (a fused multiply-add where the compiler contracts it).
+inline float
+overSource(float t,
+           float src,
+           float oneMinusAlpha)
+{
+    return ( (oneMinusAlpha == 0.f) && std::isinf(src) ) ? t : t + src * oneMinusAlpha;
 }
 
 /// A color parameter value.
@@ -352,10 +362,10 @@ protected:
         }
         // Premultiply and Replace; tmpPix[4] is the shape weight
         prepareSource<processR, processG, processB, processA>(_drawOptions, tmpPix[4], srcPixRGBA);
-        tmpPix[0] = processR ? (tmpPix[0] + srcPixRGBA[0] * (1.f - a)) : srcPixRGBA[0];
-        tmpPix[1] = processG ? (tmpPix[1] + srcPixRGBA[1] * (1.f - a)) : srcPixRGBA[1];
-        tmpPix[2] = processB ? (tmpPix[2] + srcPixRGBA[2] * (1.f - a)) : srcPixRGBA[2];
-        tmpPix[3] = processA ? (tmpPix[3] + srcPixRGBA[3] * (1.f - a)) : srcPixRGBA[3];
+        tmpPix[0] = processR ? overSource(tmpPix[0], srcPixRGBA[0], 1.f - a) : srcPixRGBA[0];
+        tmpPix[1] = processG ? overSource(tmpPix[1], srcPixRGBA[1], 1.f - a) : srcPixRGBA[1];
+        tmpPix[2] = processB ? overSource(tmpPix[2], srcPixRGBA[2], 1.f - a) : srcPixRGBA[2];
+        tmpPix[3] = processA ? overSource(tmpPix[3], srcPixRGBA[3], 1.f - a) : srcPixRGBA[3];
         if (nComponents == 1) {
             // ofxsMaskMixPix reads the only channel from tmpPix[0]
             tmpPix[0] = tmpPix[3];

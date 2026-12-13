@@ -101,8 +101,8 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
     "An optional Blur Channel adds blur. The Alpha Channel from UV is only used when the UV values are premultiplied (Premultiplied). " \
     "This plugin concatenates transforms upstream, so that if the nodes upstream output a 3x3 transform " \
     "(e.g. Transform, CornerPin, Dot, NoOp, Switch), the original image is sampled only once.\n" \
-    "In version 3, the Impulse filter takes the pixel that contains the sample position plus 0.01 pixel, and the Box " \
-    "filter interpolates like Cubic without a blur (with a blur, it averages the blurred area).\n" \
+    "In version 3, the Impulse filter takes the pixel that contains the sample position, and the Box " \
+    "filter averages the area that the output pixel covers in the source (with a blur, the blurred area).\n" \
     "Version 2 (obsolete, kept for old projects) multiplies the output by the Alpha Channel from UV, and takes U in pixels along x.\n" \
     "This plugin concatenates transforms upstream." \
 
@@ -117,8 +117,8 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
     "An optional Blur Channel adds blur. The Alpha Channel from UV is only used when the UV values are premultiplied (Premultiplied). " \
     "This plugin concatenates transforms upstream, so that if the nodes upstream output a 3x3 transform " \
     "(e.g. Transform, CornerPin, Dot, NoOp, Switch), the original image is sampled only once.\n" \
-    "In version 3, the Impulse filter takes the pixel that contains the sample position plus 0.01 pixel, and the Box " \
-    "filter interpolates like Cubic without a blur (with a blur, it averages the blurred area).\n" \
+    "In version 3, the Impulse filter takes the pixel that contains the sample position, and the Box " \
+    "filter averages the area that the output pixel covers in the source (with a blur, the blurred area).\n" \
     "Version 2 (obsolete, kept for old projects) multiplies the output by the Alpha Channel from UV, and has Black Outside on by default (version 3 repeats the edge pixels outside the source by default).\n" \
     "This plugin concatenates transforms upstream." \
 
@@ -150,7 +150,10 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 // version 2.0: use kNatronOfxParamProcess* parameters
 // version 2.1: no NaN or infinite output: a source transform that sends a pixel to infinity gives
 //              transparent black (it used to sample at an infinite position), NaN audit;
-//              a transform matrix whose inverse overflows (huge entries, e.g. a concatenated source transform) is reported as not invertible (SupportExt #229)
+//              a transform matrix whose inverse overflows (huge entries, e.g. a concatenated source transform) is reported as not invertible (SupportExt #229);
+//              (#583, also in IDistort and STMap 3.0, LensDistortion 5.0 and 2.1 to 4.1) with Box, a NaN or infinite
+//              UV or blur renders as with the other filters (black, or the edge pixel without Black Outside): its
+//              footprint integral read outside the source (NaN), or got an infinite box (blur)
 // SupportExt#179, in the current minor versions (not released yet, so no further bump): with the Box
 //              filter, the thin band just outside the source image is black (Black Outside) or the
 //              edge colour, not about 4x the edge value (garbage).
@@ -170,11 +173,16 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              takes the area mean (a summed-area table), with edge repeat when Black Outside is off. Version
 //              2.1 (obsolete) keeps the version-2 behaviour, so old projects render as before without an
 //              upstream transform.
-//              (#352, in version 3.0, not released yet) as the tests/nuke reference: the UV derivatives
-//              are forward differences (0 on the last column and row), and the separable blur's kernel
-//              width along x is the length of (|dx/dX| + blur, dx/dY), at least 1 pixel (it was
-//              max(1, |dx/dX| + |dx/dY|) + blur), likewise along y; the kernel scale (1/width) is rounded to
-//              a multiple of 1/64, for widths up to 64/3 pixels.
+//              (#352, in version 3.0, not released yet) the UV derivatives are central differences,
+//              one-sided on the first and last columns and rows (the reference's are forward differences,
+//              half a pixel off, with a derivative of 0 on the last column and row and a du/dY of 0 on the
+//              first row: not copied), and the separable blur's kernel width along x is
+//              the length of (|dx/dX| + blur, dx/dY), at least 1 pixel (it was
+//              max(1, |dx/dX| + |dx/dY|) + blur), likewise along y (the reference gives the longer row its
+//              length and the other axis the footprint's area divided by it, widths that swap where the rows
+//              have the same length: not copied), and the kernel is evaluated at that exact
+//              width (the reference rounds its scale, 1/width, to a multiple of 1/64 for widths up to 64/3
+//              pixels, so its blur width jumps by up to a third: not copied).
 //              (#302, in version 3.0, not released yet) without a blur, where the UV map minifies (its
 //              footprint is wider than one pixel), the filter's kernel is stretched over the footprint (the
 //              separable kernel above with no blur; Box: the area mean), instead of supersampling, which
@@ -182,20 +190,14 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              (#475, in versions 3.0 and 5.0 and the obsolete 2.1 and 4.1, not released yet) a Filter value
 //              outside the filter list (a corrupt project, a buggy host) fails the render with the error
 //              "Unknown filter" (it left the output unwritten, supportext#306)
-//              (#467, in version 3.0, not released yet) the sample position is computed in single precision
-//              (IDistort: U divided by the pixel aspect ratio in a float); without a blur, where the map
-//              magnifies, the filters other than Impulse interpolate at the nearest 1/64 pixel at the render
-//              scale (a tie to the even multiple), and where it minifies, their kernel is stretched over the
-//              footprint with the Blur Channel's quantized argument (it was the exact position and kernel);
-//              Box is the Cubic filter (it was bilinear, and the mean over the footprint); Impulse, with or
-//              without a blur, takes the pixel that contains the position plus 0.01 pixel. This matches the
-//              tests/nuke reference renders (the old renders differed by up to 0.0014 on ramps, about 0.03
-//              where the map minified, and took the other pixel near edges).
-//              (in version 3.0, not released yet) without a blur, where the UV map minifies, the kernel widths
-//              are those of Nuke 15.2 (uvFootprintWidths): the longer row of the footprint, and its area divided
-//              by that length for the other axis (it was the length of both rows: more blur than Nuke where the
-//              map shears along both axes); each side of IDistort's footprint is the shorter of the step to
-//              the next pixel and the step from the previous one (it was the step to the next pixel).
+//              (#467, in version 3.0, not released yet) Impulse, with or without a blur, takes the pixel that
+//              contains the position plus a tie-break for float UV maps aimed at pixel edges (1e-4 pixel, or
+//              the position times FLT_EPSILON)
+//              (the tests/nuke reference takes the pixel at the position plus 0.01 pixel, which shifts the
+//              image visibly near pixel edges: not copied). Box stays the mean over
+//              the footprint (the reference renders Box as Cubic without a blur), and the sample positions and
+//              the kernel arguments stay exact (the reference rounds them to 1/64 steps, up to about 0.0014 on
+//              ramps), as is the kernel width: neither is copied.
 //              (#271, in version 3.0 and the obsolete 2.1, not released yet) Unpremult UV is labelled
 //              Premultiplied and comes after the mask params, as the reference's premultiplied knob; the
 //              shared (Un)premult checkbox, which did nothing, is secret. Rendered pixels are unchanged.
@@ -203,11 +205,21 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              2.1): the edge pixels repeat outside the source, as in the tests/nuke reference renders, also
 //              at a U or V of exactly 0 or 1 (black outside took half or a quarter of the edge pixel there).
 //              (in version 3.0, not released yet) with Premultiplied, a neighbouring UV pixel whose alpha is 0
-//              has no UV: the UV derivative towards it is 0 (its UV of 0 gave a footprint as large as the UV
-//              value, a blurred right or top edge of an object over a transparent background). Version 2.1
-//              is unchanged.
+//              has no UV: the UV derivative is one-sided there, from the other neighbour, or 0 if neither has
+//              a UV (its UV of 0 gave a footprint as large as the UV value, a blurred edge of an object over a
+//              transparent background). Version 2.1 is unchanged.
 // LensDistortion 5.0, IDistort and STMap 3.0: an Output Mode, Direction, Extent or U/V Wrap Mode value that is not
 //              an option (a corrupt project) fails the render with an error (#506)
+// (#539, in every version, no bump) on a host that folds the edge handling of transforms (Natron#2518), the Black
+//              Outside or Extend Edges of the transforms concatenated from upstream replaces Black Outside (Extend
+//              Edges: the edge pixels repeat, as with Black Outside off); there, the RoD of LensDistortion always
+//              has the 1-pixel margin of Black Outside, which the folded value fills. Other hosts render as before.
+// (SupportExt#387, in IDistort and STMap 3.0 and 2.1, LensDistortion 5.0 and 4.1, 3.1 and 2.1, not released yet) with
+//              Black Outside, where the map scales the image down, the supersampling keeps the samples just
+//              outside the source edge, so the edges are antialiased instead of losing their outer half.
+// (#603, in IDistort and STMap 3.0 and 2.1, not released yet) with the multiplane suites, a UV channel of a layer
+//              other than the color layer is read (it was the constant 1, or 0 for Blur: the layer was fetched
+//              by its name, not its OFX plane string).
 #define kPluginVersionMajor 3 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
 #define kPluginVersionMinor 0 // Increment this when you have fixed a bug or made it faster.
 #define kPluginVersionMinorV2 1 // the minor version of the obsolete version 2 (IDistort and STMap)
@@ -247,11 +259,16 @@ constexpr int kPluginVersionUVSquarePixels = 3;
 //              parameters of the Nuke model (anamorphic lens), with defaults that keep the output.
 //              Undistort is transparent black where the model has no inverse. Where the model (or an
 //              upstream transform) minifies, the source footprint of the output pixel comes from the
-//              model, and the filter's kernel is stretched over it (a separable kernel, evaluated exactly,
-//              where IDistort and STMap 3 without a blur quantize its argument; Box: the mean over the
-//              footprint; Impulse: still a point sample).
+//              model, and the filter's kernel is stretched over it (a separable kernel, as in IDistort and
+//              STMap 3 without a blur; Box: the mean over the footprint; Impulse: still a point sample).
 //              (#271, in versions 5.0 and the obsolete 2.1, 3.1 and 4.1, not released yet) the (Un)premult
 //              checkbox, which did nothing, is secret (no minor bump: rendered pixels are unchanged).
+//              Squeeze, Twist and Scale range over 0.1..10, -180..180 and 0.1..100, as in the tests/nuke
+//              reference (a value set outside them, by a script, renders as it is, as in the reference; version
+//              4.1 keeps an unbounded Squeeze).
+//              A Lens parameter of the Nuke model, Spherical by default, before Squeeze: with Spherical,
+//              Squeeze, Twist, Scale and Asymmetric have no effect (as in the tests/nuke reference; version 4.1
+//              has no Lens, and applies them).
 #define kPluginVersionLensDistortionMajor 5 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
 #define kPluginVersionLensDistortionMinor 0 // Increment this when you have fixed a bug or made it faster.
 #define kPluginVersionLensDistortionMinorV4 1 // the minor version of the obsolete versions 2, 3 and 4
@@ -472,36 +489,52 @@ enum OutputModeEnum {
 };
 
 #define kParamK1 "k1"
-#define kParamK1Label "K1", "Nuke: First radial distortion coefficient, k1 in xu = xd / (1 + k1*r^2 + k2*r^4) (without Squeeze and Asymmetric), where xd and xu are the distorted and undistorted positions relative to the distortion center, and r is the distance from xd to the distortion center, in units of half the largest format dimension."
+#define kParamK1Label "K1", "First radial distortion coefficient, k1 in xu = xd / (1 + k1*r^2 + k2*r^4) (without Squeeze and Asymmetric), where xd and xu are the distorted and undistorted positions relative to the distortion center, and r is the distance from xd to the distortion center, in units of half the largest format dimension."
 
 #define kParamK2 "k2"
-#define kParamK2Label "K2", "Nuke: Second radial distortion coefficient, k2 in xu = xd / (1 + k1*r^2 + k2*r^4) (see K1)."
+#define kParamK2Label "K2", "Second radial distortion coefficient, k2 in xu = xd / (1 + k1*r^2 + k2*r^4) (see K1)."
 
 #if 0
 #define kParamK3 "k3"
-#define kParamK3Label "K3", "Nuke: Third radial distortion coefficient (coefficient for r^6)."
+#define kParamK3Label "K3", "Third radial distortion coefficient (coefficient for r^6)."
 
 #define kParamP1 "p1"
-#define kParamP1Label "P1", "Nuke: First tangential distortion coefficient."
+#define kParamP1Label "P1", "First tangential distortion coefficient."
 
 #define kParamP2 "p2"
-#define kParamP2Label "P2", "Nuke: Second tangential distortion coefficient."
+#define kParamP2Label "P2", "Second tangential distortion coefficient."
 #endif
 
 #define kParamCenter "center"
-#define kParamCenterLabel "Center", "Nuke: Offset of the distortion center from the image center."
+#define kParamCenterLabel "Center", "Offset of the distortion center from the image center."
+
+#define kParamLens "lens"
+#define kParamLensLabel "Lens", "The type of lens (version 5 and later): with Spherical, Squeeze, Twist, Scale and Asymmetric have no effect."
+#define kParamLensOptionSpherical "Spherical", "A spherical lens: the distortion is radial (K1, K2, Center).", "spherical"
+#define kParamLensOptionAnamorphic "Anamorphic", "An anamorphic lens: Squeeze, Twist, Scale and Asymmetric apply too.", "anamorphic"
+enum LensTypeEnum
+{
+    eLensTypeSpherical = 0,
+    eLensTypeAnamorphic,
+};
 
 #define kParamSqueeze "anamorphicSqueeze"
-#define kParamSqueezeLabel "Squeeze", "Nuke: Anamorphic squeeze (only for anamorphic lens)."
+#define kParamSqueezeLabel "Squeeze", "Anamorphic squeeze (only for anamorphic lens). From 0.1 to 10 in version 5 and later."
 
 #define kParamTwist "anamorphicTwist"
-#define kParamTwistLabel "Twist", "Nuke: Anamorphic twist, in degrees: the rotation of the axes of Squeeze, Asymmetric and Scale (only for anamorphic lens; version 5 and later)."
+#define kParamTwistLabel "Twist", "Anamorphic twist, in degrees: the rotation of the axes of Squeeze, Asymmetric and Scale (only for anamorphic lens; version 5 and later). From -180 to 180."
 
 #define kParamAnamorphicScale "anamorphicScale"
-#define kParamAnamorphicScaleLabel "Scale", "Nuke: Anamorphic scale of the undistorted positions, along the axes of Twist, about the distortion center (only for anamorphic lens; version 5 and later). At least 0.001."
+#define kParamAnamorphicScaleLabel "Scale", "Anamorphic scale of the undistorted positions, along the axes of Twist, about the distortion center (only for anamorphic lens; version 5 and later). From 0.1 to 100 (at least 0.001 when set outside)."
+// version 5: the ranges of Squeeze, Twist and Scale, those of the tests/nuke reference
+constexpr double kLensSqueezeMin = 0.1;
+constexpr double kLensSqueezeMax = 10.;
+constexpr double kLensTwistMax = 180.;
+constexpr double kLensScaleMin = 0.1;
+constexpr double kLensScaleMax = 100.;
 
 #define kParamAsymmetric "asymmetricDistortion"
-#define kParamAsymmetricLabel "Asymmetric", "Nuke: Asymmetric distortion (only for anamorphic lens)."
+#define kParamAsymmetricLabel "Asymmetric", "Asymmetric distortion (only for anamorphic lens)."
 
 #define kParamPFFile "pfFile"
 #define kParamPFFileLabel "File", "The location of the PFBarrel .pfb file to use. Keyframes are set if present in the file."
@@ -1042,34 +1075,26 @@ private:
 // the most taps along each axis of the separable blur: beyond that, the kernel is sampled every
 // stride pixels (a coarser, much cheaper, approximation for blurs of more than about 30 pixels)
 constexpr int kSeparableBlurMaxTaps = 64;
-// the separable blur's kernel scale (1/width) is rounded to a multiple of 1/kSeparableBlurScaleSteps
-constexpr double kSeparableBlurScaleSteps = 64.;
+// a separable kernel at most this much wider than one pixel is one pixel wide: the map magnifies there. It absorbs
+// the float rounding of an identity map's derivatives (a width of 1.0000001), and is 64/63.5 - 1, so that the
+// decision is that of the earlier rounding of the kernel scale to m/64
+constexpr double kMagnifiedWidthTolerance = 1. / 127.;
 // sample positions beyond this many pixels from the origin are outside any image (and the int conversions
-// below must not overflow); also the range of roundToSubpixel()
+// below must not overflow)
 constexpr double kSeparableBlurMaxPosition = 1e9;
-// IDistort and STMap 3 without a blur: the kernel filters sample on a grid of 1/kSubpixelSteps pixel (at the
-// render scale), the same steps as the separable blur's kernel scale
-constexpr double kSubpixelSteps = kSeparableBlurScaleSteps;
-// IDistort and STMap 3: Impulse takes the pixel that contains the sample position plus this many pixels,
-// along x and y
-constexpr double kNearestPixelOffset = 0.01;
+// IDistort and STMap 3: Impulse takes the pixel that contains the sample position plus a tie-break for float UV
+// maps, along x and y. A map aimed at pixel edges (u = x / w) can give u * w = x - 3e-5 at w = 1000 after the float
+// rounding (half an ulp of a float u in [0.5, 1) is 3e-8, and the ulp of a float is at most FLT_EPSILON times its
+// value), and floor() would take the pixel before the edge. The tie-break is the position times FLT_EPSILON, which
+// covers that rounding at any width (1e-3 pixel at x = 8192), and at least this many pixels near 0; it moves no
+// sample visibly
+constexpr double kNearestPixelOffset = 1e-4;
 
-// IDistort and STMap 3 without a blur: a sample position (in pixels at the render scale) rounded to the
-// nearest 1/kSubpixelSteps pixel, a tie to the even multiple, which matches the tests/nuke reference renders
-// (#467). Far outside (or NaN): unchanged.
-static double
-roundToSubpixel(double v)
+// the position s plus the Impulse tie-break (kNearestPixelOffset)
+inline double
+nearestPixelTieBreak(double s)
 {
-    if ( !(std::abs(v) < kSeparableBlurMaxPosition) ) {
-        return v;
-    }
-    const double t = v * kSubpixelSteps; // exact (a power of 2)
-    double r = std::floor(t + 0.5); // exact: |t| < 2^52
-    if ( (r - t == 0.5) && (std::fmod(r, 2.) != 0.) ) {
-        r -= 1.; // a tie: to the even multiple
-    }
-
-    return r / kSubpixelSteps;
+    return s + (std::max)( kNearestPixelOffset, std::abs(s) * FLT_EPSILON );
 }
 
 // the radius of a filter's kernel, at scale 1
@@ -1370,6 +1395,12 @@ areaMean(const SummedAreaTable &sat,
 
 // The "filter" and "clamp" template parameters allow filter-specific optimization
 // by the compiler, using the same generic code for all filters.
+struct Jacobian;
+struct DistortionSourcePosition;
+struct SeparableWeights;
+template <class PIX>
+struct DistortionUVPixels;
+
 template <class PIX, int nComponents, int maxValue, DistortionPluginEnum plugin, FilterEnum filter, bool clamp>
 class DistortionProcessor
     : public DistortionProcessorBase
@@ -1425,7 +1456,7 @@ private:
 
     void unpremult(double a,
                    double *u,
-                   double *v)
+                   double *v) const
     {
         if ( _unpremultUV && (a != 0.) ) {
             *u /= a;
@@ -1439,6 +1470,18 @@ private:
     }
 
     void multiThreadProcessImages(const OfxRectI& procWindow, const OfxPointD& rs) OVERRIDE FINAL;
+
+    // the stages of multiThreadProcessImages
+    OfxRectI formatPixels() const;
+    void readUVPixels(int x, int y, DistortionUVPixels<PIX>* px) const;
+    void uvDerivatives(const DistortionUVPixels<PIX>& px, double u, double v, double* ux, double* uy, double* vx,
+                       double* vy) const;
+    void uvSourcePosition(int x, int y, DistortionSourcePosition* p) const;
+    void lensSourcePosition(int x, int y, DistortionSourcePosition* p) const;
+    bool toOriginalSource(double* sx, double* sy, Jacobian* J, Jacobian* M, Jacobian* JH) const;
+    void sampleSource(DistortionSourcePosition p, double maxWidth, SeparableWeights& blurWeightsX,
+                      SeparableWeights& blurWeightsY, float tmpPix[4]);
+    void writePixel(float tmpPix[4], int x, int y, PIX* dstPix) const;
 
     // version 3: the summed-area table of the source, built by the first pixel that needs it
     LazySummedAreaTable<PIX, nComponents> _sat;
@@ -1468,6 +1511,20 @@ composeJacobians(const Jacobian &a,
 // a footprint of one source pixel along each axis (no derivatives)
 constexpr Jacobian kIdentityJacobian = {1., 0., 0., 1.};
 
+// true if v is neither NaN nor infinite (OFX::IsNaN and OFX::IsInfinite, which no compiler option folds away)
+static inline bool
+isFinite(double v)
+{
+    return !OFX::IsNaN(v) && !OFX::IsInfinite(v);
+}
+
+// true if every entry of the footprint J is finite
+static inline bool
+isFinite(const Jacobian &J)
+{
+    return isFinite(J.xx) && isFinite(J.xy) && isFinite(J.yx) && isFinite(J.yy);
+}
+
 // The footprint in the source of the output pixel (x, y) of LensDistortion: the Jacobian of the
 // output-to-source map, by forward differences over one pixel.
 // Precondition: (sx, sy) is the source position of the pixel's center, i.e. the image of (x + 0.5, y + 0.5)
@@ -1489,10 +1546,7 @@ lensFootprint(const DistortionModel &model,
               double sx,
               double sy)
 {
-    auto finite = [](double v) { return !OFX::IsNaN(v) && !OFX::IsInfinite(v); };
-    auto finiteOrIdentity = [&](const Jacobian &j) {
-        return ( finite(j.xx) && finite(j.xy) && finite(j.yx) && finite(j.yy) ) ? j : kIdentityJacobian;
-    };
+    auto finiteOrIdentity = [](const Jacobian &j) { return isFinite(j) ? j : kIdentityJacobian; };
     const bool distort = (direction == eDirectionDistort); // the output-to-source map is undistort
     // the output-to-source map and its inverse, with whether the solve (if any) converged
     auto toSource = [&](double px, double py, double *qx, double *qy) {
@@ -1688,53 +1742,19 @@ separableKernelWidth(double own,
     return (std::min)( (std::max)( 1., std::hypot(own, shear) ), maxWidth );
 }
 
-// The kernel widths of the separable filter of IDistort and STMap 3 without a blur, in source pixels, for the
-// footprint J, each in [1, maxWidth]. The axis whose row of J is longer (e.g. hypot(J.xx, J.xy) along x) gets
-// that length, and the other axis gets the area of J (|det J|) divided by it, as separableBlurWidths: two
-// shears together (a rotation of the footprint) do not widen both axes. With rows of the same length, STMap
-// stretches along x and IDistort along y. This is the behaviour of Nuke 15.2, measured with linear UV maps
-// (the variance of the kernel on renders, for 1152 footprints with IDistort, whose sides are those of
-// the render's nukeFootprint, and 270 with STMap); the widths used to be the lengths of both rows, which
-// blurred more than Nuke where the map shears along both axes.
-static void
-uvFootprintWidths(const Jacobian &J,
-                  bool idistort,
-                  double maxWidth,
-                  double *wx,
-                  double *wy)
-{
-    const double lx = std::hypot(J.xx, J.xy);
-    const double ly = std::hypot(J.yy, J.yx);
-    // (huge derivatives may give a NaN area: then the shorter axis gets 1 pixel, as in separableBlurWidths)
-    const double area = std::abs(J.xx * J.yy - J.xy * J.yx);
-    double w0 = 0.;
-    double w1 = 0.;
-    if ( idistort ? (lx > ly) : (lx >= ly) ) {
-        w0 = lx;
-        w1 = (lx > 0.) ? (area / lx) : 0.;
-    } else {
-        w0 = (ly > 0.) ? (area / ly) : 0.;
-        w1 = ly;
-    }
-    // at least 1 pixel (a NaN gives 1), at most maxWidth
-    *wx = (std::min)( (std::max)(1., w0), maxWidth );
-    *wy = (std::min)( (std::max)(1., w1), maxWidth );
-}
-
-// true if the separable kernel of width w >= 1 (in pixels) is one pixel wide once its scale is rounded
-// (separableWeights: 1/w rounded to m/64, so for w <= 64/63.5)
+// true if the separable kernel of width w >= 1 (in pixels) counts as one pixel wide (kMagnifiedWidthTolerance)
 static bool
 separableWidthIsOnePixel(double w)
 {
-    return std::round(kSeparableBlurScaleSteps / w) >= kSeparableBlurScaleSteps;
+    return w <= 1. + kMagnifiedWidthTolerance;
 }
 
 // The kernel widths of the separable blur, in source pixels, for the footprint J and the blur (bx, by) in
 // source pixels, each in [1, maxWidth]. The blur lengthens the footprint along its own axes: the blurred
-// footprint B is J with |B.xx| = |J.xx| + bx and |B.yy| = |J.yy| + by. The axis whose row of B is longer
-// (e.g. hypot(B.xx, B.xy) along x) gets that length, and the other axis gets the area of B (|det B|)
-// divided by it, so that a shear does not blur more than the area of the footprint. The behaviour of the
-// tests/nuke reference.
+// footprint B is J with |B.xx| = |J.xx| + bx and |B.yy| = |J.yy| + by. Each axis gets the length of its row of B
+// (hypot(B.xx, B.xy) along x, hypot(B.yy, B.yx) along y), as without a blur (separableKernelWidth): the widths
+// are continuous in J (the tests/nuke reference gives the longer row its length and the other axis the area
+// of B divided by it, so its widths swap where the two rows have the same length: not copied).
 static void
 separableBlurWidths(const Jacobian &J,
                     double bx,
@@ -1745,60 +1765,22 @@ separableBlurWidths(const Jacobian &J,
 {
     const double bxx = (J.xx < 0.) ? (J.xx - bx) : (J.xx + bx);
     const double byy = (J.yy < 0.) ? (J.yy - by) : (J.yy + by);
-    const double lx = std::hypot(bxx, J.xy);
-    const double ly = std::hypot(byy, J.yx);
-    // (with finite but huge derivatives, beyond 1e150, the area may be inf - inf = NaN: then the shorter axis
-    // gets 1 pixel; such UV maps are not meaningful)
-    const double area = std::abs(bxx * byy - J.xy * J.yx);
-    double w0 = 0.;
-    double w1 = 0.;
-    if (lx >= ly) {
-        w0 = lx;
-        w1 = (lx > 0.) ? (area / lx) : 0.;
-    } else {
-        w0 = (ly > 0.) ? (area / ly) : 0.;
-        w1 = ly;
-    }
     // at least 1 pixel (a NaN gives 1), at most maxWidth
-    *wx = (std::min)( (std::max)(1., w0), maxWidth );
-    *wy = (std::min)( (std::max)(1., w1), maxWidth );
+    *wx = separableKernelWidth(bxx, J.xy, maxWidth);
+    *wy = separableKernelWidth(byy, J.yx, maxWidth);
 }
 
 // the weights for a sample at c (pixel i covers [i, i+1), its center is i + 0.5) and a kernel width
-// w >= 1 (in pixels), normalized; the kernel is evaluated at (i + 0.5 - c) / w, or near it (quantize)
+// w >= 1 (in pixels), normalized; the kernel is evaluated at (i + 0.5 - c) / w
 static void
 separableWeights(FilterEnum filter,
                  double c,
                  double w,
-                 bool quantize,
                  SeparableWeights *sw)
 {
-    // the kernel's scale, 1/w, is rounded to m/64, m a whole number (as the tests/nuke reference, checked up
-    // to widths of 21.3 pixels, 64/3); wider kernels are not rounded (the reference's are not a rounded
-    // scale)
-    const bool rounded = ( w <= kSeparableBlurScaleSteps / 3. );
-    double m = 0.;
-    if (rounded) {
-        m = std::round(kSeparableBlurScaleSteps / w);
-        w = kSeparableBlurScaleSteps / m;
-    }
-    // quantize (the Blur Channel, with a rounded scale): the kernel is evaluated in 1/64 steps of its unit
-    // width (the kernel's argument at scale 1), the nearest to (i + 0.5 - c) / w = (i + 0.5 - c) * m / 64 (ties
-    // towards -infinity), with c * m first rounded to a multiple of 1/64, as the tests/nuke reference (checked
-    // with Cubic, radius 1, and Keys, radius 2); cm is c * m * 64, rounded (a whole number, exact in a double
-    // for |c| < kSeparableBlurMaxPosition)
-    quantize = quantize && rounded;
-    const double cm = quantize ? std::floor(c * m * kSeparableBlurScaleSteps + 0.5) : 0.;
-    auto argument = [&](int i) {
-        if (!quantize) {
-            return (i + 0.5 - c) / w;
-        }
-        // the argument in 1/64 steps is ((i + 0.5) * m * 64 - cm) / 64, rounded with ties towards -infinity:
-        // the smallest whole number >= (that - 1/2), computed from whole numbers only
-        const double n = (2. * i + 1.) * m * (kSeparableBlurScaleSteps / 2.) - cm - kSeparableBlurScaleSteps / 2.;
-
-        return std::ceil(n / kSeparableBlurScaleSteps) / kSeparableBlurScaleSteps;
-    };
+    // the kernel is evaluated at the exact width and argument (the tests/nuke reference rounds its scale, 1/w, to
+    // m/64 for widths up to 64/3, and the argument to 1/64 steps of the kernel's unit width: precision limits
+    // that are not copied)
     // the kernel's support, in pixels: the pixel centers strictly inside it have a non-zero weight
     const double radius = filterKernelRadius(filter) * w;
     const int i0 = static_cast<int>( std::floor(c - 0.5 - radius) ) + 1;
@@ -1810,7 +1792,7 @@ separableWeights(FilterEnum filter,
     sw->weights.clear();
     double sum = 0.;
     for (int i = sw->first; i <= i1; i += sw->stride) {
-        const double k = filterKernel( filter, argument(i) );
+        const double k = filterKernel( filter, (i + 0.5 - c) / w );
         sw->weights.push_back(k);
         sum += k;
     }
@@ -1827,6 +1809,101 @@ separableWeights(FilterEnum filter,
         k /= sum;
     }
 }
+
+struct SeparableEdgeSide
+{
+    double positive = 0.;
+    double negative = 0.;
+    bool anyPositive = false;
+    bool anyNegative = false;
+    bool anyZero = false;
+
+    void add(double w)
+    {
+        if (w > 0.) {
+            positive += w;
+            anyPositive = true;
+        } else if (w < 0.) {
+            negative += w;
+            anyNegative = true;
+        } else {
+            anyZero = true;
+        }
+    }
+
+    void push(double lo, double hi, std::vector<CellSpan> *spans) const
+    {
+        if (anyPositive) {
+            spans->push_back( CellSpan{lo, hi, positive} );
+        }
+        if (anyNegative) {
+            spans->push_back( CellSpan{lo, hi, negative} );
+        }
+        if (anyZero) {
+            spans->push_back( CellSpan{lo, hi, 0.} );
+        }
+    }
+};
+
+// The cells (spans and weights) of the taps of sw along one axis of an image covering [lo, hi), into sw.cells. The cells
+// entirely outside the image all read the same thing: black (blackOutside: dropped, they add 0; *blackRead is then
+// set), or the edge (merged into cells just outside, with their summed weights), so that a kernel much wider than the
+// image reads few cells. The positive, the negative and the zero weights of a side are merged apart, so that the
+// result is the per-cell sum, also for a non-finite edge (+inf times weights of both signs, or 0, is NaN).
+static void
+separableAxisCells(SeparableWeights &sw,
+                   int lo,
+                   int hi,
+                   bool blackOutside,
+                   bool *blackReadOut)
+{
+    bool &blackRead = *blackReadOut;
+        std::vector<CellSpan> *spans = &sw.cells;
+        spans->clear();
+        SeparableEdgeSide below;
+        SeparableEdgeSide above;
+        for (std::size_t n = 0; n < sw.weights.size(); ++n) {
+            const int t = sw.first + static_cast<int>(n) * sw.stride;
+            // the cell of the tap: stride pixels wide, centred on the tap's pixel center
+            const double ca = t + 0.5 - 0.5 * sw.stride;
+            const double cb = ca + sw.stride;
+            if ( (cb <= lo) || (ca >= hi) ) {
+                if (blackOutside) {
+                    blackRead = true;
+                } else if (cb <= lo) {
+                    below.add(sw.weights[n]);
+                } else {
+                    above.add(sw.weights[n]);
+                }
+                continue;
+            }
+            spans->push_back( CellSpan{ca, cb, sw.weights[n]} );
+            blackRead = blackRead || ( blackOutside && ( (ca < lo) || (cb > hi) ) );
+        }
+        below.push(lo - 1., static_cast<double>(lo), spans); // the edge, repeated
+        above.push(static_cast<double>(hi), hi + 1., spans);
+}
+
+// The range of the finite values read by separableBlurSample, per component, for clamp
+struct SeparableRange
+{
+    double lo[4] = {0., 0., 0., 0.};
+    double hi[4] = {0., 0., 0., 0.};
+    bool any[4] = {false, false, false, false};
+
+    void extend(const double *v,
+                int nComponents)
+    {
+        for (int c = 0; c < nComponents; ++c) {
+            if ( OFX::IsNaN(v[c]) || OFX::IsInfinite(v[c]) ) {
+                continue;
+            }
+            lo[c] = any[c] ? (std::min)(lo[c], v[c]) : v[c];
+            hi[c] = any[c] ? (std::max)(hi[c], v[c]) : v[c];
+            any[c] = true;
+        }
+    }
+};
 
 // the separable blur of the source at (sx, sy), with kernel widths (wx, wy) >= 1: transparent black
 // outside the source (blackOutside), or the nearest edge pixel. With a stride (a wide kernel), each tap is
@@ -1846,7 +1923,6 @@ separableBlurSample(const Image *srcImg,
                     double sy,
                     double wx,
                     double wy,
-                    bool quantize,
                     SeparableWeights &wxs,
                     SeparableWeights &wys,
                     float *tmpPix)
@@ -1861,97 +1937,23 @@ separableBlurSample(const Image *srcImg,
     if ( (b.x2 <= b.x1) || (b.y2 <= b.y1) ) {
         return;
     }
-    separableWeights(filter, sx, wx, quantize, &wxs);
-    separableWeights(filter, sy, wy, quantize, &wys);
+    separableWeights(filter, sx, wx, &wxs);
+    separableWeights(filter, sy, wy, &wys);
     // a stride (a kernel wider than kSeparableBlurMaxTaps pixels) always reads cells, from the table
     const bool cells = (wxs.stride > 1) || (wys.stride > 1);
     const SummedAreaTable *sat = cells ? &lazySat.get() : nullptr;
     assert( !cells || !sat->empty() );
     double acc[4] = {0., 0., 0., 0.};
-    double lo[4] = {0., 0., 0., 0.};
-    double hi[4] = {0., 0., 0., 0.};
-    bool any[4] = {false, false, false, false};
-    // the range of the finite values read, for clamp
+    SeparableRange range; // the range of the finite values read, for clamp
     auto extend = [&](const double *v) {
-        for (int c = 0; c < nComponents; ++c) {
-            if ( OFX::IsNaN(v[c]) || OFX::IsInfinite(v[c]) ) {
-                continue;
-            }
-            lo[c] = any[c] ? (std::min)(lo[c], v[c]) : v[c];
-            hi[c] = any[c] ? (std::max)(hi[c], v[c]) : v[c];
-            any[c] = true;
-        }
+        range.extend(v, nComponents);
     };
     const double zero[4] = {0., 0., 0., 0.};
     if (cells) {
-        // the cells along each axis. The cells entirely outside the image all read the same thing: black
-        // (blackOutside: dropped, they add 0), or the edge (merged into cells just outside, with their
-        // summed weights), so that a kernel much wider than the image reads few cells. The positive, the
-        // negative and the zero weights of a side are merged apart, so that the result is the per-cell sum,
-        // also for a non-finite edge (+inf times weights of both signs, or 0, is NaN).
+        // the cells along each axis (separableAxisCells)
         bool blackRead = false;
-        struct Side
-        {
-            double positive = 0.;
-            double negative = 0.;
-            bool anyPositive = false;
-            bool anyNegative = false;
-            bool anyZero = false;
-
-            void add(double w)
-            {
-                if (w > 0.) {
-                    positive += w;
-                    anyPositive = true;
-                } else if (w < 0.) {
-                    negative += w;
-                    anyNegative = true;
-                } else {
-                    anyZero = true;
-                }
-            }
-
-            void push(double lo, double hi, std::vector<CellSpan> *spans) const
-            {
-                if (anyPositive) {
-                    spans->push_back( CellSpan{lo, hi, positive} );
-                }
-                if (anyNegative) {
-                    spans->push_back( CellSpan{lo, hi, negative} );
-                }
-                if (anyZero) {
-                    spans->push_back( CellSpan{lo, hi, 0.} );
-                }
-            }
-        };
-        auto axisCells = [&](SeparableWeights &sw, int lo, int hi) {
-            std::vector<CellSpan> *spans = &sw.cells;
-            spans->clear();
-            Side below;
-            Side above;
-            for (std::size_t n = 0; n < sw.weights.size(); ++n) {
-                const int t = sw.first + static_cast<int>(n) * sw.stride;
-                // the cell of the tap: stride pixels wide, centred on the tap's pixel center
-                const double ca = t + 0.5 - 0.5 * sw.stride;
-                const double cb = ca + sw.stride;
-                if ( (cb <= lo) || (ca >= hi) ) {
-                    if (blackOutside) {
-                        blackRead = true;
-                    } else if (cb <= lo) {
-                        below.add(sw.weights[n]);
-                    } else {
-                        above.add(sw.weights[n]);
-                    }
-                    continue;
-                }
-                spans->push_back( CellSpan{ca, cb, sw.weights[n]} );
-                blackRead = blackRead || ( blackOutside && ( (ca < lo) || (cb > hi) ) );
-            }
-            below.push(lo - 1., static_cast<double>(lo), spans); // the edge, repeated
-            above.push(static_cast<double>(hi), hi + 1., spans);
-        };
-        axisCells(wxs, b.x1, b.x2);
-        axisCells(wys, b.y1, b.y2);
+        separableAxisCells(wxs, b.x1, b.x2, blackOutside, &blackRead);
+        separableAxisCells(wys, b.y1, b.y2, blackOutside, &blackRead);
         const std::vector<CellSpan> &xs = wxs.cells;
         const std::vector<CellSpan> &ys = wys.cells;
         if (clamp && blackRead) {
@@ -2006,8 +2008,8 @@ separableBlurSample(const Image *srcImg,
     for (int c = 0; c < nComponents; ++c) {
         double v = acc[c];
         // a non-finite sum stays non-finite (a NaN is not hidden by the comparisons of the clamp)
-        if ( clamp && any[c] && !OFX::IsNaN(v) && !OFX::IsInfinite(v) ) {
-            v = (std::max)( lo[c], (std::min)(v, hi[c]) );
+        if ( clamp && range.any[c] && !OFX::IsNaN(v) && !OFX::IsInfinite(v) ) {
+            v = (std::max)( range.lo[c], (std::min)(v, range.hi[c]) );
         }
         tmpPix[c] = static_cast<float>(v);
     }
@@ -2042,6 +2044,439 @@ boxBlurSample(LazySummedAreaTable<PIX, nComponents> &lazySat,
     }
 }
 
+// The source position of an output pixel and its footprint there, before the upstream (concatenated) transform:
+// the first stage of DistortionProcessor::multiThreadProcessImages (uvSourcePosition, lensSourcePosition)
+struct DistortionSourcePosition
+{
+    double sx = 0., sy = 0.; // the source position, in pixels at the render scale
+    Jacobian S = kIdentityJacobian; // its derivatives over the output position (unused by Impulse)
+    double a = 1.; // the UV alpha (IDistort and STMap)
+    double blur = 0.; // the Blur Channel, in full-scale (square, in version 3) pixels (IDistort and STMap)
+    bool noInverse = false; // LensDistortion 5, Undistort: no source position
+    bool modelFootprint = false; // LensDistortion 5: the footprint from the model, M (stretches the filter)
+    Jacobian M = kIdentityJacobian;
+};
+
+// The UV pixels around an output pixel (IDistort and STMap): at the pixel (c) and at its next (xn, yn) and previous
+// (xp, yp) neighbours along x and y, for U, V and the UV alpha (null where there is no pixel)
+template <class PIX>
+struct DistortionUVPixels
+{
+    const PIX *u, *u_xn, *u_xp, *u_yn, *u_yp;
+    const PIX *v, *v_xn, *v_xp, *v_yn, *v_yp;
+    const PIX *a, *a_xn, *a_xp, *a_yn, *a_yp;
+};
+
+// The pixels of the source format (the ones it covers entirely): STMap maps the UV range [0, 1] to it
+template <class PIX, int nComponents, int maxValue, DistortionPluginEnum plugin, FilterEnum filter, bool clamp>
+OfxRectI
+DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::formatPixels() const
+{
+    const OfxRectI r = { int(std::ceil(_format.x1)), int(std::ceil(_format.y1)),
+                         int(std::floor(_format.x2)), int(std::floor(_format.y2)) };
+
+    return r;
+}
+
+// Reads the UV pixels around (x, y); a channel that comes from the same image as another shares its pixels
+template <class PIX, int nComponents, int maxValue, DistortionPluginEnum plugin, FilterEnum filter, bool clamp>
+void
+DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::readUVPixels(int x,
+                                                                                    int y,
+                                                                                    DistortionUVPixels<PIX>* px) const
+{
+    px->u    = getPix(eUVChannelU, x, y  );
+    px->u_xn = getPix(eUVChannelU, x + 1, y  );
+    px->u_xp = getPix(eUVChannelU, x - 1, y  );
+    px->u_yn = getPix(eUVChannelU, x, y + 1);
+    px->u_yp = getPix(eUVChannelU, x, y - 1);
+    if (_planeChannels[eUVChannelV].img == _planeChannels[eUVChannelU].img) {
+        px->v    = px->u;
+        px->v_xn = px->u_xn;
+        px->v_xp = px->u_xp;
+        px->v_yn = px->u_yn;
+        px->v_yp = px->u_yp;
+    } else {
+        px->v =    getPix(eUVChannelV, x, y  );
+        px->v_xn = getPix(eUVChannelV, x + 1, y  );
+        px->v_xp = getPix(eUVChannelV, x - 1, y  );
+        px->v_yn = getPix(eUVChannelV, x, y + 1);
+        px->v_yp = getPix(eUVChannelV, x, y - 1);
+    }
+    if (_planeChannels[eUVChannelAlpha].img == _planeChannels[eUVChannelU].img) {
+        px->a = px->u;
+        px->a_xn = px->u_xn;
+        px->a_xp = px->u_xp;
+        px->a_yn = px->u_yn;
+        px->a_yp = px->u_yp;
+    } else if (_planeChannels[eUVChannelAlpha].img == _planeChannels[eUVChannelV].img) {
+        px->a = px->v;
+        px->a_xn = px->v_xn;
+        px->a_xp = px->v_xp;
+        px->a_yn = px->v_yn;
+        px->a_yp = px->v_yp;
+    } else {
+        px->a =    getPix(eUVChannelAlpha, x, y  );
+        px->a_xn = getPix(eUVChannelAlpha, x + 1, y  );
+        px->a_xp = getPix(eUVChannelAlpha, x - 1, y  );
+        px->a_yn = getPix(eUVChannelAlpha, x, y + 1);
+        px->a_yp = getPix(eUVChannelAlpha, x, y - 1);
+    }
+}
+
+// The derivatives of the UV (u, v at the pixel, unpremultiplied) over the output position, from the UV of the
+// neighbours, before the UV scale and offset.
+// Version 3: central differences, one-sided where a neighbour has no UV (beyond the edge of the UV image, or, with
+// Premultiplied, a UV alpha of 0: its UV of 0 would give a footprint as large as the UV value at the edge of an
+// object over a transparent background), and 0 where neither has one.
+// Version 2: central differences (a missing neighbour is the pixel itself).
+template <class PIX, int nComponents, int maxValue, DistortionPluginEnum plugin, FilterEnum filter, bool clamp>
+void
+DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::uvDerivatives(const DistortionUVPixels<PIX>& px,
+                                                                                     double u,
+                                                                                     double v,
+                                                                                     double* ux,
+                                                                                     double* uy,
+                                                                                     double* vx,
+                                                                                     double* vy) const
+{
+    if (_uvBehaviour == eUVBehaviourV3) {
+        // the UV of a neighbour, if it has one
+        struct NeighbourUV
+        {
+            bool ok;
+            double u, v;
+        };
+        auto neighbour = [&](const PIX* pU, const PIX* pV, const PIX* pA) {
+            NeighbourUV n = { true, getVal(eUVChannelU, pU, px.u), getVal(eUVChannelV, pV, px.v) };
+            // no pixel there (beyond the UV image) in the U or V image, when it is connected
+            n.ok = ( !_planeChannels[eUVChannelU].img || pU ) && ( !_planeChannels[eUVChannelV].img || pV );
+            if (_unpremultUV) {
+                const double na = getVal(eUVChannelAlpha, pA, px.a);
+                n.ok = n.ok && (!_planeChannels[eUVChannelAlpha].img || pA) && (na != 0.);
+                unpremult(na, &n.u, &n.v);
+            }
+
+            return n;
+        };
+        // the derivative of c from its next (n) and previous (p) neighbours
+        auto derivative = [](double c, bool okn, double n, bool okp, double p) {
+            return (okn && okp) ? (n - p) / 2. : okn ? (n - c) : okp ? (c - p) : 0.;
+        };
+        const NeighbourUV xn = neighbour(px.u_xn, px.v_xn, px.a_xn);
+        const NeighbourUV xp = neighbour(px.u_xp, px.v_xp, px.a_xp);
+        const NeighbourUV yn = neighbour(px.u_yn, px.v_yn, px.a_yn);
+        const NeighbourUV yp = neighbour(px.u_yp, px.v_yp, px.a_yp);
+        *ux = derivative(u, xn.ok, xn.u, xp.ok, xp.u);
+        *vx = derivative(v, xn.ok, xn.v, xp.ok, xp.v);
+        *uy = derivative(u, yn.ok, yn.u, yp.ok, yp.u);
+        *vy = derivative(v, yn.ok, yn.v, yp.ok, yp.v);
+    } else {
+        double u_xn = getVal(eUVChannelU, px.u_xn, px.u);
+        double u_yn = getVal(eUVChannelU, px.u_yn, px.u);
+        double v_xn = getVal(eUVChannelV, px.v_xn, px.v);
+        double v_yn = getVal(eUVChannelV, px.v_yn, px.v);
+        double u_xp = getVal(eUVChannelU, px.u_xp, px.u);
+        double u_yp = getVal(eUVChannelU, px.u_yp, px.u);
+        double v_xp = getVal(eUVChannelV, px.v_xp, px.v);
+        double v_yp = getVal(eUVChannelV, px.v_yp, px.v);
+        if (_unpremultUV) {
+            unpremult(getVal(eUVChannelAlpha, px.a_xn, px.a), &u_xn, &v_xn);
+            unpremult(getVal(eUVChannelAlpha, px.a_yn, px.a), &u_yn, &v_yn);
+            unpremult(getVal(eUVChannelAlpha, px.a_xp, px.a), &u_xp, &v_xp);
+            unpremult(getVal(eUVChannelAlpha, px.a_yp, px.a), &u_yp, &v_yp);
+        }
+        *ux = (u_xn - u_xp) / 2.;
+        *vx = (v_xn - v_xp) / 2.;
+        *uy = (u_yn - u_yp) / 2.;
+        *vy = (v_yn - v_yp) / 2.;
+    }
+}
+
+// IDistort and STMap: the source position of the output pixel (x, y) from its UV (scaled and offset, unpremultiplied
+// with Premultiplied), and its derivatives from the UV of the neighbours (computed before STMap's wrap).
+// STMap maps the UV range [0, 1] to the source format; IDistort adds the UV, in pixels, to the pixel's center (U in
+// square pixels in version 3, divided by the PAR, _uPar).
+template <class PIX, int nComponents, int maxValue, DistortionPluginEnum plugin, FilterEnum filter, bool clamp>
+void
+DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::uvSourcePosition(int x,
+                                                                                        int y,
+                                                                                        DistortionSourcePosition* p) const
+{
+    DistortionUVPixels<PIX> px;
+    readUVPixels(x, y, &px);
+    double u = getVal(eUVChannelU, px.u, nullptr);
+    double v = getVal(eUVChannelV, px.v, nullptr);
+    p->a = getVal(eUVChannelAlpha, px.a, nullptr);
+    unpremult(p->a, &u, &v);
+    if (filter != eFilterImpulse) {
+        // in full-scale (square, in version 3) pixels: scaled in sampleSource
+        p->blur = getVal(eUVChannelBlur, getPix(eUVChannelBlur, x, y), nullptr);
+        if ( _unpremultUV && (p->a != 0.) ) {
+            p->blur /= p->a;
+        }
+    }
+    double ux, uy, vx, vy;
+    uvDerivatives(px, u, v, &ux, &uy, &vx, &vy);
+    u = (u - _uOffset) * _uScale; // IDistort 3: in square pixels, divided by _uPar below
+    ux *= _uScale / _uPar;
+    uy *= _uScale / _uPar;
+    v = (v - _vOffset) * _vScale;
+    vx *= _vScale;
+    vy *= _vScale;
+    if (plugin == eDistortionPluginSTMap) {
+        const OfxRectI f = formatPixels();
+        // wrap u and v
+        u = wrap(u, _uWrap);
+        v = wrap(v, _vWrap);
+        p->sx = f.x1 + u * (f.x2 - f.x1);
+        p->sy = f.y1 + v * (f.y2 - f.y1);         // 0,0 corresponds to the lower left corner of the first pixel
+        // scale gradients by (srcx2 - srcx1)
+        if (filter != eFilterImpulse) {
+            p->S.xx = ux * (f.x2 - f.x1);
+            p->S.xy = uy * (f.x2 - f.x1);
+            p->S.yx = vx * (f.y2 - f.y1);
+            p->S.yy = vy * (f.y2 - f.y1);
+        }
+    } else {
+        assert(plugin == eDistortionPluginIDistort);
+        // 0,0 corresponds to the lower left corner of the first pixel, so we have to add 0.5
+        // (x,y) = (0,0) and (u,v) = (0,0) means to pick color at (0.5,0.5)
+        // IDistort 3: U in square pixels, divided by the PAR (_uPar is 1 in version 2, where
+        // this is x + u + 0.5)
+        p->sx = x + u / _uPar + 0.5;
+        p->sy = y + v + 0.5;
+        if (filter != eFilterImpulse) {
+            p->S.xx = 1 + ux;
+            p->S.xy = uy;
+            p->S.yx = vx;
+            p->S.yy = 1 + vy;
+        }
+    }
+}
+
+// LensDistortion: the source position of the output pixel (x, y) from the model (undistort for Distort, distort for
+// Undistort; they take pixel coordinates, not divided by the render scale). S stays one source pixel: the filter's
+// ordinary interpolation; version 5 samples with the model's footprint M instead (lensFootprint), where it minifies.
+template <class PIX, int nComponents, int maxValue, DistortionPluginEnum plugin, FilterEnum filter, bool clamp>
+void
+DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::lensSourcePosition(int x,
+                                                                                          int y,
+                                                                                          DistortionSourcePosition* p) const
+{
+    assert(_distortionModel);
+    if (_direction == eDirectionDistort) {
+        _distortionModel->undistort( x + 0.5,
+                                     y + 0.5,
+                                     &p->sx, &p->sy);
+    } else if (_lensBehaviour == LensBehaviour::eV5) {
+        // version 5: transparent black where the model has no inverse (the solver did not converge):
+        // no source position maps to this output pixel, so there is nothing to sample. This only
+        // happens with extreme parameters (beyond a fold of the model, e.g. a strong K2, or a Scale
+        // of 0.5 with a Twist, near the corners).
+        p->noInverse = !_distortionModel->distortConverged(x + 0.5, y + 0.5, &p->sx, &p->sy);
+    } else {
+        _distortionModel->distort( x + 0.5,
+                                   y + 0.5,
+                                   &p->sx, &p->sy);
+    }
+    // version 5: the footprint from the model (Impulse is a point sample by definition)
+    p->modelFootprint = (_lensBehaviour == LensBehaviour::eV5) && !p->noInverse &&
+                        (_outputMode != eOutputModeSTMap) && (filter != eFilterImpulse);
+    if (p->modelFootprint) {
+        p->M = lensFootprint(*_distortionModel, _direction, x, y, p->sx, p->sy);
+    }
+}
+
+// The source position (*sx, *sy) through the inverse of the upstream (concatenated) transform, into the original
+// source, and the footprints J and M with it (*JH: the Jacobian of that inverse). Returns false where the position
+// goes to infinity (nothing to sample).
+template <class PIX, int nComponents, int maxValue, DistortionPluginEnum plugin, FilterEnum filter, bool clamp>
+bool
+DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::toOriginalSource(double* sx,
+                                                                                        double* sy,
+                                                                                        Jacobian* J,
+                                                                                        Jacobian* M,
+                                                                                        Jacobian* JH) const
+{
+    const Matrix3x3 & H = _srcTransformInverse;
+    double transformedx = H(0,0) * *sx + H(0,1) * *sy + H(0,2);
+    double transformedy = H(1,0) * *sx + H(1,1) * *sy + H(1,2);
+    double transformedz = H(2,0) * *sx + H(2,1) * *sy + H(2,2);
+    // z * z (the Jacobian below) underflows for |z| < 1.5e-154: such a point is at infinity
+    // too (a z of that magnitude never occurs with a non-degenerate transform)
+    if (std::abs(transformedz) < 1e-150) {
+        // no infinite sentinel: it would be fed to the filter (floor, int conversion, inf - inf)
+        return false;
+    }
+    *sx = transformedx / transformedz;
+    *sy = transformedy / transformedz;
+    if (filter != eFilterImpulse) {
+        // the footprint in the original source: the Jacobian of the inverse upstream
+        // transform, times the footprint in the transformed source
+        const double z2 = transformedz * transformedz;
+        JH->xx = (H(0,0) * transformedz - transformedx * H(2,0)) / z2;
+        JH->xy = (H(0,1) * transformedz - transformedx * H(2,1)) / z2;
+        JH->yx = (H(1,0) * transformedz - transformedy * H(2,0)) / z2;
+        JH->yy = (H(1,1) * transformedz - transformedy * H(2,1)) / z2;
+        *J = composeJacobians(*JH, *J);
+        // LensDistortion 5: the footprint in the original source, so that a minifying
+        // upstream transform also stretches the filter
+        *M = composeJacobians(*JH, *M);
+    }
+
+    return true;
+}
+
+// The output of the pixel whose source position is p, before the mask and the mix: the source filtered over the
+// footprint (or, with the STMap Output Mode, the UV of the position). The footprint of the output pixel in the
+// source, before the upstream transform, is in the pixels of the image that this effect sees (the transformed
+// source). Version 2 adds the blur to it; version 3 blurs with the separable kernel (not with Box, which integrates
+// the footprint, there the blur is also added to it). Without a blur, the footprint stretches the filter where it is
+// wider than one pixel (where the map minifies): the model's (LensDistortion 5), or the UV derivatives' (IDistort
+// and STMap 3). Impulse stays a point sample.
+template <class PIX, int nComponents, int maxValue, DistortionPluginEnum plugin, FilterEnum filter, bool clamp>
+void
+DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::sampleSource(DistortionSourcePosition p,
+                                                                                    double maxWidth,
+                                                                                    SeparableWeights& blurWeightsX,
+                                                                                    SeparableWeights& blurWeightsY,
+                                                                                    float tmpPix[4])
+{
+    double sx = p.sx, sy = p.sy;
+    Jacobian M = p.M;
+    const double maxBlur = _maxBlur;
+    Jacobian J = kIdentityJacobian;
+    Jacobian JH = kIdentityJacobian; // the Jacobian of the inverse upstream transform
+    // the blur along x and y, in pixels at the render scale, in [0, maxBlur] (a negative Blur Scale
+    // or blur value is no blur; NaN too)
+    const double bx = ( (p.blur > 0.) && (_blurScaleX > 0.) ) ? (std::min)(p.blur * _blurScaleX, maxBlur) : 0.;
+    const double by = ( (p.blur > 0.) && (_blurScaleY > 0.) ) ? (std::min)(p.blur * _blurScaleY, maxBlur) : 0.;
+    const bool blurred = (bx > 0.) || (by > 0.);
+    const bool v3 = (_uvBehaviour == eUVBehaviourV3);
+    const bool separableBlur = v3 && blurred && (filter != eFilterImpulse) && (filter != eFilterBox);
+    const bool boxBlur = v3 && blurred && (filter == eFilterBox) && _srcImg;
+    if (filter != eFilterImpulse) {
+        J = separableBlur ? p.S : addBlurToFootprint(p.S, bx, by, maxBlur);
+    }
+    bool atInfinity = p.noInverse; // the source position is at infinity (or none): nothing to sample
+    if (!_transformIsIdentity) {
+        atInfinity = !toOriginalSource(&sx, &sy, &J, &M, &JH) || atInfinity;
+    }
+    const bool uvPlugin = (plugin == eDistortionPluginSTMap || plugin == eDistortionPluginIDistort);
+    const bool uvFootprint = v3 && !blurred && (filter != eFilterImpulse) && uvPlugin;
+    const Jacobian &F = p.modelFootprint ? M : J;
+    // the widths of the separable kernel (in source pixels): the blurred footprint (IDistort and
+    // STMap 3 with a blur), or the unblurred footprint above
+    double wx = 1., wy = 1.;
+    if (separableBlur) {
+        separableBlurWidths(J, std::abs(JH.xx) * bx + std::abs(JH.xy) * by,
+                            std::abs(JH.yx) * bx + std::abs(JH.yy) * by, maxWidth, &wx, &wy);
+    } else if (p.modelFootprint || uvFootprint) {
+        wx = separableKernelWidth(F.xx, F.xy, maxWidth);
+        wy = separableKernelWidth(F.yy, F.yx, maxWidth);
+    }
+    const bool stretched = (p.modelFootprint || uvFootprint) && !separableBlur && ( (wx > 1.) || (wy > 1.) ) && _srcImg;
+    // IDistort and STMap 3 without a blur, with a kernel filter or Box (#467): the map magnifies when the
+    // kernel widths are at most one pixel, within kMagnifiedWidthTolerance (a footprint up to 1 + 1/127
+    // pixels wide, e.g. 1.0000001 from the float rounding of an identity map). Where it
+    // magnifies, the filter interpolates at the sample position; where it minifies, the filter's
+    // kernel is stretched over the footprint, as the Blur Channel's. Box takes the mean over the
+    // footprint in both cases, as with a blur.
+    const bool uvMagnified = uvFootprint && separableWidthIsOnePixel(wx) && separableWidthIsOnePixel(wy);
+    if ( v3 && uvPlugin && (filter == eFilterImpulse) ) {
+        // Impulse takes the pixel that contains the position plus a tie-break for float UV maps
+        // aimed at pixel edges (#467, nearestPixelTieBreak): a sample less than 1e-4 pixel (or the
+        // position times FLT_EPSILON) before a pixel edge takes the next pixel
+        sx = nearestPixelTieBreak(sx);
+        sy = nearestPixelTieBreak(sy);
+    }
+    if ( (_uvBehaviour == eUVBehaviourV3) && _unpremultUV && (p.a == 0.) && uvPlugin ) {
+        // premultiplied UV with a zero alpha: no UV (version 2 multiplies by the alpha, which also
+        // gives transparent black)
+        std::fill(tmpPix, tmpPix + 4, 0.f);
+    } else if (atInfinity) {
+        // transparent black, as Transform3x3 gives for z == 0 (Transform3x3 also gives black for z < 0,
+        // behind the camera, which this code does not test). Also u = v = 0, with a transparent STMap alpha.
+        std::fill(tmpPix, tmpPix + 4, 0.f);
+    } else if (_outputMode == eOutputModeSTMap) {
+        // 0,0 corresponds to the lower left corner of the first pixel. The format may be less
+        // than one pixel wide or high (srcx2 == srcx1): then u (or v) is 0.
+        const OfxRectI f = formatPixels();
+        tmpPix[0] = (f.x2 != f.x1) ? (sx - f.x1) / (f.x2 - f.x1) : 0.; // u
+        tmpPix[1] = (f.y2 != f.y1) ? (sy - f.y1) / (f.y2 - f.y1) : 0.; // v
+        tmpPix[2] = 1.; // a
+        tmpPix[3] = 1.; // be opaque
+    } else {
+        if ( (filter == eFilterImpulse) ||
+             ( (filter == eFilterBox) && !( isFinite(sx) && isFinite(sy) && isFinite(J) && isFinite(F) ) ) ) {
+            // Box with a NaN or infinite position or footprint (a NaN or infinite UV or blur): the per-pixel
+            // interpolation, which is NaN-safe (black, or the edge pixel without Black Outside), as with the
+            // other filters. ofxsFilterInterpolate2DSuper's Box would integrate a NaN area and read out of
+            // bounds, and boxBlurSample would give the summed-area table an infinite box.
+            ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(sx, sy, _srcImg, _blackOutside, tmpPix);
+        } else if ( uvMagnified && (filter != eFilterBox) ) {
+            // (Box goes on to the footprint mean, as version 2 and Transform do: ofxsFilterInterpolate2DSuper
+            // for a footprint of at most one pixel, boxBlurSample beyond; ofxsFilterInterpolate2D's Box is
+            // the nearest pixel)
+            ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(sx, sy, _srcImg, _blackOutside, tmpPix);
+        } else if ( boxBlur || (stretched && (filter == eFilterBox)) ) {
+            boxBlurSample<PIX, nComponents>(_sat, _blackOutside, sx, sy, boxBlur ? J : F, tmpPix);
+        } else if (separableBlur || stretched) {
+            // with a clamping filter, the separable kernel clamps to the range of all its taps (the
+            // ordinary interpolation: of its neighbours), so the output may change slightly where
+            // the footprint becomes wider than one pixel
+            separableBlurSample<PIX, nComponents, clamp>(_srcImg, _sat, _blackOutside, filter, sx, sy,
+                                                         wx, wy, blurWeightsX, blurWeightsY, tmpPix);
+        } else {
+            ofxsFilterInterpolate2DSuper<PIX, nComponents, filter, clamp>(sx, sy, J.xx, J.xy, J.yx, J.yy, _srcImg, _blackOutside, tmpPix);
+        }
+        if (_uvBehaviour == eUVBehaviourV2) {
+            // version 2 multiplies the output by the UV alpha
+            for (unsigned c = 0; c < nComponents; ++c) {
+                tmpPix[c] *= p.a;
+            }
+        }
+    }
+}
+
+// The output pixel at (x, y): tmpPix masked and mixed with the source, the unprocessed channels being the source's
+template <class PIX, int nComponents, int maxValue, DistortionPluginEnum plugin, FilterEnum filter, bool clamp>
+void
+DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::writePixel(float tmpPix[4],
+                                                                                  int x,
+                                                                                  int y,
+                                                                                  PIX* dstPix) const
+{
+    ofxsMaskMix<PIX, nComponents, maxValue, true>(tmpPix, x, y, _srcImg, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix);
+    // copy back original values from unprocessed channels
+    if (nComponents == 1) {
+        if (!_processA) {
+            const PIX *srcPix = (const PIX *)  (_srcImg ? _srcImg->getPixelAddress(x, y) : 0);
+            dstPix[0] = srcPix ? srcPix[0] : PIX();
+        }
+    } else if ( (nComponents == 3) || (nComponents == 4) ) {
+        const PIX *srcPix = 0;
+        if ( !_processR || !_processG || !_processB || ( !_processA && (nComponents == 4) ) ) {
+            srcPix = (const PIX *)  (_srcImg ? _srcImg->getPixelAddress(x, y) : 0);
+        }
+        if (!_processR) {
+            dstPix[0] = srcPix ? srcPix[0] : PIX();
+        }
+        if (!_processG) {
+            dstPix[1] = srcPix ? srcPix[1] : PIX();
+        }
+        if (!_processB) {
+            dstPix[2] = srcPix ? srcPix[2] : PIX();
+        }
+        if ( !_processA && (nComponents == 4) ) {
+            dstPix[3] = srcPix ? srcPix[3] : PIX();
+        }
+    }
+}
+
+// Each output pixel, in three stages: its source position and footprint (uvSourcePosition or lensSourcePosition),
+// the source filtered there (sampleSource), and the output (writePixel)
 template <class PIX, int nComponents, int maxValue, DistortionPluginEnum plugin, FilterEnum filter, bool clamp>
 void
 DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::multiThreadProcessImages(const OfxRectI& procWindow, const OfxPointD& rs)
@@ -2051,15 +2486,7 @@ DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::multiThr
     assert(_dstImg);
     assert(!(plugin == eDistortionPluginSTMap || plugin == eDistortionPluginIDistort) || _planeChannels.size() == eUVChannelCount);
 
-    // required for STMap and LensDistortion
-    //if (plugin == eDistortionPluginSTMap || _outputMode == eOutputModeSTMap) {
-    int srcx1 = int(std::ceil(_format.x1));
-    int srcx2 = int(std::floor(_format.x2));
-    int srcy1 = int(std::ceil(_format.y1));
-    int srcy2 = int(std::floor(_format.y2));
-    //}
-    const double maxBlur = _maxBlur;
-    const double maxWidth = separableMaxWidth(maxBlur); // the widest separable kernel
+    const double maxWidth = separableMaxWidth(_maxBlur); // the widest separable kernel
     float tmpPix[4] = {0.f, 0.f, 0.f, 0.f};
     SeparableWeights blurWeightsX, blurWeightsY; // reused by the separable blur
     for (int y = procWindow.y1; y < procWindow.y2; y++) {
@@ -2069,443 +2496,15 @@ DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::multiThr
 
         PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
 
-        for (int x = procWindow.x1; x < procWindow.x2; x++) {
-            double sx, sy, sxx, sxy, syx, syy; // the source pixel coordinates and their derivatives
-            // IDistort 3 without a blur: the footprint as Nuke's (see where it is set)
-            double nxx = 1., nxy = 0., nyx = 0., nyy = 1.;
-            bool nukeFootprint = false;
-            bool noInverse = false; // LensDistortion 5, Undistort: no source position
-            // LensDistortion 5: the footprint from the model (stretches the filter where it minifies)
-            bool modelFootprint = false;
-            Jacobian M = kIdentityJacobian;
-            double a = 1.;
-            double blur = 0.; // added to the size of the sampled source area, in source pixels
-
-            switch (plugin) {
-            case eDistortionPluginSTMap:
-            case eDistortionPluginIDistort: {
-                // the previous pixels: version 2 (central differences) reads them (STMap 3 only tests
-                // whether the pixel below exists)
-                const bool central = (_uvBehaviour != eUVBehaviourV3);
-                // IDistort 3 reads them too: a side of its footprint may be the step from the previous pixel
-                const bool previous = central || ( (plugin == eDistortionPluginIDistort) && (filter != eFilterImpulse) );
-                const PIX *uPix    = getPix(eUVChannelU, x, y  );
-                const PIX *uPix_xn = getPix(eUVChannelU, x + 1, y  );
-                const PIX *uPix_xp = (previous ? getPix(eUVChannelU, x - 1, y  ) : nullptr);
-                const PIX *uPix_yn = getPix(eUVChannelU, x, y + 1);
-                const PIX *uPix_yp = (previous ? getPix(eUVChannelU, x, y - 1) : nullptr);
-                const PIX *vPix, *vPix_xn, *vPix_xp, *vPix_yn, *vPix_yp;
-                if (_planeChannels[eUVChannelV].img == _planeChannels[eUVChannelU].img) {
-                    vPix    = uPix;
-                    vPix_xn = uPix_xn;
-                    vPix_xp = uPix_xp;
-                    vPix_yn = uPix_yn;
-                    vPix_yp = uPix_yp;
-                } else {
-                    vPix =    getPix(eUVChannelV, x, y  );
-                    vPix_xn = getPix(eUVChannelV, x + 1, y  );
-                    vPix_xp = (previous ? getPix(eUVChannelV, x - 1, y  ) : nullptr);
-                    vPix_yn = getPix(eUVChannelV, x, y + 1);
-                    vPix_yp = (previous ? getPix(eUVChannelV, x, y - 1) : nullptr);
-                }
-                const PIX *aPix, *aPix_xn, *aPix_xp, *aPix_yn, *aPix_yp;
-                if (_planeChannels[eUVChannelAlpha].img == _planeChannels[eUVChannelU].img) {
-                    aPix = uPix;
-                    aPix_xn = uPix_xn;
-                    aPix_xp = uPix_xp;
-                    aPix_yn = uPix_yn;
-                    aPix_yp = uPix_yp;
-                } else if (_planeChannels[eUVChannelAlpha].img == _planeChannels[eUVChannelV].img) {
-                    aPix = vPix;
-                    aPix_xn = vPix_xn;
-                    aPix_xp = vPix_xp;
-                    aPix_yn = vPix_yn;
-                    aPix_yp = vPix_yp;
-                } else {
-                    aPix =    getPix(eUVChannelAlpha, x, y  );
-                    aPix_xn = getPix(eUVChannelAlpha, x + 1, y  );
-                    aPix_xp = (previous ? getPix(eUVChannelAlpha, x - 1, y  ) : nullptr);
-                    aPix_yn = getPix(eUVChannelAlpha, x, y + 1);
-                    aPix_yp = (previous ? getPix(eUVChannelAlpha, x, y - 1) : nullptr);
-                }
-                // compute gradients before wrapping
-                double u = getVal(eUVChannelU, uPix, nullptr);
-                double v = getVal(eUVChannelV, vPix, nullptr);
-                a = getVal(eUVChannelAlpha, aPix, nullptr);
-                unpremult(a, &u, &v);
-                if (filter != eFilterImpulse) {
-                    // in full-scale (square, in version 3) pixels: scaled below
-                    blur = getVal(eUVChannelBlur, getPix(eUVChannelBlur, x, y), nullptr);
-                    if ( _unpremultUV && (a != 0.) ) {
-                        blur /= a;
-                    }
-                }
-
-                double ux, uy, vx, vy;
-                // IDistort 3: the differences with the previous pixel and row
-                double bux = 0., bvx = 0., buy = 0., bvy = 0.;
-                {
-                    double u_xn = getVal(eUVChannelU, uPix_xn, uPix);
-                    double u_yn = getVal(eUVChannelU, uPix_yn, uPix);
-                    double v_xn = getVal(eUVChannelV, vPix_xn, vPix);
-                    double v_yn = getVal(eUVChannelV, vPix_yn, vPix);
-                    if (_unpremultUV) {
-                        const double a_xn = getVal(eUVChannelAlpha, aPix_xn, aPix);
-                        const double a_yn = getVal(eUVChannelAlpha, aPix_yn, aPix);
-                        unpremult(a_xn, &u_xn, &v_xn);
-                        unpremult(a_yn, &u_yn, &v_yn);
-                        if (_uvBehaviour == eUVBehaviourV3) {
-                            // version 3: a neighbour with a zero UV alpha has no UV (premultiplied, its UV is
-                            // 0, which would give a footprint as large as the UV value at the right or top edge
-                            // of an object over a transparent background): its derivative is 0, as on the
-                            // last column (row). Version 2 keeps the neighbour's UV.
-                            if (a_xn == 0.) {
-                                u_xn = u;
-                                v_xn = v;
-                            }
-                            if (a_yn == 0.) {
-                                u_yn = u;
-                                v_yn = v;
-                            }
-                        }
-                    }
-                    if (_uvBehaviour == eUVBehaviourV3) {
-                        // forward differences, as the tests/nuke reference: on the last column (row),
-                        // whose next pixel is the edge pixel itself, the derivative along x (y) is 0
-                        ux = u_xn - u;
-                        vx = v_xn - v;
-                        uy = u_yn - u;
-                        vy = v_yn - v;
-                        // IDistort: on the first row of the UV image (no pixel below), du/dY is 0, as the
-                        // tests/nuke reference, for every filter (dv/dY is not, nor dv/dX on the first column). The
-                        // image is the UV RoI, one pixel larger than the render window, so this is the first row of
-                        // the UV RoD on a host that gives the RoI it is asked for. Not STMap: Nuke 15.2's has a
-                        // du/dY on its first row (measured).
-                        if ( (plugin == eDistortionPluginIDistort) && !getPix(eUVChannelU, x, y - 1) ) {
-                            uy = 0.;
-                        }
-                        if (previous) {
-                            // on the first column, the previous pixel is the next one (a mirror); on the first
-                            // row, the pixel itself (as Nuke 15.2, measured)
-                            double u_xp = getVal(eUVChannelU, uPix_xp ? uPix_xp : uPix_xn, uPix);
-                            double u_yp = getVal(eUVChannelU, uPix_yp, uPix);
-                            double v_xp = getVal(eUVChannelV, vPix_xp ? vPix_xp : vPix_xn, vPix);
-                            double v_yp = getVal(eUVChannelV, vPix_yp, vPix);
-                            if (_unpremultUV) {
-                                unpremult(getVal(eUVChannelAlpha, aPix_xp ? aPix_xp : aPix_xn, aPix), &u_xp, &v_xp);
-                                unpremult(getVal(eUVChannelAlpha, aPix_yp, aPix), &u_yp, &v_yp);
-                            }
-                            bux = u - u_xp;
-                            bvx = v - v_xp;
-                            buy = u - u_yp;
-                            bvy = v - v_yp;
-                        }
-                    } else {
-                        // version 2: central differences
-                        double u_xp = getVal(eUVChannelU, uPix_xp, uPix);
-                        double u_yp = getVal(eUVChannelU, uPix_yp, uPix);
-                        double v_xp = getVal(eUVChannelV, vPix_xp, vPix);
-                        double v_yp = getVal(eUVChannelV, vPix_yp, vPix);
-                        if (_unpremultUV) {
-                            unpremult(getVal(eUVChannelAlpha, aPix_xp, aPix), &u_xp, &v_xp);
-                            unpremult(getVal(eUVChannelAlpha, aPix_yp, aPix), &u_yp, &v_yp);
-                        }
-                        ux = (u_xn - u_xp) / 2.;
-                        vx = (v_xn - v_xp) / 2.;
-                        uy = (u_yn - u_yp) / 2.;
-                        vy = (v_yn - v_yp) / 2.;
-                    }
-                }
-                u = (u - _uOffset) * _uScale; // IDistort 3: in square pixels, divided by _uPar below
-                ux *= _uScale / _uPar;
-                uy *= _uScale / _uPar;
-                bux *= _uScale / _uPar;
-                buy *= _uScale / _uPar;
-                bvx *= _vScale;
-                bvy *= _vScale;
-                v = (v - _vOffset) * _vScale;
-                vx *= _vScale;
-                vy *= _vScale;
-                switch (plugin) {
-                    case eDistortionPluginSTMap:
-                        // wrap u and v
-                        u = wrap(u, _uWrap);
-                        v = wrap(v, _vWrap);
-                        if (_uvBehaviour == eUVBehaviourV3) {
-                            // version 3: in single precision; with the 1/64-pixel rounding below, this decides
-                            // the ties as in the tests/nuke reference renders. Each product is stored in a
-                            // volatile float, so that no compiler fuses it with the sum (an FMA rounds once,
-                            // which could move a tie, and depends on the platform and the compiler).
-                            const volatile float px = static_cast<float>(u) * static_cast<float>(srcx2 - srcx1);
-                            const volatile float py = static_cast<float>(v) * static_cast<float>(srcy2 - srcy1);
-                            sx = static_cast<float>(srcx1) + px;
-                            sy = static_cast<float>(srcy1) + py;
-                        } else {
-                            sx = srcx1 + u * (srcx2 - srcx1);
-                            sy = srcy1 + v * (srcy2 - srcy1);         // 0,0 corresponds to the lower left corner of the first pixel
-                        }
-                        // scale gradients by (srcx2 - srcx1)
-                        if (filter != eFilterImpulse) {
-                            sxx = ux * (srcx2 - srcx1);
-                            sxy = uy * (srcx2 - srcx1);
-                            syx = vx * (srcy2 - srcy1);
-                            syy = vy * (srcy2 - srcy1);
-                        }
-                        break;
-                    case eDistortionPluginIDistort:
-                        // 0,0 corresponds to the lower left corner of the first pixel, so we have to add 0.5
-                        // (x,y) = (0,0) and (u,v) = (0,0) means to pick color at (0.5,0.5)
-                        if (_uvBehaviour == eUVBehaviourV3) {
-                            // version 3: in single precision, U divided by the PAR in a float (no product, so
-                            // no FMA); with the 1/64-pixel rounding below, this decides the ties as in the
-                            // tests/nuke reference renders
-                            sx = static_cast<float>(x + 0.5) + static_cast<float>(u) / static_cast<float>(_uPar);
-                            sy = static_cast<float>(y + 0.5) + static_cast<float>(v);
-                        } else {
-                            sx = x + u + 0.5;
-                            sy = y + v + 0.5;
-                        }
-                        if (filter != eFilterImpulse) {
-                            sxx = 1 + ux;
-                            sxy = uy;
-                            syx = vx;
-                            syy = 1 + vy;
-                            if (_uvBehaviour == eUVBehaviourV3) {
-                                // The footprint of Nuke 15.2's IDistort without a blur, measured on renders
-                                // of linear UV maps and of maps with a kink, a step or a constant second
-                                // derivative (the variance of the kernel). Each side is the shorter of two
-                                // steps: the one to the next pixel (the forward differences above), or the
-                                // one from the previous pixel, which a map whose slope changes makes shorter
-                                // on one side. Along x, the step from the previous pixel is
-                                // (-1 - du, -1 - dv) for the backward differences (du, dv): one pixel more
-                                // along y than the step itself, so that a dv/dX below -0.5 gives the footprint
-                                // of dv/dX + 1, even for a linear map. Along y it is the step itself. On the
-                                // first column, the previous pixel is the next one; on the first row, the pixel
-                                // itself (a step of one pixel along y).
-                                nxx = sxx;
-                                nyx = syx;
-                                nxy = sxy;
-                                nyy = syy;
-                                const double px = -1. - bux; // the step from the previous pixel
-                                const double py = -1. - bvx;
-                                if (px * px + py * py < sxx * sxx + syx * syx) {
-                                    nxx = px;
-                                    nyx = py;
-                                }
-                                const double qx = -buy; // the step from the previous row
-                                const double qy = -1. - bvy;
-                                if (qx * qx + qy * qy < sxy * sxy + syy * syy) {
-                                    nxy = qx;
-                                    nyy = qy;
-                                }
-                                nukeFootprint = true;
-                            }
-                        }
-                        break;
-                    default:
-                        assert(false);
-                        break;
-                }
-                break;
-            }
-            case eDistortionPluginLensDistortion: {
-                assert(_distortionModel);
-                // undistort/distort take pixel coordinates, do not divide by renderScale
-                if (_direction == eDirectionDistort) {
-                    _distortionModel->undistort( x + 0.5,
-                                                 y + 0.5,
-                                                 &sx, &sy);
-                } else if (_lensBehaviour == LensBehaviour::eV5) {
-                    // version 5: transparent black where the model has no inverse (the solver did not converge):
-                    // no source position maps to this output pixel, so there is nothing to sample. This only
-                    // happens with extreme parameters (beyond a fold of the model, e.g. a strong K2, or a Scale
-                    // of 0.5 with a Twist, near the corners).
-                    noInverse = !_distortionModel->distortConverged(x + 0.5, y + 0.5, &sx, &sy);
-                } else {
-                    _distortionModel->distort( x + 0.5,
-                                               y + 0.5,
-                                               &sx, &sy);
-                }
-                // version 5: the footprint from the model (Impulse is a point sample by definition)
-                modelFootprint = (_lensBehaviour == LensBehaviour::eV5) && !noInverse &&
-                                 (_outputMode != eOutputModeSTMap) && (filter != eFilterImpulse);
-                if (modelFootprint) {
-                    M = lensFootprint(*_distortionModel, _direction, x, y, sx, sy);
-                }
-                // J stays one source pixel: the filter's ordinary interpolation (version 5 samples with M
-                // instead where the model minifies)
-                sxx = 1;
-                sxy = 0;
-                syx = 0;
-                syy = 1;
-                break;
-            }
-            } // switch
-            // the footprint of the output pixel in the source, before the upstream (concatenated) transform,
-            // in the pixels of the image that this effect sees (the transformed source). Version 2 adds the
-            // blur to it; version 3 blurs with the separable kernel (not with Box, which integrates the
-            // footprint, there the blur is also added to it).
-            Jacobian J = kIdentityJacobian;
-            Jacobian JH = kIdentityJacobian; // the Jacobian of the inverse upstream transform
-            // the blur along x and y, in pixels at the render scale, in [0, maxBlur] (a negative Blur Scale
-            // or blur value is no blur; NaN too)
-            const double bx = ( (blur > 0.) && (_blurScaleX > 0.) ) ? (std::min)(blur * _blurScaleX, maxBlur) : 0.;
-            const double by = ( (blur > 0.) && (_blurScaleY > 0.) ) ? (std::min)(blur * _blurScaleY, maxBlur) : 0.;
-            const bool blurred = (bx > 0.) || (by > 0.);
-            const bool v3 = (_uvBehaviour == eUVBehaviourV3);
-            const bool separableBlur = v3 && blurred && (filter != eFilterImpulse) && (filter != eFilterBox);
-            const bool boxBlur = v3 && blurred && (filter == eFilterBox) && _srcImg;
-            if (filter != eFilterImpulse) {
-                const Jacobian S = (nukeFootprint && !blurred) ? Jacobian{nxx, nxy, nyx, nyy} : Jacobian{sxx, sxy, syx, syy};
-                J = separableBlur ? S : addBlurToFootprint(S, bx, by, maxBlur);
-            }
-            bool atInfinity = noInverse; // the source position is at infinity (or none): nothing to sample
-            if (!_transformIsIdentity) {
-                const Matrix3x3 & H = _srcTransformInverse;
-                double transformedx = H(0,0) * sx + H(0,1) * sy + H(0,2);
-                double transformedy = H(1,0) * sx + H(1,1) * sy + H(1,2);
-                double transformedz = H(2,0) * sx + H(2,1) * sy + H(2,2);
-                // z * z (the Jacobian below) underflows for |z| < 1.5e-154: such a point is at infinity
-                // too (a z of that magnitude never occurs with a non-degenerate transform)
-                if (std::abs(transformedz) < 1e-150) {
-                    // no infinite sentinel: it would be fed to the filter (floor, int conversion, inf - inf)
-                    atInfinity = true;
-                } else {
-                    sx = transformedx / transformedz;
-                    sy = transformedy / transformedz;
-                    if (filter != eFilterImpulse) {
-                        // the footprint in the original source: the Jacobian of the inverse upstream
-                        // transform, times the footprint in the transformed source
-                        const double z2 = transformedz * transformedz;
-                        JH.xx = (H(0,0) * transformedz - transformedx * H(2,0)) / z2;
-                        JH.xy = (H(0,1) * transformedz - transformedx * H(2,1)) / z2;
-                        JH.yx = (H(1,0) * transformedz - transformedy * H(2,0)) / z2;
-                        JH.yy = (H(1,1) * transformedz - transformedy * H(2,1)) / z2;
-                        J = composeJacobians(JH, J);
-                        // LensDistortion 5: the footprint in the original source, so that a minifying
-                        // upstream transform also stretches the filter
-                        M = composeJacobians(JH, M);
-                    }
-                }
-            }
-
-            // Without a blur, the footprint that stretches the filter where it is wider than one pixel
-            // (where the map minifies): the model's (LensDistortion 5), or the UV derivatives' (IDistort and
-            // STMap 3). Impulse stays a point sample.
-            const bool uvPlugin = (plugin == eDistortionPluginSTMap || plugin == eDistortionPluginIDistort);
-            const bool uvFootprint = v3 && !blurred && (filter != eFilterImpulse) && uvPlugin;
-            const Jacobian &F = modelFootprint ? M : J;
-            // the widths of the separable kernel (in source pixels): the blurred footprint (IDistort and
-            // STMap 3 with a blur), or the unblurred footprint above
-            double wx = 1., wy = 1.;
-            if (separableBlur) {
-                separableBlurWidths(J, std::abs(JH.xx) * bx + std::abs(JH.xy) * by,
-                                    std::abs(JH.yx) * bx + std::abs(JH.yy) * by, maxWidth, &wx, &wy);
-            } else if (uvFootprint && !modelFootprint) {
-                uvFootprintWidths(F, plugin == eDistortionPluginIDistort, maxWidth, &wx, &wy);
-            } else if (modelFootprint || uvFootprint) {
-                wx = separableKernelWidth(F.xx, F.xy, maxWidth);
-                wy = separableKernelWidth(F.yy, F.yx, maxWidth);
-            }
-            const bool stretched = (modelFootprint || uvFootprint) && !separableBlur && ( (wx > 1.) || (wy > 1.) ) && _srcImg;
-            // IDistort and STMap 3 without a blur, with a kernel filter or Box (#467): the map magnifies when the
-            // kernel widths are one pixel once rounded as the separable kernel rounds them (a footprint up to
-            // 64/63.5 pixels wide, e.g. 1.0000001 from the float rounding of an identity map). Where it
-            // magnifies, the filter interpolates at the nearest 1/64 pixel; where it minifies, the filter's
-            // kernel is stretched over the footprint with a quantized argument, as the Blur Channel's. Box is
-            // the Cubic filter in both. This matches the tests/nuke reference renders.
-            const bool uvMagnified = uvFootprint && separableWidthIsOnePixel(wx) && separableWidthIsOnePixel(wy);
-            const bool uvMinified = uvFootprint && !uvMagnified;
-            const FilterEnum uvFilter = (filter == eFilterBox) ? eFilterCubic : filter;
-            if (uvMagnified) {
-                sx = roundToSubpixel(sx);
-                sy = roundToSubpixel(sy);
-            } else if ( v3 && uvPlugin && (filter == eFilterImpulse) ) {
-                // Impulse takes the pixel that contains the position plus kNearestPixelOffset, which matches
-                // the tests/nuke reference renders (#467): a sample less than 0.01 pixel before a pixel edge
-                // takes the next pixel
-                sx += kNearestPixelOffset;
-                sy += kNearestPixelOffset;
-            }
-            if ( (_uvBehaviour == eUVBehaviourV3) && _unpremultUV && (a == 0.) && uvPlugin ) {
-                // premultiplied UV with a zero alpha: no UV (version 2 multiplies by the alpha, which also
-                // gives transparent black)
-                std::fill(tmpPix, tmpPix + 4, 0.f);
-            } else if (atInfinity) {
-                // transparent black, as Transform3x3 gives for z == 0 (Transform3x3 also gives black for z < 0,
-                // behind the camera, which this code does not test). Also u = v = 0, with a transparent STMap alpha.
-                std::fill(tmpPix, tmpPix + 4, 0.f);
-            } else if (_outputMode == eOutputModeSTMap) {
-                // 0,0 corresponds to the lower left corner of the first pixel. The format may be less
-                // than one pixel wide or high (srcx2 == srcx1): then u (or v) is 0.
-                tmpPix[0] = (srcx2 != srcx1) ? (sx - srcx1) / (srcx2 - srcx1) : 0.; // u
-                tmpPix[1] = (srcy2 != srcy1) ? (sy - srcy1) / (srcy2 - srcy1) : 0.; // v
-                tmpPix[2] = 1.; // a
-                tmpPix[3] = 1.; // be opaque
+        for (int x = procWindow.x1; x < procWindow.x2; x++, dstPix += nComponents) {
+            DistortionSourcePosition p;
+            if (plugin == eDistortionPluginLensDistortion) {
+                lensSourcePosition(x, y, &p);
             } else {
-                if (filter == eFilterImpulse) {
-                    ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(sx, sy, _srcImg, _blackOutside, tmpPix);
-                } else if (uvMagnified) {
-                    if (filter == eFilterBox) {
-                        // Box: the Cubic filter (no negative weights: no clamp); it was the area of one pixel,
-                        // a bilinear interpolation
-                        ofxsFilterInterpolate2D<PIX, nComponents, eFilterCubic, false>(sx, sy, _srcImg, _blackOutside, tmpPix);
-                    } else {
-                        ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(sx, sy, _srcImg, _blackOutside, tmpPix);
-                    }
-                } else if (uvMinified) {
-                    // the separable kernel with a quantized argument (Box: Cubic's; it was the mean over the
-                    // footprint). With a clamping filter, it clamps to the range of all its taps.
-                    separableBlurSample<PIX, nComponents, clamp>(_srcImg, _sat, _blackOutside, uvFilter, sx, sy,
-                                                                 wx, wy, true, blurWeightsX, blurWeightsY, tmpPix);
-                } else if ( boxBlur || (stretched && (filter == eFilterBox)) ) {
-                    boxBlurSample<PIX, nComponents>(_sat, _blackOutside, sx, sy, boxBlur ? J : F, tmpPix);
-                } else if (separableBlur || stretched) {
-                    // with a clamping filter, the separable kernel clamps to the range of all its taps (the
-                    // ordinary interpolation: of its neighbours), so the output may change slightly where
-                    // the footprint becomes wider than one pixel
-                    // (the Blur Channel's kernel is quantized, LensDistortion 5's footprint is evaluated
-                    // exactly)
-                    separableBlurSample<PIX, nComponents, clamp>(_srcImg, _sat, _blackOutside, filter, sx, sy,
-                                                                 wx, wy, separableBlur, blurWeightsX, blurWeightsY,
-                                                                 tmpPix);
-                } else {
-                    ofxsFilterInterpolate2DSuper<PIX, nComponents, filter, clamp>(sx, sy, J.xx, J.xy, J.yx, J.yy, _srcImg, _blackOutside, tmpPix);
-                }
-                if (_uvBehaviour == eUVBehaviourV2) {
-                    // version 2 multiplies the output by the UV alpha
-                    for (unsigned c = 0; c < nComponents; ++c) {
-                        tmpPix[c] *= a;
-                    }
-                }
+                uvSourcePosition(x, y, &p);
             }
-            ofxsMaskMix<PIX, nComponents, maxValue, true>(tmpPix, x, y, _srcImg, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix);
-            // copy back original values from unprocessed channels
-            if (nComponents == 1) {
-                if (!_processA) {
-                    const PIX *srcPix = (const PIX *)  (_srcImg ? _srcImg->getPixelAddress(x, y) : 0);
-                    dstPix[0] = srcPix ? srcPix[0] : PIX();
-                }
-            } else if ( (nComponents == 3) || (nComponents == 4) ) {
-                const PIX *srcPix = 0;
-                if ( !_processR || !_processG || !_processB || ( !_processA && (nComponents == 4) ) ) {
-                    srcPix = (const PIX *)  (_srcImg ? _srcImg->getPixelAddress(x, y) : 0);
-                }
-                if (!_processR) {
-                    dstPix[0] = srcPix ? srcPix[0] : PIX();
-                }
-                if (!_processG) {
-                    dstPix[1] = srcPix ? srcPix[1] : PIX();
-                }
-                if (!_processB) {
-                    dstPix[2] = srcPix ? srcPix[2] : PIX();
-                }
-                if ( !_processA && (nComponents == 4) ) {
-                    dstPix[3] = srcPix ? srcPix[3] : PIX();
-                }
-            }
-            // increment the dst pixel
-            dstPix += nComponents;
+            sampleSource(p, maxWidth, blurWeightsX, blurWeightsY, tmpPix);
+            writePixel(tmpPix, x, y, dstPix);
         }
     }
 } // multiThreadProcessImages
@@ -2513,6 +2512,9 @@ DistortionProcessor<PIX, nComponents, maxValue, plugin, filter, clamp>::multiThr
 
 ////////////////////////////////////////////////////////////////////////////////
 /** @brief The plugin that does our work */
+class InputImagesHolder_RAII;
+struct Distortion3DEParams;
+
 class DistortionPlugin
     : public MultiPlane::MultiPlaneEffect
 {
@@ -2551,6 +2553,7 @@ public:
         , _k1(NULL)
         , _k2(NULL)
         , _center(NULL)
+        , _lens(nullptr)
         , _squeeze(nullptr)
         , _twist(nullptr)
         , _anamorphicScale(nullptr)
@@ -2716,6 +2719,10 @@ public:
             _squeeze = fetchDoubleParam(kParamSqueeze);
             _asymmetric = fetchDouble2DParam(kParamAsymmetric);
             assert(_k1 && _k2 && _center && _squeeze && _asymmetric);
+            if ( paramExists(kParamLens) ) {
+                _lens = fetchChoiceParam(kParamLens);
+                assert(_lens);
+            }
             if ( paramExists(kParamTwist) ) {
                 _twist = fetchDoubleParam(kParamTwist);
                 _anamorphicScale = fetchDouble2DParam(kParamAnamorphicScale);
@@ -2839,7 +2846,11 @@ public:
 
 private:
     // override the roi call
+    OfxRectD getLensDistortionRoI(const RegionsOfInterestArguments &args);
     virtual void getRegionsOfInterest(const RegionsOfInterestArguments &args, RegionOfInterestSetter &rois) OVERRIDE FINAL;
+    bool getLensDistortionRoD(const RegionOfDefinitionArguments &args, OfxRectD &rod);
+    void cropLensDistortionRoD(double time, const OfxPointD& renderScale, const OfxRectD& rodPixel,
+                               const OfxRectD& srcRodPixel, OfxRectD* rod);
     virtual bool getRegionOfDefinition(const RegionOfDefinitionArguments &args, OfxRectD &rod) OVERRIDE FINAL;
 #ifdef OFX_EXTENSIONS_NUKE
     virtual OfxStatus getClipComponents(const ClipComponentsArguments& args, ClipComponentsSetter& clipComponents) OVERRIDE FINAL;
@@ -2857,6 +2868,12 @@ private:
 
     /* set up and run a processor */
     void setupAndProcess(DistortionProcessorBase &, const RenderArguments &args);
+    void fetchUVPlanes(const RenderArguments &args, InputImagesHolder_RAII* imagesHolder,
+                       std::vector<InputPlaneChannel>* planeChannels);
+    void fetchUVChannels(const RenderArguments &args, InputImagesHolder_RAII* imagesHolder,
+                         std::vector<InputPlaneChannel>* planeChannels);
+    bool getBlackOutside(double time, const Image* src) const;
+    OfxRectD getRenderFormat(double time, const OfxPointD& renderScale);
 
     virtual bool isIdentity(const IsIdentityArguments &args, Clip * &identityClip, double &identityTime, int& view, std::string& plane) OVERRIDE FINAL;
     virtual void getClipPreferences(ClipPreferencesSetter &clipPreferences) OVERRIDE FINAL;
@@ -2871,6 +2888,15 @@ private:
     }
 
     void updateVisibility();
+    Distortion3DEParams get3DEParams(double time) const;
+    DistortionModel* newModelNuke(const OfxRectD& format, const OfxPointD& renderScale, double time);
+    DistortionModel* newModelPFBarrel(const OfxRectD& format, const OfxPointD& renderScale, double time);
+    DistortionModel* newModel3DEClassic(const OfxRectD& format, const OfxPointD& renderScale, double time);
+    DistortionModel* newModel3DEAnamorphic6(const OfxRectD& format, const OfxPointD& renderScale, double time);
+    DistortionModel* newModel3DEFishEye8(const OfxRectD& format, const OfxPointD& renderScale, double time);
+    DistortionModel* newModel3DEStandard(const OfxRectD& format, const OfxPointD& renderScale, double time);
+    DistortionModel* newModel3DEAnamorphic4(const OfxRectD& format, const OfxPointD& renderScale, double time);
+    DistortionModel* newModelPanoTools(const OfxRectD& format, const OfxPointD& renderScale, double time);
 
     DistortionModel* getDistortionModel(const OfxRectD& format, const OfxPointD& renderScale, double time);
 
@@ -2926,6 +2952,7 @@ private:
     DoubleParam* _k1;
     DoubleParam* _k2;
     Double2DParam* _center;
+    ChoiceParam* _lens; // version 5 and later, else nullptr
     DoubleParam* _squeeze;
     DoubleParam* _twist; // version 5 and later, else nullptr
     Double2DParam* _anamorphicScale; // version 5 and later, else nullptr
@@ -3166,8 +3193,331 @@ getChannelIndex(InputChannelEnum e,
 // renderScale should be:
 // 1,1 when calling from getRoD
 // rs when calling from getRoI
-// rs when calling from render
-// format is in pixels (but may be non-integer)
+// The parameters that the 3DE models share: the field of view (the unit square's corners), the focal length, the focus
+// distance, the filmback, the lens center offset and the pixel aspect, as the 3DE4 Lens Distortion Plugin Kit takes them
+struct Distortion3DEParams
+{
+    double xa_fov_unit, ya_fov_unit, xb_fov_unit, yb_fov_unit;
+    double fl_cm, fd_cm;
+    double w_fb_cm, h_fb_cm;
+    double x_lco_cm, y_lco_cm;
+    double pa;
+};
+
+Distortion3DEParams
+DistortionPlugin::get3DEParams(double time) const
+{
+    Distortion3DEParams c;
+    c.xa_fov_unit = _xa_fov_unit->getValueAtTime(time);
+    c.ya_fov_unit = _ya_fov_unit->getValueAtTime(time);
+    c.xb_fov_unit = _xb_fov_unit->getValueAtTime(time);
+    c.yb_fov_unit = _yb_fov_unit->getValueAtTime(time);
+    c.fl_cm = _fl_cm->getValueAtTime(time);
+    c.fd_cm = _fd_cm->getValueAtTime(time);
+    c.w_fb_cm = _w_fb_cm->getValueAtTime(time);
+    c.h_fb_cm = _h_fb_cm->getValueAtTime(time);
+    c.x_lco_cm = _x_lco_cm->getValueAtTime(time);
+    c.y_lco_cm = _y_lco_cm->getValueAtTime(time);
+    c.pa = _pa->getValueAtTime(time);
+
+    return c;
+}
+
+// LensDistortion: the radial (K1, K2) model with a squeeze, an asymmetric distortion and, from version 4, a twist and
+// an anamorphic scale about the center, on format (pixels) at time
+DistortionModel*
+DistortionPlugin::newModelNuke(const OfxRectD& format,
+                               const OfxPointD& renderScale,
+                               double time)
+{
+    unused(renderScale); // (the model is in pixels at the render scale through format)
+    double par = 1.;
+    if (_srcClip) {
+        par = _srcClip->getPixelAspectRatio();
+    }
+    DistortionModelNukeParams params;
+    params.k1 = _k1->getValueAtTime(time);
+    params.k2 = _k2->getValueAtTime(time);
+    _center->getValueAtTime(time, params.cx, params.cy);
+    // the model's preconditions: squeeze and scale at least 0.001 (the tests/nuke reference takes a
+    // scale of 0 or less as 0, a degenerate map)
+    params.squeeze = (std::max)(0.001, _squeeze->getValueAtTime(time));
+    _asymmetric->getValueAtTime(time, params.ax, params.ay);
+    if (_twist) {
+        params.twist = _twist->getValueAtTime(time);
+        _anamorphicScale->getValueAtTime(time, params.scaleX, params.scaleY);
+        params.scaleX = (std::max)(0.001, params.scaleX);
+        params.scaleY = (std::max)(0.001, params.scaleY);
+    }
+    // version 5: a spherical lens has no squeeze, twist, anamorphic scale or asymmetric distortion (a value that
+    // is not an option, from a corrupt project, is Anamorphic: every param applies, as in version 4)
+    if ( _lens && (_lens->getValueAtTime(time) == (int)eLensTypeSpherical) ) {
+        params.squeeze = 1.;
+        params.ax = params.ay = 0.;
+        params.twist = 0.;
+        params.scaleX = params.scaleY = 1.;
+    }
+    return new DistortionModelNuke(format, par, params);
+}
+
+// LensDistortion: the PFBarrel model (cubic and quintic radial terms C3 and C5 about the point P, with a squeeze), on format (pixels) at time
+DistortionModel*
+DistortionPlugin::newModelPFBarrel(const OfxRectD& format,
+                                   const OfxPointD& renderScale,
+                                   double time)
+{
+    //double par = 1.;
+    //if (_srcClip) {
+    //    par = _srcClip->getPixelAspectRatio();
+    //}
+    double c3 = _pfC3->getValueAtTime(time);
+    double c5 = _pfC5->getValueAtTime(time);
+    double xp, yp;
+    _pfP->getValueAtTime(time, xp, yp);
+    double squeeze = _pfSqueeze->getValueAtTime(time);
+    return new DistortionModelPFBarrel(format,
+                                       renderScale,
+                                       //par,
+                                       c3,
+                                       c5,
+                                       xp,
+                                       yp,
+                                       squeeze);
+}
+
+// LensDistortion: the 3DE Classic model (distortion, anamorphic squeeze, curvature and quartic distortion), on format (pixels) at time
+DistortionModel*
+DistortionPlugin::newModel3DEClassic(const OfxRectD& format,
+                                     const OfxPointD& renderScale,
+                                     double time)
+{
+    const Distortion3DEParams c = get3DEParams(time);
+    double ld = _ld->getValueAtTime(time);
+    double sq = _sq->getValueAtTime(time);
+    double cx = _cx->getValueAtTime(time);
+    double cy = _cy->getValueAtTime(time);
+    double qu = _qu->getValueAtTime(time);
+    return new DistortionModel3DEClassic(format,
+                                         renderScale,
+                                         c.xa_fov_unit,
+                                         c.ya_fov_unit,
+                                         c.xb_fov_unit,
+                                         c.yb_fov_unit,
+                                         c.fl_cm,
+                                         c.fd_cm,
+                                         c.w_fb_cm,
+                                         c.h_fb_cm,
+                                         c.x_lco_cm,
+                                         c.y_lco_cm,
+                                         c.pa,
+                                         ld,
+                                         sq,
+                                         cx,
+                                         cy,
+                                         qu);
+}
+
+// LensDistortion: the 3DE Anamorphic degree 6 model, on format (pixels) at time
+DistortionModel*
+DistortionPlugin::newModel3DEAnamorphic6(const OfxRectD& format,
+                                         const OfxPointD& renderScale,
+                                         double time)
+{
+    const Distortion3DEParams c = get3DEParams(time);
+    double cx02 = _cx02->getValueAtTime(time);
+    double cy02 = _cy02->getValueAtTime(time);
+    double cx22 = _cx22->getValueAtTime(time);
+    double cy22 = _cy22->getValueAtTime(time);
+    double cx04 = _cx04->getValueAtTime(time);
+    double cy04 = _cy04->getValueAtTime(time);
+    double cx24 = _cx24->getValueAtTime(time);
+    double cy24 = _cy24->getValueAtTime(time);
+    double cx44 = _cx44->getValueAtTime(time);
+    double cy44 = _cy44->getValueAtTime(time);
+    double cx06 = _cx06->getValueAtTime(time);
+    double cy06 = _cy06->getValueAtTime(time);
+    double cx26 = _cx26->getValueAtTime(time);
+    double cy26 = _cy26->getValueAtTime(time);
+    double cx46 = _cx46->getValueAtTime(time);
+    double cy46 = _cy46->getValueAtTime(time);
+    double cx66 = _cx66->getValueAtTime(time);
+    double cy66 = _cy66->getValueAtTime(time);
+    return new DistortionModel3DEAnamorphic6(format,
+                                             renderScale,
+                                             c.xa_fov_unit,
+                                             c.ya_fov_unit,
+                                             c.xb_fov_unit,
+                                             c.yb_fov_unit,
+                                             c.fl_cm,
+                                             c.fd_cm,
+                                             c.w_fb_cm,
+                                             c.h_fb_cm,
+                                             c.x_lco_cm,
+                                             c.y_lco_cm,
+                                             c.pa,
+                                             cx02,
+                                             cy02,
+                                             cx22,
+                                             cy22,
+                                             cx04,
+                                             cy04,
+                                             cx24,
+                                             cy24,
+                                             cx44,
+                                             cy44,
+                                             cx06,
+                                             cy06,
+                                             cx26,
+                                             cy26,
+                                             cx46,
+                                             cy46,
+                                             cx66,
+                                             cy66);
+}
+
+// LensDistortion: the 3DE Radial Fisheye degree 8 model, on format (pixels) at time
+DistortionModel*
+DistortionPlugin::newModel3DEFishEye8(const OfxRectD& format,
+                                      const OfxPointD& renderScale,
+                                      double time)
+{
+    const Distortion3DEParams c = get3DEParams(time);
+    double c2 = _c2->getValueAtTime(time);
+    double c4 = _c4->getValueAtTime(time);
+    double c6 = _c6->getValueAtTime(time);
+    double c8 = _c8->getValueAtTime(time);
+    return new DistortionModel3DEFishEye8(format,
+                                          renderScale,
+                                          c.xa_fov_unit,
+                                          c.ya_fov_unit,
+                                          c.xb_fov_unit,
+                                          c.yb_fov_unit,
+                                          c.fl_cm,
+                                          c.fd_cm,
+                                          c.w_fb_cm,
+                                          c.h_fb_cm,
+                                          c.x_lco_cm,
+                                          c.y_lco_cm,
+                                          c.pa,
+                                          c2,
+                                          c4,
+                                          c6,
+                                          c8);
+}
+
+// LensDistortion: the 3DE Radial Standard degree 4 model, on format (pixels) at time
+DistortionModel*
+DistortionPlugin::newModel3DEStandard(const OfxRectD& format,
+                                      const OfxPointD& renderScale,
+                                      double time)
+{
+    const Distortion3DEParams c = get3DEParams(time);
+    double c2 = _c2->getValueAtTime(time);
+    double u1 = _u1->getValueAtTime(time);
+    double v1 = _v1->getValueAtTime(time);
+    double c4 = _c4->getValueAtTime(time);
+    double u3 = _u3->getValueAtTime(time);
+    double v3 = _v3->getValueAtTime(time);
+    double phi = _phi->getValueAtTime(time);
+    double b = _b->getValueAtTime(time);
+    return new DistortionModel3DEStandard(format,
+                                          renderScale,
+                                          c.xa_fov_unit,
+                                          c.ya_fov_unit,
+                                          c.xb_fov_unit,
+                                          c.yb_fov_unit,
+                                          c.fl_cm,
+                                          c.fd_cm,
+                                          c.w_fb_cm,
+                                          c.h_fb_cm,
+                                          c.x_lco_cm,
+                                          c.y_lco_cm,
+                                          c.pa,
+                                          c2,
+                                          u1,
+                                          v1,
+                                          c4,
+                                          u3,
+                                          v3,
+                                          phi,
+                                          b);
+}
+
+// LensDistortion: the 3DE Anamorphic Rotate Squeeze degree 4 model, on format (pixels) at time
+DistortionModel*
+DistortionPlugin::newModel3DEAnamorphic4(const OfxRectD& format,
+                                         const OfxPointD& renderScale,
+                                         double time)
+{
+    const Distortion3DEParams c = get3DEParams(time);
+    double cx02 = _cx02->getValueAtTime(time);
+    double cy02 = _cy02->getValueAtTime(time);
+    double cx22 = _cx22->getValueAtTime(time);
+    double cy22 = _cy22->getValueAtTime(time);
+    double cx04 = _cx04->getValueAtTime(time);
+    double cy04 = _cy04->getValueAtTime(time);
+    double cx24 = _cx24->getValueAtTime(time);
+    double cy24 = _cy24->getValueAtTime(time);
+    double cx44 = _cx44->getValueAtTime(time);
+    double cy44 = _cy44->getValueAtTime(time);
+    double phi = _a4phi->getValueAtTime(time);
+    double sqx = _a4sqx->getValueAtTime(time);
+    double sqy = _a4sqy->getValueAtTime(time);
+    return new DistortionModel3DEAnamorphic4(format,
+                                             renderScale,
+                                             c.xa_fov_unit,
+                                             c.ya_fov_unit,
+                                             c.xb_fov_unit,
+                                             c.yb_fov_unit,
+                                             c.fl_cm,
+                                             c.fd_cm,
+                                             c.w_fb_cm,
+                                             c.h_fb_cm,
+                                             c.x_lco_cm,
+                                             c.y_lco_cm,
+                                             c.pa,
+                                             cx02,
+                                             cy02,
+                                             cx22,
+                                             cy22,
+                                             cx04,
+                                             cy04,
+                                             cx24,
+                                             cy24,
+                                             cx44,
+                                             cy44,
+                                             phi,
+                                             sqx,
+                                             sqy);
+}
+
+// LensDistortion: the PanoTools model (the radial polynomial a, b, c and the shifts d, e, with the shears g, t), on format (pixels) at time
+DistortionModel*
+DistortionPlugin::newModelPanoTools(const OfxRectD& format,
+                                    const OfxPointD& renderScale,
+                                    double time)
+{
+    double par = 1.;
+    if (_srcClip) {
+        par = _srcClip->getPixelAspectRatio();
+    }
+    double a = _pta->getValueAtTime(time);
+    double b = _ptb->getValueAtTime(time);
+    double c = _ptc->getValueAtTime(time);
+    double d = _ptd->getValueAtTime(time);
+    double e = _pte->getValueAtTime(time);
+    double g = _ptg->getValueAtTime(time);
+    double t = _ptt->getValueAtTime(time);
+    return new DistortionModelPanoTools(format,
+                                        renderScale,
+                                        par,
+                                        a, b, c,
+                                        d, e,
+                                        g, t);
+}
+
+// The distortion model of LensDistortion at time, on format (in pixels, maybe not integer; renderScale when called
+// from render), one function per model; NULL for the other plug-ins
 DistortionModel*
 DistortionPlugin::getDistortionModel(const OfxRectD& format, const OfxPointD& renderScale, double time)
 {
@@ -3178,325 +3528,22 @@ DistortionPlugin::getDistortionModel(const OfxRectD& format, const OfxPointD& re
     // and RoI use the first model
     DistortionModelEnum distortionModelE = ofxsChoiceToEnum(_distortionModel->getValueAtTime(time), eDistortionModelPanoTools).value_or(eDistortionModelNuke);
     switch (distortionModelE) {
-    case eDistortionModelNuke: {
-        double par = 1.;
-        if (_srcClip) {
-            par = _srcClip->getPixelAspectRatio();
-        }
-        DistortionModelNukeParams params;
-        params.k1 = _k1->getValueAtTime(time);
-        params.k2 = _k2->getValueAtTime(time);
-        _center->getValueAtTime(time, params.cx, params.cy);
-        // the model's preconditions: squeeze and scale at least 0.001 (the tests/nuke reference takes a
-        // scale of 0 or less as 0, a degenerate map)
-        params.squeeze = (std::max)(0.001, _squeeze->getValueAtTime(time));
-        _asymmetric->getValueAtTime(time, params.ax, params.ay);
-        if (_twist) {
-            params.twist = _twist->getValueAtTime(time);
-            _anamorphicScale->getValueAtTime(time, params.scaleX, params.scaleY);
-            params.scaleX = (std::max)(0.001, params.scaleX);
-            params.scaleY = (std::max)(0.001, params.scaleY);
-        }
-        return new DistortionModelNuke(format, par, params);
-        break;
-    }
-    case eDistortionModelPFBarrel: {
-        //double par = 1.;
-        //if (_srcClip) {
-        //    par = _srcClip->getPixelAspectRatio();
-        //}
-        double c3 = _pfC3->getValueAtTime(time);
-        double c5 = _pfC5->getValueAtTime(time);
-        double xp, yp;
-        _pfP->getValueAtTime(time, xp, yp);
-        double squeeze = _pfSqueeze->getValueAtTime(time);
-        return new DistortionModelPFBarrel(format,
-                                           renderScale,
-                                           //par,
-                                           c3,
-                                           c5,
-                                           xp,
-                                           yp,
-                                           squeeze);
-        break;
-    }
-    case eDistortionModel3DEClassic: {
-        //double pa = 1.;
-        //if (_srcClip) {
-        //    pa = _srcClip->getPixelAspectRatio();
-        //}
-        double xa_fov_unit = _xa_fov_unit->getValueAtTime(time);
-        double ya_fov_unit = _ya_fov_unit->getValueAtTime(time);
-        double xb_fov_unit = _xb_fov_unit->getValueAtTime(time);
-        double yb_fov_unit = _yb_fov_unit->getValueAtTime(time);
-        double fl_cm = _fl_cm->getValueAtTime(time);
-        double fd_cm = _fd_cm->getValueAtTime(time);
-        double w_fb_cm = _w_fb_cm->getValueAtTime(time);
-        double h_fb_cm = _h_fb_cm->getValueAtTime(time);
-        double x_lco_cm = _x_lco_cm->getValueAtTime(time);
-        double y_lco_cm = _y_lco_cm->getValueAtTime(time);
-        double pa = _pa->getValueAtTime(time);
-
-        double ld = _ld->getValueAtTime(time);
-        double sq = _sq->getValueAtTime(time);
-        double cx = _cx->getValueAtTime(time);
-        double cy = _cy->getValueAtTime(time);
-        double qu = _qu->getValueAtTime(time);
-        return new DistortionModel3DEClassic(format,
-                                             renderScale,
-                                             xa_fov_unit,
-                                             ya_fov_unit,
-                                             xb_fov_unit,
-                                             yb_fov_unit,
-                                             fl_cm,
-                                             fd_cm,
-                                             w_fb_cm,
-                                             h_fb_cm,
-                                             x_lco_cm,
-                                             y_lco_cm,
-                                             pa,
-                                             ld,
-                                             sq,
-                                             cx,
-                                             cy,
-                                             qu);
-        break;
-    }
-    case eDistortionModel3DEAnamorphic6: {
-        //double pa = 1.;
-        //if (_srcClip) {
-        //    pa = _srcClip->getPixelAspectRatio();
-        //}
-        double xa_fov_unit = _xa_fov_unit->getValueAtTime(time);
-        double ya_fov_unit = _ya_fov_unit->getValueAtTime(time);
-        double xb_fov_unit = _xb_fov_unit->getValueAtTime(time);
-        double yb_fov_unit = _yb_fov_unit->getValueAtTime(time);
-        double fl_cm = _fl_cm->getValueAtTime(time);
-        double fd_cm = _fd_cm->getValueAtTime(time);
-        double w_fb_cm = _w_fb_cm->getValueAtTime(time);
-        double h_fb_cm = _h_fb_cm->getValueAtTime(time);
-        double x_lco_cm = _x_lco_cm->getValueAtTime(time);
-        double y_lco_cm = _y_lco_cm->getValueAtTime(time);
-        double pa = _pa->getValueAtTime(time);
-
-        double cx02 = _cx02->getValueAtTime(time);
-        double cy02 = _cy02->getValueAtTime(time);
-        double cx22 = _cx22->getValueAtTime(time);
-        double cy22 = _cy22->getValueAtTime(time);
-        double cx04 = _cx04->getValueAtTime(time);
-        double cy04 = _cy04->getValueAtTime(time);
-        double cx24 = _cx24->getValueAtTime(time);
-        double cy24 = _cy24->getValueAtTime(time);
-        double cx44 = _cx44->getValueAtTime(time);
-        double cy44 = _cy44->getValueAtTime(time);
-        double cx06 = _cx06->getValueAtTime(time);
-        double cy06 = _cy06->getValueAtTime(time);
-        double cx26 = _cx26->getValueAtTime(time);
-        double cy26 = _cy26->getValueAtTime(time);
-        double cx46 = _cx46->getValueAtTime(time);
-        double cy46 = _cy46->getValueAtTime(time);
-        double cx66 = _cx66->getValueAtTime(time);
-        double cy66 = _cy66->getValueAtTime(time);
-        return new DistortionModel3DEAnamorphic6(format,
-                                                 renderScale,
-                                                 xa_fov_unit,
-                                                 ya_fov_unit,
-                                                 xb_fov_unit,
-                                                 yb_fov_unit,
-                                                 fl_cm,
-                                                 fd_cm,
-                                                 w_fb_cm,
-                                                 h_fb_cm,
-                                                 x_lco_cm,
-                                                 y_lco_cm,
-                                                 pa,
-                                                 cx02,
-                                                 cy02,
-                                                 cx22,
-                                                 cy22,
-                                                 cx04,
-                                                 cy04,
-                                                 cx24,
-                                                 cy24,
-                                                 cx44,
-                                                 cy44,
-                                                 cx06,
-                                                 cy06,
-                                                 cx26,
-                                                 cy26,
-                                                 cx46,
-                                                 cy46,
-                                                 cx66,
-                                                 cy66);
-        break;
-    }
-    case eDistortionModel3DEFishEye8: {
-        //double pa = 1.;
-        //if (_srcClip) {
-        //    pa = _srcClip->getPixelAspectRatio();
-        //}
-        double xa_fov_unit = _xa_fov_unit->getValueAtTime(time);
-        double ya_fov_unit = _ya_fov_unit->getValueAtTime(time);
-        double xb_fov_unit = _xb_fov_unit->getValueAtTime(time);
-        double yb_fov_unit = _yb_fov_unit->getValueAtTime(time);
-        double fl_cm = _fl_cm->getValueAtTime(time);
-        double fd_cm = _fd_cm->getValueAtTime(time);
-        double w_fb_cm = _w_fb_cm->getValueAtTime(time);
-        double h_fb_cm = _h_fb_cm->getValueAtTime(time);
-        double x_lco_cm = _x_lco_cm->getValueAtTime(time);
-        double y_lco_cm = _y_lco_cm->getValueAtTime(time);
-        double pa = _pa->getValueAtTime(time);
-
-        double c2 = _c2->getValueAtTime(time);
-        double c4 = _c4->getValueAtTime(time);
-        double c6 = _c6->getValueAtTime(time);
-        double c8 = _c8->getValueAtTime(time);
-        return new DistortionModel3DEFishEye8(format,
-                                              renderScale,
-                                              xa_fov_unit,
-                                              ya_fov_unit,
-                                              xb_fov_unit,
-                                              yb_fov_unit,
-                                              fl_cm,
-                                              fd_cm,
-                                              w_fb_cm,
-                                              h_fb_cm,
-                                              x_lco_cm,
-                                              y_lco_cm,
-                                              pa,
-                                              c2,
-                                              c4,
-                                              c6,
-                                              c8);
-        break;
-    }
-    case eDistortionModel3DEStandard: {
-        //double pa = 1.;
-        //if (_srcClip) {
-        //    pa = _srcClip->getPixelAspectRatio();
-        //}
-        double xa_fov_unit = _xa_fov_unit->getValueAtTime(time);
-        double ya_fov_unit = _ya_fov_unit->getValueAtTime(time);
-        double xb_fov_unit = _xb_fov_unit->getValueAtTime(time);
-        double yb_fov_unit = _yb_fov_unit->getValueAtTime(time);
-        double fl_cm = _fl_cm->getValueAtTime(time);
-        double fd_cm = _fd_cm->getValueAtTime(time);
-        double w_fb_cm = _w_fb_cm->getValueAtTime(time);
-        double h_fb_cm = _h_fb_cm->getValueAtTime(time);
-        double x_lco_cm = _x_lco_cm->getValueAtTime(time);
-        double y_lco_cm = _y_lco_cm->getValueAtTime(time);
-        double pa = _pa->getValueAtTime(time);
-
-        double c2 = _c2->getValueAtTime(time);
-        double u1 = _u1->getValueAtTime(time);
-        double v1 = _v1->getValueAtTime(time);
-        double c4 = _c4->getValueAtTime(time);
-        double u3 = _u3->getValueAtTime(time);
-        double v3 = _v3->getValueAtTime(time);
-        double phi = _phi->getValueAtTime(time);
-        double b = _b->getValueAtTime(time);
-        return new DistortionModel3DEStandard(format,
-                                              renderScale,
-                                              xa_fov_unit,
-                                              ya_fov_unit,
-                                              xb_fov_unit,
-                                              yb_fov_unit,
-                                              fl_cm,
-                                              fd_cm,
-                                              w_fb_cm,
-                                              h_fb_cm,
-                                              x_lco_cm,
-                                              y_lco_cm,
-                                              pa,
-                                              c2,
-                                              u1,
-                                              v1,
-                                              c4,
-                                              u3,
-                                              v3,
-                                              phi,
-                                              b);
-        break;
-    }
-    case eDistortionModel3DEAnamorphic4: {
-        //double pa = 1.;
-        //if (_srcClip) {
-        //    pa = _srcClip->getPixelAspectRatio();
-        //}
-        double xa_fov_unit = _xa_fov_unit->getValueAtTime(time);
-        double ya_fov_unit = _ya_fov_unit->getValueAtTime(time);
-        double xb_fov_unit = _xb_fov_unit->getValueAtTime(time);
-        double yb_fov_unit = _yb_fov_unit->getValueAtTime(time);
-        double fl_cm = _fl_cm->getValueAtTime(time);
-        double fd_cm = _fd_cm->getValueAtTime(time);
-        double w_fb_cm = _w_fb_cm->getValueAtTime(time);
-        double h_fb_cm = _h_fb_cm->getValueAtTime(time);
-        double x_lco_cm = _x_lco_cm->getValueAtTime(time);
-        double y_lco_cm = _y_lco_cm->getValueAtTime(time);
-        double pa = _pa->getValueAtTime(time);
-
-        double cx02 = _cx02->getValueAtTime(time);
-        double cy02 = _cy02->getValueAtTime(time);
-        double cx22 = _cx22->getValueAtTime(time);
-        double cy22 = _cy22->getValueAtTime(time);
-        double cx04 = _cx04->getValueAtTime(time);
-        double cy04 = _cy04->getValueAtTime(time);
-        double cx24 = _cx24->getValueAtTime(time);
-        double cy24 = _cy24->getValueAtTime(time);
-        double cx44 = _cx44->getValueAtTime(time);
-        double cy44 = _cy44->getValueAtTime(time);
-        double phi = _a4phi->getValueAtTime(time);
-        double sqx = _a4sqx->getValueAtTime(time);
-        double sqy = _a4sqy->getValueAtTime(time);
-        return new DistortionModel3DEAnamorphic4(format,
-                                                 renderScale,
-                                                 xa_fov_unit,
-                                                 ya_fov_unit,
-                                                 xb_fov_unit,
-                                                 yb_fov_unit,
-                                                 fl_cm,
-                                                 fd_cm,
-                                                 w_fb_cm,
-                                                 h_fb_cm,
-                                                 x_lco_cm,
-                                                 y_lco_cm,
-                                                 pa,
-                                                 cx02,
-                                                 cy02,
-                                                 cx22,
-                                                 cy22,
-                                                 cx04,
-                                                 cy04,
-                                                 cx24,
-                                                 cy24,
-                                                 cx44,
-                                                 cy44,
-                                                 phi,
-                                                 sqx,
-                                                 sqy);
-        break;
-    }
-    case eDistortionModelPanoTools: {
-        double par = 1.;
-        if (_srcClip) {
-            par = _srcClip->getPixelAspectRatio();
-        }
-        double a = _pta->getValueAtTime(time);
-        double b = _ptb->getValueAtTime(time);
-        double c = _ptc->getValueAtTime(time);
-        double d = _ptd->getValueAtTime(time);
-        double e = _pte->getValueAtTime(time);
-        double g = _ptg->getValueAtTime(time);
-        double t = _ptt->getValueAtTime(time);
-        return new DistortionModelPanoTools(format,
-                                            renderScale,
-                                            par,
-                                            a, b, c,
-                                            d, e,
-                                            g, t);
-        break;
-    }
-
+    case eDistortionModelNuke:
+        return newModelNuke(format, renderScale, time);
+    case eDistortionModelPFBarrel:
+        return newModelPFBarrel(format, renderScale, time);
+    case eDistortionModel3DEClassic:
+        return newModel3DEClassic(format, renderScale, time);
+    case eDistortionModel3DEAnamorphic6:
+        return newModel3DEAnamorphic6(format, renderScale, time);
+    case eDistortionModel3DEFishEye8:
+        return newModel3DEFishEye8(format, renderScale, time);
+    case eDistortionModel3DEStandard:
+        return newModel3DEStandard(format, renderScale, time);
+    case eDistortionModel3DEAnamorphic4:
+        return newModel3DEAnamorphic4(format, renderScale, time);
+    case eDistortionModelPanoTools:
+        return newModelPanoTools(format, renderScale, time);
     }
     assert(false);
     return NULL;
@@ -3661,6 +3708,246 @@ DistortionPlugin::getInputClipFormatI(Clip* clip,
     rect->y2 = (int)std::ceil(rectD.y2 - 0.5);
 }
 
+// The U, V, Alpha and Blur channels of the UV input (IDistort and STMap), on a multi-plane host: each from the plane
+// and channel its parameter names (fetched once per plane), or a constant 0 or 1 (a missing channel is 1, opaque, for
+// U, V and Alpha, but 0, no blur, for Blur)
+void
+DistortionPlugin::fetchUVPlanes(const RenderArguments &args,
+                                InputImagesHolder_RAII* imagesHolder,
+                                std::vector<InputPlaneChannel>* planeChannels)
+{
+    const double time = args.time;
+    BitDepthEnum srcBitDepth = eBitDepthNone;
+    std::map<Clip*, std::map<std::string, Image*> > fetchedPlanes;
+    for (int i = 0; i < eUVChannelCount; ++i) {
+        InputPlaneChannel p;
+        p.channelIndex = i;
+        // a missing channel is 1 (opaque) for U, V and Alpha, as before, but 0 (no blur) for Blur
+        p.fillZero = (i == eUVChannelBlur);
+        //if (_uvClip) {
+        Clip* clip = 0;
+        MultiPlane::ImagePlaneDesc plane;
+        MultiPlane::MultiPlaneEffect::GetPlaneNeededRetCodeEnum stat = getPlaneNeeded(_uvChannels[i]->getName(), &clip, &plane, &p.channelIndex);
+        if (stat == MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeFailed) {
+            setPersistentMessage(Message::eMessageError, "", "Cannot find requested channels in input");
+            throwSuiteStatusException(kOfxStatFailed);
+        }
+
+        p.img = 0;
+        if (stat == MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedConstant0 ||
+            (stat == MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedPlane && plane.getNumComponents() == 0)) {
+            p.fillZero = true;
+        } else if (stat == MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedConstant1) {
+            p.fillZero = false;
+        } else {
+            std::map<std::string, Image*>& clipPlanes = fetchedPlanes[clip];
+            // fetchImagePlane takes the OFX plane string (kFnOfxImagePlaneColour, or a
+            // Natron custom plane string), not the plane ID (which is the OFX string
+            // only for the color plane)
+            const std::string ofxPlaneString = MultiPlane::ImagePlaneDesc::mapPlaneToOFXPlaneString(plane);
+            std::map<std::string, Image*>::iterator foundPlane = clipPlanes.find(ofxPlaneString);
+            if ( foundPlane != clipPlanes.end() ) {
+                p.img = foundPlane->second;
+            } else {
+#ifdef OFX_EXTENSIONS_NUKE
+                p.img = clip->fetchImagePlane( time, args.renderView, ofxPlaneString.c_str() );
+#else
+                p.img = ( clip && clip->isConnected() ) ? clip->fetchImage(time) : 0;
+#endif
+                if (p.img) {
+                    clipPlanes.insert( std::make_pair(ofxPlaneString, p.img) );
+                    imagesHolder->appendImage(p.img);
+                }
+            }
+        }
+
+        if (p.img) {
+            checkBadRenderScaleOrField(p.img, args);
+            if (srcBitDepth == eBitDepthNone) {
+                srcBitDepth = p.img->getPixelDepth();
+            } else {
+                // both input must have the same bit depth and components
+                if ( (srcBitDepth != eBitDepthNone) && ( srcBitDepth != p.img->getPixelDepth() ) ) {
+                    throwSuiteStatusException(kOfxStatErrImageFormat);
+                }
+            }
+            // If the channel is unavailabe in the image, fill with 0 (1 for Alpha)
+            // This may happen if the user selected  the hard-coded Alpha channel and the input is RGB
+            if (p.channelIndex >= p.img->getPixelComponentCount()) {
+                p.img = 0;
+                p.fillZero = (p.channelIndex != 3) || (i == eUVChannelBlur);
+            }
+        }
+
+
+        //}
+        planeChannels->push_back(p);
+    }
+}
+
+// The U, V, Alpha and Blur channels of the UV input (IDistort and STMap), on a host without multi-plane: each one a
+// channel of the UV image (which must be float), or a constant
+void
+DistortionPlugin::fetchUVChannels(const RenderArguments &args,
+                                  InputImagesHolder_RAII* imagesHolder,
+                                  std::vector<InputPlaneChannel>* planeChannels)
+{
+    const double time = args.time;
+    InputChannelEnum uChannel = eInputChannelR;
+    InputChannelEnum vChannel = eInputChannelG;
+    InputChannelEnum aChannel = eInputChannelA;
+    InputChannelEnum blurChannel = eInputChannel0;
+    if (_uvChannels[eUVChannelU]) {
+        uChannel = static_cast<InputChannelEnum>( _uvChannels[eUVChannelU]->getValueAtTime(time) );
+    }
+    if (_uvChannels[eUVChannelV]) {
+        vChannel = static_cast<InputChannelEnum>( _uvChannels[eUVChannelV]->getValueAtTime(time) );
+    }
+    if (_uvChannels[eUVChannelAlpha]) {
+        aChannel = static_cast<InputChannelEnum>( _uvChannels[eUVChannelAlpha]->getValueAtTime(time) );
+    }
+    if (_uvChannels[eUVChannelBlur]) {
+        blurChannel = static_cast<InputChannelEnum>( _uvChannels[eUVChannelBlur]->getValueAtTime(time) );
+    }
+
+    Image* uv = NULL;
+    if ( ( ( (uChannel != eInputChannel0) && (uChannel != eInputChannel1) ) ||
+          ( (vChannel != eInputChannel0) && (vChannel != eInputChannel1) ) ||
+          ( (aChannel != eInputChannel0) && (aChannel != eInputChannel1) ) ||
+          ( (blurChannel != eInputChannel0) && (blurChannel != eInputChannel1) ) ) &&
+        ( _uvClip && _uvClip->isConnected() ) ) {
+        uv =  _uvClip->fetchImage(time);
+    }
+
+    PixelComponentEnum uvComponents = ePixelComponentNone;
+    if (uv) {
+        imagesHolder->appendImage(uv);
+        checkBadRenderScaleOrField(uv, args);
+        BitDepthEnum uvBitDepth      = uv->getPixelDepth();
+        uvComponents = uv->getPixelComponents();
+        // only eBitDepthFloat is supported for now (other types require special processing for uv values)
+        if ( (uvBitDepth != eBitDepthFloat) /*|| (uvComponents != dstComponents)*/ ) {
+            throwSuiteStatusException(kOfxStatErrImageFormat);
+        }
+    }
+
+    // fillZero is only used when the channelIndex is -1 (i.e. it does not exist), and in this case:
+    // - it is true if the inputchannel is 0, R, G or B
+    // - it is false if the inputchannel is 1, A (images without alpha are considered opaque)
+    {
+        InputPlaneChannel u;
+        u.channelIndex = getChannelIndex(uChannel, uvComponents);
+        u.img = (u.channelIndex >= 0) ? uv : NULL;
+        u.fillZero = (u.channelIndex >= 0) ? false : !(uChannel == eInputChannel1 || uChannel == eInputChannelA);
+        planeChannels->push_back(u);
+    }
+    {
+        InputPlaneChannel v;
+        v.channelIndex = getChannelIndex(vChannel, uvComponents);
+        v.img = (v.channelIndex >= 0) ? uv : NULL;
+        v.fillZero = (v.channelIndex >= 0) ? false : !(vChannel == eInputChannel1 || vChannel == eInputChannelA);
+        planeChannels->push_back(v);
+    }
+    {
+        InputPlaneChannel a;
+        a.channelIndex = getChannelIndex(aChannel, uvComponents);
+        a.img = (a.channelIndex >= 0) ? uv : NULL;
+        a.fillZero = (a.channelIndex >= 0) ? false : !(aChannel == eInputChannel1 || aChannel == eInputChannelA);
+        planeChannels->push_back(a);
+    }
+    {
+        InputPlaneChannel b;
+        b.channelIndex = getChannelIndex(blurChannel, uvComponents);
+        b.img = (b.channelIndex >= 0) ? uv : nullptr;
+        // a missing channel (e.g. A of an RGB or disconnected UV input) is no blur; 1 only for the constant 1
+        b.fillZero = (b.channelIndex >= 0) ? false : (blurChannel != eInputChannel1);
+        planeChannels->push_back(b);
+    }
+}
+
+// The inverse of the transform that the host attached to the source image (kFnOfxPropMatrix2D), in pixels: false (and
+// no inverse) for none, or for one that is not invertible
+static bool
+distortionSourceTransformInverse(const Image* src,
+                                 Matrix3x3* srcTransformInverse)
+{
+#ifdef OFX_EXTENSIONS_NUKE
+    if ( !src || src->getTransformIsIdentity() ) {
+        return false;
+    }
+    double srcTransform[9]; // transform to apply to the source image, in pixel coordinates, from source to destination
+    src->getTransform(srcTransform);
+    const Matrix3x3 srcTransformMat(srcTransform[0], srcTransform[1], srcTransform[2],
+                                    srcTransform[3], srcTransform[4], srcTransform[5],
+                                    srcTransform[6], srcTransform[7], srcTransform[8]);
+
+    return srcTransformMat.inverse(srcTransformInverse);
+#else
+    unused(src);
+    unused(srcTransformInverse);
+
+    return false;
+#endif
+}
+
+// Black Outside at time. The edge handling of the transforms that the host folded into the source image's
+// (kFnOfxPropMatrix2D), on a host that folds it (kNatronOfxImageEffectHostPropSupportsTransformEdges): the setting of
+// the folded effect closest to the source that has Black Outside or Extend Edges on replaces this effect's Black
+// Outside, as in SupportExt's Transform3x3Plugin::setupAndProcess. Extend Edges repeats the edge pixels, as Black
+// Outside off does here. None (nothing folded, or another host): this effect's own Black Outside.
+bool
+DistortionPlugin::getBlackOutside(double time,
+                                  const Image* src) const
+{
+    bool blackOutside = _blackOutside->getValueAtTime(time);
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+    if ( src && getImageEffectHostDescription()->supportsTransformEdges ) {
+        const TransformEdgesEnum folded = src->getTransformEdges();
+        if (folded != eTransformEdgesNone) {
+            blackOutside = (folded == eTransformEdgesBlackOutside);
+        }
+    }
+#else
+    unused(src);
+#endif
+
+    return blackOutside;
+}
+
+// The format that the maps refer to, in pixels at the render scale: LensDistortion's (getLensDistortionFormat), else
+// the source's format (its RoD where it has none; STMap maps the UV range [0, 1] to it), else (0, 0, 1, 1)
+OfxRectD
+DistortionPlugin::getRenderFormat(double time,
+                                  const OfxPointD& renderScale)
+{
+    OfxRectD format = {0, 0, 1, 1};
+    if (_plugin == eDistortionPluginLensDistortion) {
+        double par = 1.;
+        getLensDistortionFormat(time, renderScale, &format, &par);
+    } else if (_srcClip && _srcClip->isConnected()) {
+        OfxRectI formatI;
+        formatI.x1 = formatI.y1 = formatI.x2 = formatI.y2 = 0; // default value
+        double par;
+        getInputClipFormatI(_srcClip, time, &par, &formatI);
+        if ( OFX::Coords::rectIsEmpty(formatI) ) {
+            par = _srcClip->getPixelAspectRatio();
+            // no format is available, use the RoD instead
+            const OfxRectD& srcRod = _srcClip->getRegionOfDefinition(time);
+            format.x1 = srcRod.x1 * renderScale.x / par;
+            format.y1 = srcRod.y1 * renderScale.y;
+            format.x2 = srcRod.x2 * renderScale.x / par;
+            format.y2 = srcRod.y2 * renderScale.y;
+        } else {
+            format.x1 = formatI.x1 * renderScale.x;
+            format.y1 = formatI.y1 * renderScale.y;
+            format.x2 = formatI.x2 * renderScale.x;
+            format.y2 = formatI.y2 * renderScale.y;
+        }
+    }
+
+    return format;
+}
+
 /* set up and run a processor */
 void
 DistortionPlugin::setupAndProcess(DistortionProcessorBase &processor,
@@ -3689,11 +3976,7 @@ DistortionPlugin::setupAndProcess(DistortionProcessorBase &processor,
                             ( lens && !ofxsChoiceToEnum(_distortionModel->getValueAtTime(time), eDistortionModelPanoTools) ) ? "Unknown model" :
                             (!uWrapChoice || !vWrapChoice) ? "Unknown wrap mode" :
                             nullptr;
-        if (error) {
-            setPersistentMessage(Message::eMessageError, "", error);
-            throwSuiteStatusException(kOfxStatFailed);
-        }
-        clearPersistentMessage(); // the error above, if a previous render posted it
+        ofxsRenderFailsUnless(*this, error == nullptr, error);
     }
     const OutputModeEnum outputMode = *outputModeChoice;
     const DirectionEnum direction = *directionChoice;
@@ -3734,141 +4017,11 @@ DistortionPlugin::setupAndProcess(DistortionProcessorBase &processor,
 
     if (_uvClip) {
         if (gIsMultiPlaneV1 || gIsMultiPlaneV2) {
-            BitDepthEnum srcBitDepth = eBitDepthNone;
-            std::map<Clip*, std::map<std::string, Image*> > fetchedPlanes;
-            for (int i = 0; i < eUVChannelCount; ++i) {
-                InputPlaneChannel p;
-                p.channelIndex = i;
-                // a missing channel is 1 (opaque) for U, V and Alpha, as before, but 0 (no blur) for Blur
-                p.fillZero = (i == eUVChannelBlur);
-                //if (_uvClip) {
-                Clip* clip = 0;
-                MultiPlane::ImagePlaneDesc plane;
-                MultiPlane::MultiPlaneEffect::GetPlaneNeededRetCodeEnum stat = getPlaneNeeded(_uvChannels[i]->getName(), &clip, &plane, &p.channelIndex);
-                if (stat == MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeFailed) {
-                    setPersistentMessage(Message::eMessageError, "", "Cannot find requested channels in input");
-                    throwSuiteStatusException(kOfxStatFailed);
-                }
-
-                p.img = 0;
-                if (stat == MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedConstant0 ||
-                    (stat == MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedPlane && plane.getNumComponents() == 0)) {
-                    p.fillZero = true;
-                } else if (stat == MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedConstant1) {
-                    p.fillZero = false;
-                } else {
-                    std::map<std::string, Image*>& clipPlanes = fetchedPlanes[clip];
-                    std::map<std::string, Image*>::iterator foundPlane = clipPlanes.find(plane.getPlaneID());
-                    if ( foundPlane != clipPlanes.end() ) {
-                        p.img = foundPlane->second;
-                    } else {
-#ifdef OFX_EXTENSIONS_NUKE
-                        p.img = clip->fetchImagePlane( time, args.renderView, plane.getPlaneID().c_str() );
-#else
-                        p.img = ( clip && clip->isConnected() ) ? clip->fetchImage(time) : 0;
-#endif
-                        if (p.img) {
-                            clipPlanes.insert( std::make_pair(plane.getPlaneID(), p.img) );
-                            imagesHolder.appendImage(p.img);
-                        }
-                    }
-                }
-
-                if (p.img) {
-                    checkBadRenderScaleOrField(p.img, args);
-                    if (srcBitDepth == eBitDepthNone) {
-                        srcBitDepth = p.img->getPixelDepth();
-                    } else {
-                        // both input must have the same bit depth and components
-                        if ( (srcBitDepth != eBitDepthNone) && ( srcBitDepth != p.img->getPixelDepth() ) ) {
-                            throwSuiteStatusException(kOfxStatErrImageFormat);
-                        }
-                    }
-                    // If the channel is unavailabe in the image, fill with 0 (1 for Alpha)
-                    // This may happen if the user selected  the hard-coded Alpha channel and the input is RGB
-                    if (p.channelIndex >= p.img->getPixelComponentCount()) {
-                        p.img = 0;
-                        p.fillZero = (p.channelIndex != 3) || (i == eUVChannelBlur);
-                    }
-                }
-
-
-                //}
-                planeChannels.push_back(p);
-            }
-        } else { //!gIsMultiPlane
-            InputChannelEnum uChannel = eInputChannelR;
-            InputChannelEnum vChannel = eInputChannelG;
-            InputChannelEnum aChannel = eInputChannelA;
-            InputChannelEnum blurChannel = eInputChannel0;
-            if (_uvChannels[eUVChannelU]) {
-                uChannel = static_cast<InputChannelEnum>( _uvChannels[eUVChannelU]->getValueAtTime(time) );
-            }
-            if (_uvChannels[eUVChannelV]) {
-                vChannel = static_cast<InputChannelEnum>( _uvChannels[eUVChannelV]->getValueAtTime(time) );
-            }
-            if (_uvChannels[eUVChannelAlpha]) {
-                aChannel = static_cast<InputChannelEnum>( _uvChannels[eUVChannelAlpha]->getValueAtTime(time) );
-            }
-            if (_uvChannels[eUVChannelBlur]) {
-                blurChannel = static_cast<InputChannelEnum>( _uvChannels[eUVChannelBlur]->getValueAtTime(time) );
-            }
-
-            Image* uv = NULL;
-            if ( ( ( (uChannel != eInputChannel0) && (uChannel != eInputChannel1) ) ||
-                  ( (vChannel != eInputChannel0) && (vChannel != eInputChannel1) ) ||
-                  ( (aChannel != eInputChannel0) && (aChannel != eInputChannel1) ) ||
-                  ( (blurChannel != eInputChannel0) && (blurChannel != eInputChannel1) ) ) &&
-                ( _uvClip && _uvClip->isConnected() ) ) {
-                uv =  _uvClip->fetchImage(time);
-            }
-
-            PixelComponentEnum uvComponents = ePixelComponentNone;
-            if (uv) {
-                imagesHolder.appendImage(uv);
-                checkBadRenderScaleOrField(uv, args);
-                BitDepthEnum uvBitDepth      = uv->getPixelDepth();
-                uvComponents = uv->getPixelComponents();
-                // only eBitDepthFloat is supported for now (other types require special processing for uv values)
-                if ( (uvBitDepth != eBitDepthFloat) /*|| (uvComponents != dstComponents)*/ ) {
-                    throwSuiteStatusException(kOfxStatErrImageFormat);
-                }
-            }
-
-            // fillZero is only used when the channelIndex is -1 (i.e. it does not exist), and in this case:
-            // - it is true if the inputchannel is 0, R, G or B
-            // - it is false if the inputchannel is 1, A (images without alpha are considered opaque)
-            {
-                InputPlaneChannel u;
-                u.channelIndex = getChannelIndex(uChannel, uvComponents);
-                u.img = (u.channelIndex >= 0) ? uv : NULL;
-                u.fillZero = (u.channelIndex >= 0) ? false : !(uChannel == eInputChannel1 || uChannel == eInputChannelA);
-                planeChannels.push_back(u);
-            }
-            {
-                InputPlaneChannel v;
-                v.channelIndex = getChannelIndex(vChannel, uvComponents);
-                v.img = (v.channelIndex >= 0) ? uv : NULL;
-                v.fillZero = (v.channelIndex >= 0) ? false : !(vChannel == eInputChannel1 || vChannel == eInputChannelA);
-                planeChannels.push_back(v);
-            }
-            {
-                InputPlaneChannel a;
-                a.channelIndex = getChannelIndex(aChannel, uvComponents);
-                a.img = (a.channelIndex >= 0) ? uv : NULL;
-                a.fillZero = (a.channelIndex >= 0) ? false : !(aChannel == eInputChannel1 || aChannel == eInputChannelA);
-                planeChannels.push_back(a);
-            }
-            {
-                InputPlaneChannel b;
-                b.channelIndex = getChannelIndex(blurChannel, uvComponents);
-                b.img = (b.channelIndex >= 0) ? uv : nullptr;
-                // a missing channel (e.g. A of an RGB or disconnected UV input) is no blur; 1 only for the constant 1
-                b.fillZero = (b.channelIndex >= 0) ? false : (blurChannel != eInputChannel1);
-                planeChannels.push_back(b);
-            }
+            fetchUVPlanes(args, &imagesHolder, &planeChannels);
+        } else {
+            fetchUVChannels(args, &imagesHolder, &planeChannels);
         }
-    } // if (_uvClip)"
+    }
 
 
     // auto ptr for the mask.
@@ -3924,34 +4077,10 @@ DistortionPlugin::setupAndProcess(DistortionProcessorBase &processor,
     if ( _srcClip && _srcClip->isConnected() ) {
         maxBlur = sourceSizePixels(_srcClip->getRegionOfDefinition(time), args.renderScale, srcPar);
     }
-    bool blackOutside = _blackOutside->getValueAtTime(time);
+    const bool blackOutside = getBlackOutside( time, src.get() );
     double mix = _mix->getValueAtTime(time);
-
-    bool transformIsIdentity = true;
     Matrix3x3 srcTransformInverse;
-#ifdef OFX_EXTENSIONS_NUKE
-    if ( src.get() ) {
-        transformIsIdentity = src->getTransformIsIdentity();
-    }
-    if (!transformIsIdentity) {
-        double srcTransform[9]; // transform to apply to the source image, in pixel coordinates, from source to destination
-        src->getTransform(srcTransform);
-        Matrix3x3 srcTransformMat;
-        srcTransformMat(0,0) = srcTransform[0];
-        srcTransformMat(0,1) = srcTransform[1];
-        srcTransformMat(0,2) = srcTransform[2];
-        srcTransformMat(1,0) = srcTransform[3];
-        srcTransformMat(1,1) = srcTransform[4];
-        srcTransformMat(1,2) = srcTransform[5];
-        srcTransformMat(2,0) = srcTransform[6];
-        srcTransformMat(2,1) = srcTransform[7];
-        srcTransformMat(2,2) = srcTransform[8];
-        // invert it
-        if ( !srcTransformMat.inverse(&srcTransformInverse) ) {
-            transformIsIdentity = true; // no transform
-        }
-    }
-#endif
+    const bool transformIsIdentity = !distortionSourceTransformInverse(src.get(), &srcTransformInverse);
     if (_plugin == eDistortionPluginIDistort) {
         // in IDistort, displacement is given in full-scale pixels
         uScale *= args.renderScale.x;
@@ -3962,31 +4091,7 @@ DistortionPlugin::setupAndProcess(DistortionProcessorBase &processor,
             uPar = srcPar;
         }
     }
-    OfxRectD format = {0, 0, 1, 1};
-    if (_plugin == eDistortionPluginLensDistortion) {
-        double par = 1.;
-        getLensDistortionFormat(time, args.renderScale, &format, &par);
-    } else if (_srcClip && _srcClip->isConnected()) {
-        OfxRectI formatI;
-        formatI.x1 = formatI.y1 = formatI.x2 = formatI.y2 = 0; // default value
-        double par;
-        getInputClipFormatI(_srcClip, time, &par, &formatI);
-        if ( OFX::Coords::rectIsEmpty(formatI) ) {
-            par = _srcClip->getPixelAspectRatio();
-            // no format is available, use the RoD instead
-            const OfxRectD& srcRod = _srcClip->getRegionOfDefinition(time);
-            // Coords::toPixelNearest(srcRod, renderScale, *par, format);
-            format.x1 = srcRod.x1 * args.renderScale.x / par;
-            format.y1 = srcRod.y1 * args.renderScale.y;
-            format.x2 = srcRod.x2 * args.renderScale.x / par;
-            format.y2 = srcRod.y2 * args.renderScale.y;
-        } else {
-            format.x1 = formatI.x1 * args.renderScale.x;
-            format.y1 = formatI.y1 * args.renderScale.y;
-            format.x2 = formatI.x2 * args.renderScale.x;
-            format.y2 = formatI.y2 * args.renderScale.y;
-        }
-    }
+    const OfxRectD format = getRenderFormat(time, args.renderScale);
 
     auto_ptr<DistortionModel> distortionModel( getDistortionModel(format, args.renderScale, time) );
     processor.setLensBehaviour( ( (_plugin == eDistortionPluginLensDistortion) && (_majorVersion >= kPluginVersionLensDistortion5) ) ?
@@ -4039,12 +4144,9 @@ DistortionPlugin::renderInternalForBitDepth(const RenderArguments &args)
         DistortionProcessor<PIX, nComponents, maxValue, plugin, decltype(f)::value, decltype(c)::value> fred(*this);
         setupAndProcess(fred, args);
     });
-    if (!rendered) {
-        // a Filter value outside FilterEnum (a corrupt project, a buggy host): fail, rather than leave the
-        // output unwritten (as Transform3x3, supportext#306)
-        setPersistentMessage(Message::eMessageError, "", "Unknown filter");
-        throwSuiteStatusException(kOfxStatFailed);
-    }
+    // a Filter value outside FilterEnum (a corrupt project, a buggy host): fail, rather than leave the output
+    // unwritten (as Transform3x3, supportext#306)
+    ofxsRenderFailsUnless(*this, rendered, "Unknown filter");
 } // renderInternalForBitDepth
 
 // the internal render function
@@ -4159,11 +4261,15 @@ DistortionPlugin::isIdentity(const IsIdentityArguments &args,
         case eDistortionModelNuke: {
             double k1 = _k1->getValueAtTime(time);
             double k2 = _k2->getValueAtTime(time);
-            double ax, ay;
-            _asymmetric->getValueAtTime(time, ax, ay);
+            double ax = 0., ay = 0.;
             double scaleX = 1., scaleY = 1.;
-            if (_anamorphicScale) {
-                _anamorphicScale->getValueAtTime(time, scaleX, scaleY);
+            // version 5: a spherical lens ignores the asymmetric distortion and the anamorphic scale
+            // (getDistortionModel)
+            if ( !_lens || (_lens->getValueAtTime(time) != (int)eLensTypeSpherical) ) {
+                _asymmetric->getValueAtTime(time, ax, ay);
+                if (_anamorphicScale) {
+                    _anamorphicScale->getValueAtTime(time, scaleX, scaleY);
+                }
             }
             identity = (k1 == 0.) && (k2 == 0.) && (ax == 0.) && (ay == 0.) && (scaleX == 1.) && (scaleY == 1.);
             break;
@@ -4330,6 +4436,123 @@ lensDistortionPixelToCanonicalClamped(const OfxRectD & rectPixel,
 // override the roi call
 // Required if the plugin requires a region from the inputs which is different from the rendered region of the output.
 // (this is the case here)
+// LensDistortion's RoI on the source: the bounding box of the images of points along the edges of the render window by
+// the render map (undistort for Distort, distort for Undistort: the inverse of the RoD's), with a margin for the
+// filter (version 5 with the Image output: the radius of the kernel stretched over the widest footprint there)
+OfxRectD
+DistortionPlugin::getLensDistortionRoI(const RegionsOfInterestArguments &args)
+{
+    const double time = args.time;
+    OfxRectD format = {0, 1, 0, 1};
+    double par = 1.;
+    getLensDistortionFormat(time, args.renderScale, &format, &par);
+
+    DirectionEnum direction = eDirectionDistort; // also for a value that is not an option: the render fails
+    if (_direction) {
+        direction = ofxsChoiceToEnum(_direction->getValue(), eDirectionUndistort).value_or(direction);
+    }
+    auto_ptr<DistortionModel> distortionModel( getDistortionModel(format, args.renderScale, time) );
+
+    // empty, enlarged by each point below (+-DBL_MAX, since infinity is undefined behaviour with -ffinite-math-only)
+    OfxRectD roiPixel = { DBL_MAX, DBL_MAX, -DBL_MAX, -DBL_MAX };
+    assert( OFX::Coords::rectIsEmpty(roiPixel) );
+
+    OfxRectI renderWinPixel;
+    OFX::Coords::toPixelEnclosing(args.regionOfInterest, args.renderScale, par, &renderWinPixel);
+    OfxRectD renderWin;
+    renderWin.x1 = renderWinPixel.x1;
+    renderWin.y1 = renderWinPixel.y1;
+    renderWin.x2 = renderWinPixel.x2;
+    renderWin.y2 = renderWinPixel.y2;
+
+    // version 5 with the Image output: the filter's kernel is stretched over the source footprint where
+    // the model minifies, so the margin grows with the widest footprint at the points below (in source
+    // pixels, at most 2 * maxBlur + 1 as in the render)
+    OutputModeEnum outputMode = eOutputModeImage; // also for a value that is not an option: the render fails
+    if (_outputMode) {
+        outputMode = ofxsChoiceToEnum(_outputMode->getValue(), eOutputModeSTMap).value_or(outputMode);
+    }
+    FilterEnum filter = eFilterCubic; // also for an unknown value: the render then fails
+    if (_filter) {
+        const int value = _filter->getValueAtTime(time);
+        if ( ofxsFilterIsValid(value) ) {
+            filter = static_cast<FilterEnum>(value);
+        }
+    }
+    const bool stretchable = (_majorVersion >= kPluginVersionLensDistortion5) && (outputMode == eOutputModeImage) &&
+                             (filter != eFilterImpulse);
+    double maxWidth = 1.;
+    if (stretchable) {
+        // as in setupAndProcess (the source's PAR)
+        maxWidth = separableMaxWidth( sourceSizePixels( _srcClip->getRegionOfDefinition(time), args.renderScale,
+                                                        Coords::parOrOne( _srcClip->getPixelAspectRatio() ) ) );
+    }
+    double widest = 1.; // the widest kernel (in source pixels) at the points below
+    // undistort/distort take pixel coordinates, do not divide by renderScale
+    auto toSource = [&](double x, double y, double *xi, double *yi) {
+        if (direction == eDirectionDistort) {
+            distortionModel->undistort(x, y, xi, yi); // inverse of getRoD
+        } else {
+            distortionModel->distort(x, y, xi, yi); // inverse of getRoD
+        }
+    };
+    auto addPoint = [&](double x, double y) {
+        double xi, yi;
+        toSource(x, y, &xi, &yi);
+        roiPixel.x1 = (std::min)(roiPixel.x1, xi);
+        roiPixel.x2 = (std::max)(roiPixel.x2, xi);
+        roiPixel.y1 = (std::min)(roiPixel.y1, yi);
+        roiPixel.y2 = (std::max)(roiPixel.y2, yi);
+        if (stretchable) {
+            // the footprint by forward differences over one pixel, as in the render (a NaN width
+            // is ignored by max)
+            double x1, y1, x2, y2;
+            toSource(x + 1., y, &x1, &y1);
+            toSource(x, y + 1., &x2, &y2);
+            widest = (std::max)( widest, separableKernelWidth(x1 - xi, x2 - xi, maxWidth) );
+            widest = (std::max)( widest, separableKernelWidth(y2 - yi, y1 - yi, maxWidth) );
+        }
+    };
+    const int step = 10;
+    const double w= (renderWin.x2 - renderWin.x1);
+    const double h= (renderWin.y2 - renderWin.y1);
+    const double xstep = w / step;
+    const double ystep= h / step;
+    for (int i = 0; i <= step; ++i) {
+        for (int j = 0; j < 2; ++j) {
+            addPoint(renderWin.x1 + xstep * i, renderWin.y1 + h * j);
+        }
+    }
+    for (int i = 0; i < 2; ++i) {
+        for (int j = 1; j < step; ++j) {
+            addPoint(renderWin.x1 + w * i, renderWin.y1 + ystep * j);
+        }
+    }
+    // at least one point was added. The box may be zero-wide or zero-high (not empty): a
+    // degenerate model, e.g. a squeeze of 0, maps the render window to a line (issue #336);
+    // the margin below makes it non-empty
+    assert(roiPixel.x1 <= roiPixel.x2 && roiPixel.y1 <= roiPixel.y2);
+    // Slight extra margin, just in case (and the stretched kernel's radius, version 5).
+    const double margin = stretchable ? (std::max)( 2., filterKernelRadius(filter) * widest + 1. ) : 2.;
+    roiPixel.x1 -= margin;
+    roiPixel.x2 += margin;
+    roiPixel.y1 -= margin;
+    roiPixel.y2 += margin;
+
+    OfxRectD roi;
+    lensDistortionPixelToCanonicalClamped(roiPixel, args.renderScale, par, &roi);
+    /*
+    printf("getRegionsOfInterest: rs=(%g,%g) rw=(%g,%g,%g,%g) rwp=(%d,%d,%d,%d) -> roiPixel(%g,%g,%g,%g) roiCanonical=(%g,%g,%g,%g)\n",
+           args.renderScale.x, args.renderScale.y,
+           renderWin.x1, renderWin.y1, renderWin.x2, renderWin.y2,
+           renderWinPixel.x1, renderWinPixel.y1, renderWinPixel.x2, renderWinPixel.y2,
+           roiPixel.x1, roiPixel.y1, roiPixel.x2, roiPixel.y2,
+           roi.x1, roi.y1, roi.x2, roi.y2);
+    */
+
+    return roi;
+}
+
 void
 DistortionPlugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
                                        RegionOfInterestSetter &rois)
@@ -4341,113 +4564,7 @@ DistortionPlugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     }
 
     if (_plugin == eDistortionPluginLensDistortion) {
-        OfxRectD format = {0, 1, 0, 1};
-        double par = 1.;
-        getLensDistortionFormat(time, args.renderScale, &format, &par);
-
-        DirectionEnum direction = eDirectionDistort; // also for a value that is not an option: the render fails
-        if (_direction) {
-            direction = ofxsChoiceToEnum(_direction->getValue(), eDirectionUndistort).value_or(direction);
-        }
-        auto_ptr<DistortionModel> distortionModel( getDistortionModel(format, args.renderScale, time) );
-
-        // empty, enlarged by each point below (+-DBL_MAX, since infinity is undefined behaviour with -ffinite-math-only)
-        OfxRectD roiPixel = { DBL_MAX, DBL_MAX, -DBL_MAX, -DBL_MAX };
-        assert( OFX::Coords::rectIsEmpty(roiPixel) );
-
-        OfxRectI renderWinPixel;
-        OFX::Coords::toPixelEnclosing(args.regionOfInterest, args.renderScale, par, &renderWinPixel);
-        OfxRectD renderWin;
-        renderWin.x1 = renderWinPixel.x1;
-        renderWin.y1 = renderWinPixel.y1;
-        renderWin.x2 = renderWinPixel.x2;
-        renderWin.y2 = renderWinPixel.y2;
-
-        // version 5 with the Image output: the filter's kernel is stretched over the source footprint where
-        // the model minifies, so the margin grows with the widest footprint at the points below (in source
-        // pixels, at most 2 * maxBlur + 1 as in the render)
-        OutputModeEnum outputMode = eOutputModeImage; // also for a value that is not an option: the render fails
-        if (_outputMode) {
-            outputMode = ofxsChoiceToEnum(_outputMode->getValue(), eOutputModeSTMap).value_or(outputMode);
-        }
-        FilterEnum filter = eFilterCubic; // also for an unknown value: the render then fails
-        if (_filter) {
-            const int value = _filter->getValueAtTime(time);
-            if ( ofxsFilterIsValid(value) ) {
-                filter = static_cast<FilterEnum>(value);
-            }
-        }
-        const bool stretchable = (_majorVersion >= kPluginVersionLensDistortion5) && (outputMode == eOutputModeImage) &&
-                                 (filter != eFilterImpulse);
-        double maxWidth = 1.;
-        if (stretchable) {
-            // as in setupAndProcess (the source's PAR)
-            maxWidth = separableMaxWidth( sourceSizePixels( _srcClip->getRegionOfDefinition(time), args.renderScale,
-                                                            Coords::parOrOne( _srcClip->getPixelAspectRatio() ) ) );
-        }
-        double widest = 1.; // the widest kernel (in source pixels) at the points below
-        // undistort/distort take pixel coordinates, do not divide by renderScale
-        auto toSource = [&](double x, double y, double *xi, double *yi) {
-            if (direction == eDirectionDistort) {
-                distortionModel->undistort(x, y, xi, yi); // inverse of getRoD
-            } else {
-                distortionModel->distort(x, y, xi, yi); // inverse of getRoD
-            }
-        };
-        auto addPoint = [&](double x, double y) {
-            double xi, yi;
-            toSource(x, y, &xi, &yi);
-            roiPixel.x1 = (std::min)(roiPixel.x1, xi);
-            roiPixel.x2 = (std::max)(roiPixel.x2, xi);
-            roiPixel.y1 = (std::min)(roiPixel.y1, yi);
-            roiPixel.y2 = (std::max)(roiPixel.y2, yi);
-            if (stretchable) {
-                // the footprint by forward differences over one pixel, as in the render (a NaN width
-                // is ignored by max)
-                double x1, y1, x2, y2;
-                toSource(x + 1., y, &x1, &y1);
-                toSource(x, y + 1., &x2, &y2);
-                widest = (std::max)( widest, separableKernelWidth(x1 - xi, x2 - xi, maxWidth) );
-                widest = (std::max)( widest, separableKernelWidth(y2 - yi, y1 - yi, maxWidth) );
-            }
-        };
-        const int step = 10;
-        const double w= (renderWin.x2 - renderWin.x1);
-        const double h= (renderWin.y2 - renderWin.y1);
-        const double xstep = w / step;
-        const double ystep= h / step;
-        for (int i = 0; i <= step; ++i) {
-            for (int j = 0; j < 2; ++j) {
-                addPoint(renderWin.x1 + xstep * i, renderWin.y1 + h * j);
-            }
-        }
-        for (int i = 0; i < 2; ++i) {
-            for (int j = 1; j < step; ++j) {
-                addPoint(renderWin.x1 + w * i, renderWin.y1 + ystep * j);
-            }
-        }
-        // at least one point was added. The box may be zero-wide or zero-high (not empty): a
-        // degenerate model, e.g. a squeeze of 0, maps the render window to a line (issue #336);
-        // the margin below makes it non-empty
-        assert(roiPixel.x1 <= roiPixel.x2 && roiPixel.y1 <= roiPixel.y2);
-        // Slight extra margin, just in case (and the stretched kernel's radius, version 5).
-        const double margin = stretchable ? (std::max)( 2., filterKernelRadius(filter) * widest + 1. ) : 2.;
-        roiPixel.x1 -= margin;
-        roiPixel.x2 += margin;
-        roiPixel.y1 -= margin;
-        roiPixel.y2 += margin;
-
-        OfxRectD roi;
-        lensDistortionPixelToCanonicalClamped(roiPixel, args.renderScale, par, &roi);
-        rois.setRegionOfInterest(*_srcClip, roi);
-        /*
-        printf("getRegionsOfInterest: rs=(%g,%g) rw=(%g,%g,%g,%g) rwp=(%d,%d,%d,%d) -> roiPixel(%g,%g,%g,%g) roiCanonical=(%g,%g,%g,%g)\n",
-               args.renderScale.x, args.renderScale.y,
-               renderWin.x1, renderWin.y1, renderWin.x2, renderWin.y2,
-               renderWinPixel.x1, renderWinPixel.y1, renderWinPixel.x2, renderWinPixel.y2,
-               roiPixel.x1, roiPixel.y1, roiPixel.x2, roiPixel.y2,
-               roi.x1, roi.y1, roi.x2, roi.y2);
-        */
+        rois.setRegionOfInterest( *_srcClip, getLensDistortionRoI(args) );
 
         return;
     }
@@ -4672,6 +4789,237 @@ lensDistortionRoDRays(const LensDistortionImageTest& inImage,
 } // lensDistortionRoDRays
 
 
+// LensDistortion's RoD, first stage: the images of points along the edges of the source RoD (srcRodPixel, in pixels) by
+// the inverse of the render map (distort for Distort, undistort for Undistort), into *rodPixel where they converged
+// (and, for a numerical inverse, are not on a mirrored branch), else into *rodPixelNonConverged. Returns true if they
+// all converged.
+static bool
+lensDistortionRoDEdges(const DistortionModel& model,
+                       bool distort,
+                       const OfxRectD& srcRodPixel,
+                       OfxRectD* rodPixel,
+                       OfxRectD* rodPixelNonConverged)
+{
+    const DistortionModel* distortionModel = &model;
+    // (the non-converged sample points are used only if there is no reliable point to cast rays from:
+    // lensDistortionRoDFallback)
+    bool allConverged = true;
+    // intervals on each edge: a multiple of 10 (so that the 10 intervals used before are a
+    // subset, and the RoD can only grow), about one every 32 pixels, at most 60. The bounding
+    // box of the samples misses the image of a curved edge by O(1/n^2) (e.g. 5.7 pixels with
+    // 10 intervals per edge for Nuke k1=0.69 k2=-0.19 at 4x PAL, issue #189)
+    const double w= (srcRodPixel.x2 - srcRodPixel.x1);
+    const double h= (srcRodPixel.y2 - srcRodPixel.y1);
+    const int xSteps = 10 * (int)(std::max)( 1., (std::min)( 6., std::ceil(w / 320.) ) );
+    const int ySteps = 10 * (int)(std::max)( 1., (std::min)( 6., std::ceil(h / 320.) ) );
+    // sample i is at x1 + (w / 10) * (i / k) + (w / xSteps) * (i % k), k = xSteps / 10: the
+    // positions of the 10 intervals used before are exactly the same
+    const int xk = xSteps / 10;
+    const int yk = ySteps / 10;
+    const double xstep10 = w / 10;
+    const double ystep10 = h / 10;
+    const double xstep = w / xSteps;
+    const double ystep= h / ySteps;
+    // F, the inverse of the render map, and G are described above lensDistortionRoDRays.
+    // G is given in closed form (see lensDistortionRoDRays) only if F is computed numerically
+    const bool fNumerical = distort ? distortionModel->distortIsNumerical() : distortionModel->undistortIsNumerical();
+    const LensDistortionImageTest inImage = { *distortionModel, distort, srcRodPixel };
+    auto addSample = [&](double x, double y) {
+        double xo, yo;
+        // if F is computed numerically: converged, and not on a mirrored branch (G(xo,yo) is
+        // (x,y), on the boundary of the source RoD, up to the residual: only test the
+        // orientation). A closed-form F gives the same points as before.
+        const bool converged = ( distort ? distortionModel->distortConverged(x, y, &xo, &yo) : distortionModel->undistortConverged(x, y, &xo, &yo) ) &&
+                               ( !fNumerical || inImage.orientationPreserving(xo, yo) );
+        OfxRectD& r = converged ? *rodPixel : *rodPixelNonConverged;
+        allConverged = allConverged && converged;
+        r.x1 = (std::min)(r.x1, xo);
+        r.x2 = (std::max)(r.x2, xo);
+        r.y1 = (std::min)(r.y1, yo);
+        r.y2 = (std::max)(r.y2, yo);
+    };
+    for (int i = 0; i <= xSteps; ++i) {
+        for (int j = 0; j < 2; ++j) {
+            double x = srcRodPixel.x1 + xstep10 * (i / xk) + xstep * (i % xk);
+            double y = srcRodPixel.y1 + h * j;
+            addSample(x, y);
+        }
+    }
+    for (int i = 0; i < 2; ++i) {
+        for (int j = 1; j < ySteps; ++j) {
+            double x = srcRodPixel.x1 + w * i;
+            double y = srcRodPixel.y1 + ystep10 * (j / yk) + ystep * (j % yk);
+            addSample(x, y);
+        }
+    }
+
+    return allConverged;
+}
+
+// LensDistortion's RoD where an edge point did not converge: the RoD contains the format and the source RoD (a
+// mirrored copy of the source may be visible there), and the rays cast from the image of the source RoD center
+// (lensDistortionRoDRays), if it is in the image; else the non-converged points
+static void
+lensDistortionRoDFallback(const DistortionModel& model,
+                          bool distort,
+                          const OfxRectD& format,
+                          const OfxRectD& srcRodPixel,
+                          const OfxRectD& rodPixelNonConverged,
+                          OfxRectD* rodPixelOut)
+{
+    const DistortionModel* distortionModel = &model;
+    OfxRectD& rodPixel = *rodPixelOut;
+    const LensDistortionImageTest inImage = { *distortionModel, distort, srcRodPixel };
+    rodPixel.x1 = (std::min)( rodPixel.x1, (std::min)(format.x1, srcRodPixel.x1) );
+    rodPixel.x2 = (std::max)( rodPixel.x2, (std::max)(format.x2, srcRodPixel.x2) );
+    rodPixel.y1 = (std::min)( rodPixel.y1, (std::min)(format.y1, srcRodPixel.y1) );
+    rodPixel.y2 = (std::max)( rodPixel.y2, (std::max)(format.y2, srcRodPixel.y2) );
+    double ox, oy;
+    const double cx = (srcRodPixel.x1 + srcRodPixel.x2) / 2.;
+    const double cy = (srcRodPixel.y1 + srcRodPixel.y2) / 2.;
+    const bool converged = distort ? distortionModel->distortConverged(cx, cy, &ox, &oy) : distortionModel->undistortConverged(cx, cy, &ox, &oy);
+    if ( converged && inImage(ox, oy) ) {
+        lensDistortionRoDRays(inImage, ox, oy, &rodPixel);
+    } else {
+        // no reliable point to cast rays from: use the non-converged points, as before
+        // (the RoD is then usually clamped to the infinite region)
+        rodPixel.x1 = (std::min)(rodPixel.x1, rodPixelNonConverged.x1);
+        rodPixel.x2 = (std::max)(rodPixel.x2, rodPixelNonConverged.x2);
+        rodPixel.y1 = (std::min)(rodPixel.y1, rodPixelNonConverged.y1);
+        rodPixel.y2 = (std::max)(rodPixel.y2, rodPixelNonConverged.y2);
+    }
+}
+
+// LensDistortion's RoD with Crop To Format: the RoD (canonical) clamped to the source format on each side where the
+// source RoD (srcRodPixel, in pixels) is within the format and the RoD in pixels (rodPixel) goes beyond it, so that
+// a distortion that only moves the edges inwards or outwards doesn't change the format (unwanted crops are avoided).
+// An empty RoD (all the sample points beyond the same infinite flag) stays empty: cropping it to the format would make
+// a non-empty RoD out of nothing. Otherwise, the tests below on the unclamped rodPixel give the same results as on the
+// clamped one (the format is within the int range).
+void
+DistortionPlugin::cropLensDistortionRoD(double time,
+                                        const OfxPointD& renderScale,
+                                        const OfxRectD& rodPixel,
+                                        const OfxRectD& srcRodPixel,
+                                        OfxRectD* rodOut)
+{
+    OfxRectD& rod = *rodOut;
+    if ( OFX::Coords::rectIsEmpty(rod) || !_cropToFormat || !_cropToFormat->getValueAtTime(time) ) {
+        return;
+    }
+    OfxRectI srcFormat;
+    double par;
+    getInputClipFormatI(_srcClip, time, &par, &srcFormat);
+    OfxRectI srcFormatEnclosing;
+    srcFormatEnclosing.x1 = std::floor(srcFormat.x1 * renderScale.x);
+    srcFormatEnclosing.x2 = std::ceil(srcFormat.x2 * renderScale.x);
+    srcFormatEnclosing.y1 = std::floor(srcFormat.y1 * renderScale.y);
+    srcFormatEnclosing.y2 = std::ceil(srcFormat.y2 * renderScale.y);
+    srcFormat.x1 = std::ceil(srcFormat.x1 * renderScale.x);
+    srcFormat.x2 = std::floor(srcFormat.x2 * renderScale.x);
+    srcFormat.y1 = std::ceil(srcFormat.y1 * renderScale.y);
+    srcFormat.y2 = std::floor(srcFormat.y2 * renderScale.y);
+    if (! Coords::rectIsEmpty(srcFormat) ) {
+        if (rodPixel.x1 < srcFormat.x1 && srcRodPixel.x1 >= srcFormatEnclosing.x1) {
+            rod.x1 = srcFormat.x1 / renderScale.x * par;
+        }
+        if (rodPixel.x2 > srcFormat.x2 && srcRodPixel.x2 <= srcFormatEnclosing.x2) {
+            rod.x2 = srcFormat.x2 / renderScale.x * par;
+        }
+        if (rodPixel.y1 < srcFormat.y1 && srcRodPixel.y1 >= srcFormatEnclosing.y1) {
+            rod.y1 = srcFormat.y1 / renderScale.y;
+        }
+        if (rodPixel.y2 > srcFormat.y2 && srcRodPixel.y2 <= srcFormatEnclosing.y2) {
+            rod.y2 = srcFormat.y2 / renderScale.y;
+        }
+    }
+}
+
+// LensDistortion's RoD (version 3 and later; version 2 uses the source RoD): the bounding box of the images of the
+// edges of the source RoD by the inverse of the render map (lensDistortionRoDEdges, lensDistortionRoDFallback), with
+// a margin, cropped to the format (cropLensDistortionRoD)
+bool
+DistortionPlugin::getLensDistortionRoD(const RegionOfDefinitionArguments &args,
+                                       OfxRectD &rod)
+{
+    const double time = args.time;
+    if (_majorVersion < 3) {
+        return false; // use source RoD
+    }
+    OfxRectD format = {0, 1, 0, 1};
+    double par = 1.;
+    getLensDistortionFormat(time, args.renderScale, &format, &par);
+
+    DirectionEnum direction = eDirectionDistort; // also for a value that is not an option: the render fails
+    if (_direction) {
+        direction = ofxsChoiceToEnum(_direction->getValue(), eDirectionUndistort).value_or(direction);
+    }
+    auto_ptr<DistortionModel> distortionModel( getDistortionModel(format, args.renderScale, time) );
+
+    // empty, enlarged by each point below (+-DBL_MAX, since infinity is undefined behaviour with -ffinite-math-only)
+    OfxRectD rodPixel = { DBL_MAX, DBL_MAX, -DBL_MAX, -DBL_MAX };
+    assert( OFX::Coords::rectIsEmpty(rodPixel) );
+
+    OfxRectD srcRodPixel;
+    if (_srcClip && _srcClip->isConnected()) {
+        OfxRectD srcRod = _srcClip->getRegionOfDefinition(time);
+        const double srcPar = Coords::parOrOne( _srcClip->getPixelAspectRatio() );
+        srcRodPixel.x1 = srcRod.x1 * args.renderScale.x / srcPar;
+        srcRodPixel.y1 = srcRod.y1 * args.renderScale.y;
+        srcRodPixel.x2 = srcRod.x2 * args.renderScale.x / srcPar;
+        srcRodPixel.y2 = srcRod.y2 * args.renderScale.y;
+    } else {
+        srcRodPixel.x1 = format.x1;
+        srcRodPixel.y1 = format.y1;
+        srcRodPixel.x2 = format.x2;
+        srcRodPixel.y2 = format.y2;
+    }
+    if (OFX::Coords::rectIsEmpty(srcRodPixel)) {
+        return false;
+    }
+    const bool distort = (direction == eDirectionDistort);
+    // the non-converged sample points, used only if there is no reliable point to cast rays from
+    OfxRectD rodPixelNonConverged = { DBL_MAX, DBL_MAX, -DBL_MAX, -DBL_MAX };
+    if ( !lensDistortionRoDEdges(*distortionModel, distort, srcRodPixel, &rodPixel, &rodPixelNonConverged) ) {
+        lensDistortionRoDFallback(*distortionModel, distort, format, srcRodPixel, rodPixelNonConverged, &rodPixel);
+    }
+    // at least one point was added. The box may be zero-wide or zero-high (not empty): a
+    // degenerate model, e.g. a squeeze of 0, maps the source to a line (issue #336); the
+    // margin below makes it non-empty
+    assert(rodPixel.x1 <= rodPixel.x2 && rodPixel.y1 <= rodPixel.y2);
+    // extra margin for blackOutside. On a host that folds the edge handling of transforms, the source image may
+    // carry a folded Black Outside or Extend Edges that replaces this effect's own (#539, see setupAndProcess),
+    // and this action can't see it (it is only on the fetched image): the margin is always there, black with
+    // Black Outside, the edge pixels with Extend Edges (or Black Outside off)
+    bool blackOutsideMargin = _blackOutside->getValueAtTime(time);
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+    blackOutsideMargin = blackOutsideMargin || getImageEffectHostDescription()->supportsTransformEdges;
+#endif
+    if (blackOutsideMargin) {
+        rodPixel.x1 -= 1;
+        rodPixel.x2 += 1;
+        rodPixel.y1 -= 1;
+        rodPixel.y2 += 1;
+    }
+    // Slight extra margin, just in case.
+    rodPixel.x1 -= 2;
+    rodPixel.x2 += 2;
+    rodPixel.y1 -= 2;
+    rodPixel.y2 += 2;
+
+    lensDistortionPixelToCanonicalClamped(rodPixel, args.renderScale, par, &rod);
+    /*
+    printf("getRegionOfDefinition: rs=(%g,%g) srcrodp=(%g,%g,%g,%g) -> rodPixel(%g,%g,%g,%g) rodCanonical=(%g,%g,%g,%g)\n",
+           args.renderScale.x, args.renderScale.y,
+           srcRod.x1, srcRod.y1, srcRod.x2, srcRod.y2,
+           rodPixel.x1, rodPixel.y1, rodPixel.x2, rodPixel.y2,
+           rod.x1, rod.y1, rod.x2, rod.y2);
+     */
+    cropLensDistortionRoD(time, args.renderScale, rodPixel, srcRodPixel, &rod);
+
+    return true;
+}
+
 bool
 DistortionPlugin::getRegionOfDefinition(const RegionOfDefinitionArguments &args,
                                         OfxRectD &rod)
@@ -4699,181 +5047,9 @@ DistortionPlugin::getRegionOfDefinition(const RegionOfDefinitionArguments &args,
         }
         break;
     }
-    case eDistortionPluginLensDistortion: {
-        if (_majorVersion < 3) {
-             return false; // use source RoD
-        }
-        OfxRectD format = {0, 1, 0, 1};
-        double par = 1.;
-        getLensDistortionFormat(time, args.renderScale, &format, &par);
+    case eDistortionPluginLensDistortion:
 
-        DirectionEnum direction = eDirectionDistort; // also for a value that is not an option: the render fails
-        if (_direction) {
-            direction = ofxsChoiceToEnum(_direction->getValue(), eDirectionUndistort).value_or(direction);
-        }
-        auto_ptr<DistortionModel> distortionModel( getDistortionModel(format, args.renderScale, time) );
-
-        // empty, enlarged by each point below (+-DBL_MAX, since infinity is undefined behaviour with -ffinite-math-only)
-        OfxRectD rodPixel = { DBL_MAX, DBL_MAX, -DBL_MAX, -DBL_MAX };
-        assert( OFX::Coords::rectIsEmpty(rodPixel) );
-
-        OfxRectD srcRodPixel;
-        if (_srcClip && _srcClip->isConnected()) {
-            OfxRectD srcRod = _srcClip->getRegionOfDefinition(time);
-            const double srcPar = Coords::parOrOne( _srcClip->getPixelAspectRatio() );
-            srcRodPixel.x1 = srcRod.x1 * args.renderScale.x / srcPar;
-            srcRodPixel.y1 = srcRod.y1 * args.renderScale.y;
-            srcRodPixel.x2 = srcRod.x2 * args.renderScale.x / srcPar;
-            srcRodPixel.y2 = srcRod.y2 * args.renderScale.y;
-        } else {
-            srcRodPixel.x1 = format.x1;
-            srcRodPixel.y1 = format.y1;
-            srcRodPixel.x2 = format.x2;
-            srcRodPixel.y2 = format.y2;
-        }
-        if (OFX::Coords::rectIsEmpty(srcRodPixel)) {
-            return false;
-        }
-        const bool distort = (direction == eDirectionDistort);
-        // the non-converged sample points, used only if there is no reliable point to cast rays
-        // from (see below)
-        OfxRectD rodPixelNonConverged = { DBL_MAX, DBL_MAX, -DBL_MAX, -DBL_MAX };
-        bool allConverged = true;
-        // intervals on each edge: a multiple of 10 (so that the 10 intervals used before are a
-        // subset, and the RoD can only grow), about one every 32 pixels, at most 60. The bounding
-        // box of the samples misses the image of a curved edge by O(1/n^2) (e.g. 5.7 pixels with
-        // 10 intervals per edge for Nuke k1=0.69 k2=-0.19 at 4x PAL, issue #189)
-        const double w= (srcRodPixel.x2 - srcRodPixel.x1);
-        const double h= (srcRodPixel.y2 - srcRodPixel.y1);
-        const int xSteps = 10 * (int)(std::max)( 1., (std::min)( 6., std::ceil(w / 320.) ) );
-        const int ySteps = 10 * (int)(std::max)( 1., (std::min)( 6., std::ceil(h / 320.) ) );
-        // sample i is at x1 + (w / 10) * (i / k) + (w / xSteps) * (i % k), k = xSteps / 10: the
-        // positions of the 10 intervals used before are exactly the same
-        const int xk = xSteps / 10;
-        const int yk = ySteps / 10;
-        const double xstep10 = w / 10;
-        const double ystep10 = h / 10;
-        const double xstep = w / xSteps;
-        const double ystep= h / ySteps;
-        // F, the inverse of the render map, and G are described above lensDistortionRoDRays.
-        // G is given in closed form (see lensDistortionRoDRays) only if F is computed numerically
-        const bool fNumerical = distort ? distortionModel->distortIsNumerical() : distortionModel->undistortIsNumerical();
-        const LensDistortionImageTest inImage = { *distortionModel, distort, srcRodPixel };
-        auto addSample = [&](double x, double y) {
-            double xo, yo;
-            // if F is computed numerically: converged, and not on a mirrored branch (G(xo,yo) is
-            // (x,y), on the boundary of the source RoD, up to the residual: only test the
-            // orientation). A closed-form F gives the same points as before.
-            const bool converged = ( distort ? distortionModel->distortConverged(x, y, &xo, &yo) : distortionModel->undistortConverged(x, y, &xo, &yo) ) &&
-                                   ( !fNumerical || inImage.orientationPreserving(xo, yo) );
-            OfxRectD& r = converged ? rodPixel : rodPixelNonConverged;
-            allConverged = allConverged && converged;
-            r.x1 = (std::min)(r.x1, xo);
-            r.x2 = (std::max)(r.x2, xo);
-            r.y1 = (std::min)(r.y1, yo);
-            r.y2 = (std::max)(r.y2, yo);
-        };
-        for (int i = 0; i <= xSteps; ++i) {
-            for (int j = 0; j < 2; ++j) {
-                double x = srcRodPixel.x1 + xstep10 * (i / xk) + xstep * (i % xk);
-                double y = srcRodPixel.y1 + h * j;
-                addSample(x, y);
-            }
-        }
-        for (int i = 0; i < 2; ++i) {
-            for (int j = 1; j < ySteps; ++j) {
-                double x = srcRodPixel.x1 + w * i;
-                double y = srcRodPixel.y1 + ystep10 * (j / yk) + ystep * (j % yk);
-                addSample(x, y);
-            }
-        }
-        if (!allConverged) {
-            // the RoD contains the format and the source RoD (a mirrored copy of the source may be
-            // visible there), and the rays cast from the image of the source RoD center
-            // (lensDistortionRoDRays), if it is in the image
-            rodPixel.x1 = (std::min)( rodPixel.x1, (std::min)(format.x1, srcRodPixel.x1) );
-            rodPixel.x2 = (std::max)( rodPixel.x2, (std::max)(format.x2, srcRodPixel.x2) );
-            rodPixel.y1 = (std::min)( rodPixel.y1, (std::min)(format.y1, srcRodPixel.y1) );
-            rodPixel.y2 = (std::max)( rodPixel.y2, (std::max)(format.y2, srcRodPixel.y2) );
-            double ox, oy;
-            const double cx = (srcRodPixel.x1 + srcRodPixel.x2) / 2.;
-            const double cy = (srcRodPixel.y1 + srcRodPixel.y2) / 2.;
-            const bool converged = distort ? distortionModel->distortConverged(cx, cy, &ox, &oy) : distortionModel->undistortConverged(cx, cy, &ox, &oy);
-            if ( converged && inImage(ox, oy) ) {
-                lensDistortionRoDRays(inImage, ox, oy, &rodPixel);
-            } else {
-                // no reliable point to cast rays from: use the non-converged points, as before
-                // (the RoD is then usually clamped to the infinite region)
-                rodPixel.x1 = (std::min)(rodPixel.x1, rodPixelNonConverged.x1);
-                rodPixel.x2 = (std::max)(rodPixel.x2, rodPixelNonConverged.x2);
-                rodPixel.y1 = (std::min)(rodPixel.y1, rodPixelNonConverged.y1);
-                rodPixel.y2 = (std::max)(rodPixel.y2, rodPixelNonConverged.y2);
-            }
-        }
-        // at least one point was added. The box may be zero-wide or zero-high (not empty): a
-        // degenerate model, e.g. a squeeze of 0, maps the source to a line (issue #336); the
-        // margin below makes it non-empty
-        assert(rodPixel.x1 <= rodPixel.x2 && rodPixel.y1 <= rodPixel.y2);
-        // extra margin for blackOutside
-        if ( _blackOutside->getValueAtTime(time) ) {
-            rodPixel.x1 -= 1;
-            rodPixel.x2 += 1;
-            rodPixel.y1 -= 1;
-            rodPixel.y2 += 1;
-        }
-        // Slight extra margin, just in case.
-        rodPixel.x1 -= 2;
-        rodPixel.x2 += 2;
-        rodPixel.y1 -= 2;
-        rodPixel.y2 += 2;
-
-        lensDistortionPixelToCanonicalClamped(rodPixel, args.renderScale, par, &rod);
-        /*
-        printf("getRegionOfDefinition: rs=(%g,%g) srcrodp=(%g,%g,%g,%g) -> rodPixel(%g,%g,%g,%g) rodCanonical=(%g,%g,%g,%g)\n",
-               args.renderScale.x, args.renderScale.y,
-               srcRod.x1, srcRod.y1, srcRod.x2, srcRod.y2,
-               rodPixel.x1, rodPixel.y1, rodPixel.x2, rodPixel.y2,
-               rod.x1, rod.y1, rod.x2, rod.y2);
-         */
-
-        // an empty rod (all the sample points beyond the same infinite flag) stays empty: cropping
-        // it to the format would make a non-empty rod out of nothing. Otherwise, the tests below
-        // on the unclamped rodPixel give the same results as on the clamped one (the format is
-        // within the int range)
-        if ( !OFX::Coords::rectIsEmpty(rod) && _cropToFormat && _cropToFormat->getValueAtTime(time) ) {
-            // crop to format works by clamping the output rod to the format wherever the input rod was inside the format
-            // this avoids unwanted crops (cropToFormat is checked by default)
-            OfxRectI srcFormat;
-            double par;
-            getInputClipFormatI(_srcClip, time, &par, &srcFormat);
-            OfxRectI srcFormatEnclosing;
-            srcFormatEnclosing.x1 = std::floor(srcFormat.x1 * args.renderScale.x);
-            srcFormatEnclosing.x2 = std::ceil(srcFormat.x2 * args.renderScale.x);
-            srcFormatEnclosing.y1 = std::floor(srcFormat.y1 * args.renderScale.y);
-            srcFormatEnclosing.y2 = std::ceil(srcFormat.y2 * args.renderScale.y);
-            srcFormat.x1 = std::ceil(srcFormat.x1 * args.renderScale.x);
-            srcFormat.x2 = std::floor(srcFormat.x2 * args.renderScale.x);
-            srcFormat.y1 = std::ceil(srcFormat.y1 * args.renderScale.y);
-            srcFormat.y2 = std::floor(srcFormat.y2 * args.renderScale.y);
-            if (! Coords::rectIsEmpty(srcFormat) ) {
-                if (rodPixel.x1 < srcFormat.x1 && srcRodPixel.x1 >= srcFormatEnclosing.x1) {
-                    rod.x1 = srcFormat.x1 / args.renderScale.x * par;
-                }
-                if (rodPixel.x2 > srcFormat.x2 && srcRodPixel.x2 <= srcFormatEnclosing.x2) {
-                    rod.x2 = srcFormat.x2 / args.renderScale.x * par;
-                }
-                if (rodPixel.y1 < srcFormat.y1 && srcRodPixel.y1 >= srcFormatEnclosing.y1) {
-                    rod.y1 = srcFormat.y1 / args.renderScale.y;
-                }
-                if (rodPixel.y2 > srcFormat.y2 && srcRodPixel.y2 <= srcFormatEnclosing.y2) {
-                    rod.y2 = srcFormat.y2 / args.renderScale.y;
-                }
-            }
-        }
-        return true;
-        //return false;     // use source RoD
-        break;
-    }
+        return getLensDistortionRoD(args, rod);
     } // switch (_plugin)
 
     return false;
@@ -4916,11 +5092,22 @@ DistortionPlugin::updateVisibility()
         _k1->setIsSecretAndDisabled(distortionModel != eDistortionModelNuke);
         _k2->setIsSecretAndDisabled(distortionModel != eDistortionModelNuke);
         _center->setIsSecretAndDisabled(distortionModel != eDistortionModelNuke);
+        // version 5: a spherical lens ignores the squeeze, twist, anamorphic scale and asymmetric distortion (as
+        // getDistortionModel does), which are then disabled
+        bool spherical = false;
+        if (_lens) {
+            _lens->setIsSecretAndDisabled(distortionModel != eDistortionModelNuke);
+            spherical = ( _lens->getValue() == (int)eLensTypeSpherical );
+        }
         _squeeze->setIsSecretAndDisabled(distortionModel != eDistortionModelNuke);
         _asymmetric->setIsSecretAndDisabled(distortionModel != eDistortionModelNuke);
+        _squeeze->setEnabled(distortionModel == eDistortionModelNuke && !spherical);
+        _asymmetric->setEnabled(distortionModel == eDistortionModelNuke && !spherical);
         if (_twist) {
             _twist->setIsSecretAndDisabled(distortionModel != eDistortionModelNuke);
             _anamorphicScale->setIsSecretAndDisabled(distortionModel != eDistortionModelNuke);
+            _twist->setEnabled(distortionModel == eDistortionModelNuke && !spherical);
+            _anamorphicScale->setEnabled(distortionModel == eDistortionModelNuke && !spherical);
         }
 
         _pfFile->setIsSecretAndDisabled(distortionModel != eDistortionModelPFBarrel);
@@ -5019,7 +5206,7 @@ DistortionPlugin::changedParam(const InstanceChangedArgs &args,
         clearPersistentMessage(); // the "Unknown filter" error of the render
     }
     if (_plugin == eDistortionPluginLensDistortion) {
-        if ( (paramName == kParamDistortionModel) && (args.reason == eChangeUserEdit) ) {
+        if ( ( (paramName == kParamDistortionModel) || (paramName == kParamLens) ) && (args.reason == eChangeUserEdit) ) {
             updateVisibility();
         } else if ( (paramName == kParamPFFileReload) ||
             ( (paramName == kParamPFFile) && (args.reason == eChangeUserEdit) ) ) {
@@ -5056,14 +5243,7 @@ DistortionPlugin::changedParam(const InstanceChangedArgs &args,
         } else if (paramName == kParamGeneratorFormat) {
             //the host does not handle the format itself, do it ourselves; a Format value that is not one of its
             //options (a corrupt project, a buggy host or a script, #506) leaves the size and PAR as they are
-            if ( const std::optional<EParamFormat> format = ofxsChoiceToEnum(_format->getValue(), (EParamFormat)(eParamFormatCount - 1)) ) {
-                int w = 0, h = 0;
-                double par = -1;
-                getFormatResolution(*format, &w, &h, &par);
-                assert(par != -1);
-                _formatPar->setValue(par);
-                _formatSize->setValue(w, h);
-            }
+            setFormatSizeAndPar(_format->getValue(), *_formatSize, *_formatPar);
         } else if (paramName == kParamGeneratorCenter) {
             Clip* srcClip = _srcClip;
             OfxRectD srcRoD;
@@ -5464,7 +5644,7 @@ DistortionPluginFactory<plugin, majorVersion>::describeInContext(ImageEffectDesc
             DoubleParamDescriptor *param = desc.defineDoubleParam(kParamBlurScale);
             param->setLabelAndHint(kParamBlurScaleLabel);
             param->setDefault(1.);
-            param->setDisplayRange(0., 10.);
+            param->setDisplayRange(0., 100.);
             if (page) {
                 page->addChild(*param);
             }
@@ -5517,12 +5697,27 @@ DistortionPluginFactory<plugin, majorVersion>::describeInContext(ImageEffectDesc
                 page->addChild(*param);
             }
         }
-        // Nuke (Squeeze, Twist and Scale first, then K1, K2 and Center, as the tests/nuke reference)
+        // Nuke (Lens, Squeeze, Twist and Scale first, then K1, K2 and Center, as the tests/nuke reference)
+        if (majorVersion >= kPluginVersionLensDistortion5) {
+            ChoiceParamDescriptor *param = desc.defineChoiceParam(kParamLens);
+            param->setLabelAndHint(kParamLensLabel);
+            assert(param->getNOptions() == eLensTypeSpherical);
+            param->appendOption(kParamLensOptionSpherical);
+            assert(param->getNOptions() == eLensTypeAnamorphic);
+            param->appendOption(kParamLensOptionAnamorphic);
+            param->setDefault( (int)eLensTypeSpherical );
+            if (page) {
+                page->addChild(*param);
+            }
+        }
         {
             DoubleParamDescriptor *param = desc.defineDoubleParam(kParamSqueeze);
             param->setLabelAndHint(kParamSqueezeLabel);
             param->setDefault(1.);
-            param->setDisplayRange(0., 1.);
+            if (majorVersion >= kPluginVersionLensDistortion5) {
+                param->setRange(kLensSqueezeMin, kLensSqueezeMax);
+            }
+            param->setDisplayRange(kLensSqueezeMin, kLensSqueezeMax);
             if (page) {
                 page->addChild(*param);
             }
@@ -5533,7 +5728,8 @@ DistortionPluginFactory<plugin, majorVersion>::describeInContext(ImageEffectDesc
                 DoubleParamDescriptor *param = desc.defineDoubleParam(kParamTwist);
                 param->setLabelAndHint(kParamTwistLabel);
                 param->setDefault(0.);
-                param->setDisplayRange(-90., 90.);
+                param->setRange(-kLensTwistMax, kLensTwistMax);
+                param->setDisplayRange(-kLensTwistMax, kLensTwistMax);
                 if (page) {
                     page->addChild(*param);
                 }
@@ -5542,8 +5738,8 @@ DistortionPluginFactory<plugin, majorVersion>::describeInContext(ImageEffectDesc
                 Double2DParamDescriptor *param = desc.defineDouble2DParam(kParamAnamorphicScale);
                 param->setLabelAndHint(kParamAnamorphicScaleLabel);
                 param->setDefault(1., 1.);
-                param->setRange(0.001, 0.001, DBL_MAX, DBL_MAX); // Scale must be positive (DistortionModel.h)
-                param->setDisplayRange(0.5, 0.5, 2., 2.);
+                param->setRange(kLensScaleMin, kLensScaleMin, kLensScaleMax, kLensScaleMax); // positive (DistortionModel.h)
+                param->setDisplayRange(kLensScaleMin, kLensScaleMin, kLensScaleMax, kLensScaleMax);
                 param->setDoubleType(eDoubleTypeScale);
                 param->setUseHostNativeOverlayHandle(false);
                 if (page) {
@@ -5554,7 +5750,7 @@ DistortionPluginFactory<plugin, majorVersion>::describeInContext(ImageEffectDesc
         {
             DoubleParamDescriptor *param = desc.defineDoubleParam(kParamK1);
             param->setLabelAndHint(kParamK1Label);
-            param->setDisplayRange(-0.3, 0.3);
+            param->setDisplayRange(-0.5, 0.5);
             if (page) {
                 page->addChild(*param);
             }
@@ -5562,7 +5758,7 @@ DistortionPluginFactory<plugin, majorVersion>::describeInContext(ImageEffectDesc
         {
             DoubleParamDescriptor *param = desc.defineDoubleParam(kParamK2);
             param->setLabelAndHint(kParamK2Label);
-            param->setDisplayRange(-0.1, 0.1);
+            param->setDisplayRange(-0.5, 0.5);
             if (page) {
                 page->addChild(*param);
             }

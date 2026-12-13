@@ -32,6 +32,8 @@
 #include "ofxsMacros.h"
 #include "ofxsThreadSuite.h"
 
+#include "RotoPremult.h"
+
 using namespace OFX;
 
 OFXS_NAMESPACE_ANONYMOUS_ENTER
@@ -42,8 +44,9 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 #define kPluginIdentifier "net.sf.openfx.RotoPlugin"
 // History:
 // version 1.0: initial version
-// version 1.1: the over of the shape on the source beyond the float range gives +-FLT_MAX, not +-inf (SupportExt #80),
-//              and infinite inputs of the over are made finite (+-FLT_MAX) instead of giving NaN (SupportExt #82);
+// version 1.1: infinite inputs of the over are kept, and the over gives the limit of its formula where it would
+//              make a NaN (inf * 0, inf - inf), instead of the NaN (SupportExt #82 and #395); a result beyond the
+//              float range is +-inf;
 //              RGB and XY images are not a pass-through outside the Roto RoD, where the opaque roto gives 0 (issue #327);
 //              not a pass-through outside the Roto RoD when Process A is checked and Source is Opaque, since the
 //              Output is then UnPremultiplied (issue #328);
@@ -347,13 +350,11 @@ private:
                     }
                 }
 
-                // Premultiply: the source RGB times the shape alpha (only RGBA has both). A zero
-                // alpha gives 0, also for an infinite source (inf * 0 would be NaN), and an
-                // infinite source is made finite first, as in the Merge operators.
+                // Premultiply: the source RGB times the shape alpha (only RGBA has both), with no
+                // NaN from inf * 0 (rotoPremultiplied())
                 if (_options.premult && nComponents == 4) {
                     for (int c = 0; c < 3; ++c) {
-                        srcVal[c] = (maskAlpha == 0) ? PIX() :
-                                    MergeImages2D::mergeDoubleToPIX<PIX>(MergeImages2D::mergeFiniteInput<PIX>(srcVal[c]) * (maskAlpha / (double)maxValue));
+                        srcVal[c] = rotoPremultiplied<PIX, maxValue>(srcVal[c], maskAlpha);
                     }
                 }
 

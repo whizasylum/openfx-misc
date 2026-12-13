@@ -4,7 +4,8 @@ Each case renders the same small synthetic images through a Nuke node (in
 Nuke's terminal mode, `nuke --nc --safe -t`, one process per case: a Nuke
 Non-Commercial session allows only 10 node objects) and through the
 matching openfx-misc plug-in (with openfx's hostDemo), and compares the
-pixel values. The cases and the input images are in cases.py.
+pixel values. The cases and the input images are in cases/ (one module per
+plug-in, see cases/__init__.py).
 
 hostDemo's project is PAL SD (768x576 canonical, 720x576 pixels, pixel
 aspect ratio 768/720), so the Nuke formats get the same pixel aspect ratio:
@@ -51,8 +52,8 @@ class PluginMissing(CaseError):
 
 
 def case_slug(case):
-    """A file-name-safe version of the case name."""
-    return re.sub(r"[^A-Za-z0-9]+", "_", case["name"])
+    """A file-name-safe version of the case name (keeping "-" and ".")."""
+    return re.sub(r"[^A-Za-z0-9.-]+", "_", case["name"]).strip("_")
 
 
 def case_images(case):
@@ -66,6 +67,22 @@ def case_images(case):
     nuke_inputs = case.get("nuke_inputs", [single] if single else [])
     clips = case.get("clips", {"Source": single} if single else {})
     return nuke_inputs, clips
+
+
+def case_planes(case):
+    """The extra layers of a case's only input ("planes"), or [].
+
+    Raises:
+        CaseError: more than four layers (the slots of the Expression that
+            makes them in Nuke), or a case with another input than "input".
+    """
+    planes = case.get("planes") or []
+    if len(planes) > 4:
+        raise CaseError("at most four planes: %d" % len(planes))
+    nuke_inputs, clips = case_images(case)
+    if planes and (len(nuke_inputs) != 1 or len(clips) != 1):
+        raise CaseError("planes need a case with one input (\"input\")")
+    return planes
 
 
 def case_region(case):
@@ -112,7 +129,7 @@ def case_ofx_times(case):
     Retime) that asks the node for the matching, maybe fractional, time.
 
     Args:
-        case: a case dict (cases.py).
+        case: a case dict (cases/common.py).
 
     Returns:
         A list of times (float), one per frame.
@@ -322,12 +339,26 @@ def nuke_script(case, result_path):
                 # an RGB image: no alpha channel
                 lines.append("images[%r] = nuke.nodes.Remove(inputs=[images[%r]],"
                              " channels='alpha')" % (name, name))
+            elif image.get("alpha"):
+                # an Alpha image: no colour channels
+                lines.append("images[%r] = nuke.nodes.Remove(inputs=[images[%r]],"
+                             " channels='rgb')" % (name, name))
             if image.get("box"):
                 lines += [
                     "images[%r] = nuke.nodes.Crop(inputs=[images[%r]],"
                     " reformat=False, crop=False)" % (name, name),
                     "images[%r]['box'].setValue(%r)"
                     % (name, list(image["box"]))]
+    planes = case_planes(case)
+    if planes:
+        # the extra layers of the input: one Expression slot each
+        name = nuke_inputs[0]
+        lines.append("images[%r] = nuke.nodes.Expression(inputs=[images[%r]])"
+                     % (name, name))
+        for i, (_, layer, value) in enumerate(planes):
+            lines += ["images[%r]['channel%d'].setValue(%r)" % (name, i, layer),
+                      "images[%r]['expr%d'].setValue(%r)"
+                      % (name, i, repr(value))]
     lines.append("n = nuke.nodes.%s()" % node_class)
     # nuke.nodes skips the knob defaults (nuke.knobDefault, e.g. Nuke's
     # plugins/knobdefaults.py), which createNode applies to the node a user
@@ -378,7 +409,7 @@ def nuke_script(case, result_path):
     warmup = case.get("nuke_warmup")
     if warmup:
         # A first pass, whose values are kept apart: the first samples of a
-        # ColorCorrect with Mix Luminance differ (see cases.py).
+        # ColorCorrect with Mix Luminance differ (see cases/ColorCorrect.py).
         lines += [
             "        warm = [[out.sample(ch, x + 0.5, y + 0.5) for ch in %s]"
             % channels,
@@ -493,38 +524,33 @@ def hostdemo_command(prefix):
     return [hostdemo, "--no-std-paths", "--no-cache", "--quiet"], env
 
 
-# hostDemo --describe results by (plug-in identifier, major), for the process (one
+# hostDemo --describe results by plug-in identifier, for the process (one
 # pytest session or xdist worker): the contexts that it describes, or the
 # PluginMissing error of a plug-in that is not installed.
 _DESCRIPTIONS = {}
 
 
-def _describe_contexts(prefix, plugin, work, major=None):
+def _describe_contexts(prefix, plugin, work):
     """The contexts of a plug-in that hostDemo --describe can describe.
 
     Args:
         prefix: the openfx-misc install prefix.
         plugin: the OFX plug-in identifier.
         work: the directory of the describe files.
-        major: the major version (hostDemo -m), None for the newest: the
-            versions of a plug-in may have different clips.
 
     Returns:
         A dict from context ("filter", "general", ...) to its --describe
         JSON object (with "clips" and "params").
     """
-    key = (plugin, major)
+    key = plugin
     if key in _DESCRIPTIONS:
         if isinstance(_DESCRIPTIONS[key], CaseError):
             raise _DESCRIPTIONS[key]
         return _DESCRIPTIONS[key]
     command, env = hostdemo_command(prefix)
-    if major is not None:
-        command += ["-m", str(major)]
     describe_dir = os.path.join(work, "describe")
     os.makedirs(describe_dir, exist_ok=True)
-    path = os.path.join(describe_dir, "%s.%s.%d.json"
-                        % (plugin, major or "newest", os.getpid()))
+    path = os.path.join(describe_dir, "%s.%d.json" % (plugin, os.getpid()))
     status = run_command(command + ["-p", plugin, "--describe", path],
                          path + ".log", HOSTDEMO_TIMEOUT, cwd=work, env=env)
     if status != 0 or not os.path.exists(path):
@@ -547,14 +573,13 @@ def _describe_contexts(prefix, plugin, work, major=None):
     return result
 
 
-def describe(prefix, plugin, work, major=None):
+def describe(prefix, plugin, work):
     """The clips of a plug-in's contexts, from hostDemo --describe.
 
     Args:
         prefix: the openfx-misc install prefix.
         plugin: the OFX plug-in identifier.
         work: the directory of the describe files.
-        major: the major version, None for the newest.
 
     Returns:
         A dict from context ("filter", "general", ...) to a dict from clip
@@ -563,7 +588,7 @@ def describe(prefix, plugin, work, major=None):
     return {short: {c["name"]: c["optional"] for c in context["clips"]
                     if c["name"] != "Output"}
             for short, context in _describe_contexts(
-                prefix, plugin, work, major).items()}
+                prefix, plugin, work).items()}
 
 
 def pick_context(plugin, contexts, wanted=None):
@@ -629,6 +654,8 @@ def ofx_input_spec(name, case_dir):
         spec += "#premult"
     if image.get("rgb"):
         spec += "#rgb"
+    elif image.get("alpha"):
+        spec += "#alpha"
     return spec
 
 
@@ -636,7 +663,7 @@ def ofx_command(prefix, case, work, case_dir):
     """The hostDemo command line of a case."""
     _, clips = case_images(case)
     plugin, params = case["ofx"]
-    contexts = describe(prefix, plugin, work, case.get("major"))
+    contexts = describe(prefix, plugin, work)
     context = pick_context(plugin, contexts, case.get("context"))
     for clip in clips:
         if clip not in contexts[context]:
@@ -649,8 +676,6 @@ def ofx_command(prefix, case, work, case_dir):
                 ",".join("%.12g" % t for t in case_ofx_times(case)),
                 "--window", "%d,%d,%d,%d" % (x1, y1, x2, y2),
                 "--report", "report.json", "-o", "out"]
-    if "major" in case:
-        command += ["-m", str(case["major"])]
     views = hostdemo_views(case)
     if views:
         command.append(views)
@@ -663,6 +688,13 @@ def ofx_command(prefix, case, work, case_dir):
             command += ["-i", "%s=none" % clip]
         else:
             raise CaseError("no input for the mandatory clip %s" % clip)
+    planes = case_planes(case)
+    if planes:
+        (clip,) = clips  # the only clip (case_planes checks it)
+        command.append("--multiplane")
+        for plane, _, value in planes:
+            command += ["-i", "%s@%s=solid:%r,%r,0,0"
+                        % (clip, plane, value, value)]
     for name, value in params.items():
         if value is None:  # a push button
             command += ["-s", name]
@@ -760,24 +792,55 @@ def run_ofx(prefix, case, work):
     return results
 
 
-def compare(case, nuke_results, ofx_results):
-    """Compares the Nuke and openfx-misc renders of a case.
+def difference(n, o, relative=False, nuke_inf_finite=False):
+    """The difference between a reference value n and a value o.
 
     NaN on both sides counts as equal; NaN on one side only is an infinite
     difference, and so is an infinite value on one side only, or of
-    different signs. In the channels of "relative" (e.g. "g"), the
-    differences of values larger than 1 in magnitude are divided by the
-    Nuke value.
+    different signs, unless nuke_inf_finite and n is infinite and o finite
+    (then 0). If relative, the difference of values larger than 1 in
+    magnitude is divided by |n|.
+    """
+    if math.isnan(n) and math.isnan(o):
+        return 0.
+    if math.isnan(n) or math.isnan(o):
+        return math.inf
+    if math.isinf(n) or math.isinf(o):
+        return 0. if n == o or (nuke_inf_finite and math.isfinite(o)) \
+            else math.inf
+    d = abs(n - o)
+    return d / max(1., abs(n)) if relative else d
+
+
+def compare(case, nuke_results, ofx_results):
+    """Compares the Nuke and openfx-misc renders of a case.
+
+    Each value as difference(), relative in the channels of "relative"
+    (e.g. "g"); with "encloses" (a "rod" case), only by how much each side
+    of the region is inside the reference's (it overrides
+    "nuke_inf_finite": a side of the reference's region that is infinite
+    outwards still fails). A pixel's difference is that of its worst
+    channel.
+
+    With "outliers": N (the bound twin of an expected failure), up to N
+    pixels may be past "tolerance", and each of them must still be within
+    "outlier_tolerance"; an infinite difference (NaN or inf on one side) is
+    never allowed. With "nuke_inf_finite" (a twin too), an infinite Nuke
+    value against a finite openfx-misc one counts as equal.
 
     Returns:
         (max difference, where): the largest absolute difference (relative
-        in the "relative" channels); `where` describes the worst pixel.
+        in the "relative" channels) over the pixels, or, when the outliers
+        are allowed, over the pixels within the tolerance; `where`
+        describes that pixel, and the pixels past the tolerance.
 
     Raises:
-        CaseError: a render is missing, or nothing was compared.
+        CaseError: a render is missing, nothing was compared, "outliers"
+            has no "outlier_tolerance", or it allows every pixel.
     """
-    worst, where = 0., None
     compared = 0
+    nuke_inf_finite = case.get("nuke_inf_finite", False)
+    pixels = []  # (difference, where) of each pixel: its worst channel
     points = case_points(case)
     several = len(nuke_results) > 1
     for key in sorted(nuke_results):
@@ -787,42 +850,155 @@ def compare(case, nuke_results, ofx_results):
                             % (view, frame))
         nuke_values, ofx_values = nuke_results[key], ofx_results[key]
         for i, (x, y) in enumerate(points):
+            pixel, pixel_where = 0., None
             for c in case["channels"]:
                 compared += 1
                 n = nuke_values[i][CHANNEL_INDEX[c]]
                 o = ofx_values[i][CHANNEL_INDEX[c]]
                 if math.isnan(n) and math.isnan(o):
                     continue
-                if math.isnan(n) or math.isnan(o):
-                    d = math.inf
-                elif math.isinf(n) or math.isinf(o):
-                    d = 0. if n == o else math.inf
-                else:
-                    d = abs(n - o)
-                    if c in case.get("relative", ""):
-                        d /= max(1., abs(n))
-                if d > worst or where is None:
-                    worst = max(worst, d)
-                    where = "%sx=%d y=%d %s: Nuke %.6g, openfx-misc %.6g" % (
-                        ("t=%g %s " % (frame, view)) if several else "",
-                        x, y, c, n, o)
+                d = difference(n, o, c in case.get("relative", ""),
+                               nuke_inf_finite)
+                if case.get("encloses") and math.isfinite(d):
+                    # a region that contains the reference's: only the
+                    # sides inside it count (x1, y1 in r, g; x2, y2 in b, a)
+                    d = max(0., (o - n) if c in "rg" else (n - o))
+                if d > pixel or pixel_where is None:
+                    pixel = max(pixel, d)
+                    pixel_where = ("%sx=%d y=%d %s: Nuke %.6g, openfx-misc %.6g"
+                                   % (("t=%g %s " % (frame, view))
+                                      if several else "", x, y, c, n, o))
+            if pixel_where is None:
+                pixel_where = ("%sx=%d y=%d: NaN on both sides"
+                               % (("t=%g %s " % (frame, view))
+                                  if several else "", x, y))
+            pixels.append((pixel, pixel_where))
     if not compared:
         raise CaseError("nothing was compared (no frame, view, pixel or "
                         "channel)")
+    tolerance = case["tolerance"]
+    outliers = case.get("outliers", 0)
+    if outliers and "outlier_tolerance" not in case:
+        raise CaseError('"outliers" needs an "outlier_tolerance"')
+    if outliers >= len(pixels):
+        raise CaseError("%d outliers allow every pixel" % outliers)
+    past = sorted((p for p in pixels if p[0] > tolerance), reverse=True)
+    if (past and len(past) <= outliers
+            and math.isfinite(past[0][0])
+            and past[0][0] <= case["outlier_tolerance"]):
+        worst, where = max(p for p in pixels if p[0] <= tolerance)
+        return worst, where + (" (%d pixels past the tolerance, up to %.3g)"
+                               % (len(past), past[0][0]))
+    worst, where = max(pixels)
+    if past:
+        where += " (%d of %d pixels past the tolerance" % (len(past),
+                                                           len(pixels))
+        if outliers:
+            where += ", %d allowed up to %.3g" % (outliers,
+                                                  case["outlier_tolerance"])
+        where += ")"
     return worst, where
 
 
-def plugin_name(identifier):
-    """The short name of a plug-in, for test ids.
+def distances(case, a_results, b_results):
+    """The largest and the mean absolute difference between two renders.
 
-    It is the last part of the OFX identifier, without "Plugin" and with
-    "CImg" at the end (e.g. Merge, BlurCImg).
+    Over the points and channels of the case, each pixel as difference()
+    (absolute: a case with "relative" is refused).
+
+    Returns:
+        (max difference, mean difference).
+
+    Raises:
+        CaseError: a render is missing, the case has "relative", or nothing
+        was compared.
     """
-    plugin = identifier.split(".")[-1]
-    plugin = re.sub(r"Plugin$", "", plugin)
-    if plugin.startswith("CImg"):
-        plugin = plugin[len("CImg"):] + "CImg"
-    return plugin[0].upper() + plugin[1:]
+    if case.get("relative"):
+        raise CaseError("distances() has no relative channels")
+    total, worst, compared = 0., 0., 0
+    for key in sorted(a_results):
+        if key not in b_results:
+            raise CaseError("no render at frame %g, view %s" % key)
+        for a, b in zip(a_results[key], b_results[key], strict=True):
+            for c in case["channels"]:
+                d = difference(a[CHANNEL_INDEX[c]], b[CHANNEL_INDEX[c]])
+                compared += 1
+                total += d
+                worst = max(worst, d)
+    if not compared:
+        raise CaseError("nothing was compared (no frame, view, pixel or "
+                        "channel)")
+    return worst, total / compared
+
+
+def quality_reference(case):
+    """The case as the reference renders it at the reference sample count.
+
+    case["quality"] gives the reference's knob ("knob") and the sample
+    count ("samples") that stands for the converged result.
+    """
+    quality = case["quality"]
+    node_class, knobs = case["nuke"]
+    knobs = dict(knobs)
+    knobs[quality["knob"]] = quality["samples"]
+    return dict(case, name="%s, at %s %g" % (case["name"], quality["knob"],
+                                              quality["samples"]),
+                nuke=(node_class, knobs))
+
+
+def flat_renders(results, black=False):
+    """Flat images the size of the renders: each channel at its mean, or 0.
+
+    The quality check asserts that these fail it (see run_quality_case()).
+    """
+    flat = {}
+    for key, pixels in results.items():
+        means = ([0.] * 4 if black else
+                 [sum(p[i] for p in pixels) / len(pixels) for i in range(4)])
+        flat[key] = [list(means) for _ in pixels]
+    return flat
+
+
+def run_quality_case(nuke, prefix, case, work):
+    """Renders a case with few samples and measures both sides' error.
+
+    With few samples, a point-sampling blur only approximates its converged
+    result, and how the samples are placed is a choice, not a feature:
+    openfx-misc, at a given sample count, must be at the same distance from
+    the reference's converged render (the reference at
+    case["quality"]["samples"]) as the reference at the same sample count,
+    or closer, in max and in mean (the maintainer's decision, 2026-12-10).
+    This only holds for a knob that changes the density of the samples of
+    the same blur, and only says something where a wrong render would fail
+    it: so the flat images of flat_renders() (each channel at the converged
+    render's mean, and black) are measured too, and the caller asserts that
+    they fail the check; a case where one passes belongs to the equal check.
+
+    Returns:
+        {"ours": (max, mean), "reference": (max, mean),
+         "flat": (max, mean), "black": (max, mean)}: the distances (see
+        distances()) of the openfx-misc render, of the reference's render
+        and of the two flat images to the reference's converged render.
+
+    Raises:
+        CaseError: the case has "ofx_times" or "relative", or a render
+        failed.
+    """
+    if "ofx_times" in case:
+        raise CaseError("a quality case cannot have ofx_times")
+    ofx_results = run_ofx(prefix, case, work)
+    nuke_results = run_nuke(nuke, case, work)
+    converged = run_nuke(nuke, quality_reference(case), work)
+    return {"ours": distances(case, converged, ofx_results),
+            "reference": distances(case, converged, nuke_results),
+            "flat": distances(case, converged, flat_renders(converged)),
+            "black": distances(case, converged,
+                               flat_renders(converged, black=True))}
+
+
+# The short name of a plug-in, for test ids (e.g. Merge, BlurCImg): that of
+# the modules of cases.
+plugin_name = cases.plugin_name
 
 
 def case_id(case):

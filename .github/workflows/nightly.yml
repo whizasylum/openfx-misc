@@ -112,6 +112,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/tools/check-cimg-patches.sh master
 
+  # The plug-in list of README.md (as ci.yml's Ubuntu job), here too because ci.yml skips its builds
+  # for a change to README.md alone (its changes job then runs the same check).
+  # Rolling: no build
+  readme:
+    name: README plug-in list
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check the plug-in list of README.md
+        run: python3 .github/tools/plugin-table.py check-readme .
+
   # The inputs of the build key (the weekly rules, above): NAME=VALUE lines, and whether this run
   # publishes the weekly packages (the NATRON_TESTING condition, for the publish job's "if", which
   # can't read env).
@@ -194,7 +209,7 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - name: Install MacPorts (cached), CMake, GNU sed and libomp
+      - name: Install MacPorts (cached), CMake, Ninja, GNU sed and libomp
         uses: melusina-org/setup-macports@103eded5f10979e927bffcd6d0b86cbbdb2c3bb3 # v1.1.6
         with:
           parameters: .github/parameters/setup-macports.yaml
@@ -215,9 +230,14 @@ jobs:
       - name: Build
         # The bundles are installed in install-<config>/OFX/Plugins.
         run: |
-          cmake -S . -B build ${{ matrix.options }}
-          cmake --build build --parallel "$(getconf _NPROCESSORS_ONLN)"
+          cmake -S . -B build -G Ninja ${{ matrix.options }}
+          cmake --build build -j4
           cmake --install build --prefix "$PWD/install-${{ matrix.config }}"
+      - name: Functional tests (ctest)
+        # the per-pixel formulas that a render can't reach (tests/formulas), built with BUILD_TESTING (ON by default
+        # in Debug builds); a few milliseconds
+        if: contains(matrix.options, '-DBUILD_TESTING=ON') || contains(matrix.options, '-DCMAKE_BUILD_TYPE=Debug')
+        run: ctest --test-dir build -R '^functional_' --output-on-failure --no-tests=error
       - name: Load test
         run: .github/tools/loadtest.sh install-${{ matrix.config }}
       - name: Unload test
@@ -227,7 +247,8 @@ jobs:
       - name: Render test (hostDemo)
         if: matrix.rendertest
         timeout-minutes: 15
-        run: .github/tools/rendertest.sh install-${{ matrix.config }}
+        # (-j: the test cases on every core, their output in order)
+        run: .github/tools/rendertest.sh -j "$(sysctl -n hw.ncpu)" install-${{ matrix.config }}
       - name: Smoke test (hostDemo, all plug-ins)
         if: matrix.rendertest
         timeout-minutes: 15
@@ -271,10 +292,10 @@ jobs:
           - name: separate bundles
             config: separate
             options: -DOFX_CXX_STANDARD=17 -DCMAKE_BUILD_TYPE=Release -DOFX_PLUGIN_BUNDLES=SEPARATE
-            # the plug-ins (identifier and version) of Misc, CImg and Shadertoy in a release build:
-            # no plug-in is lost in the split. The sum of their minimums in smoketest.sh's BUNDLES
-            # (update both when a plug-in is added or removed).
-            plugins: 243
+            # check the number of plug-ins (identifier and version) of Misc, CImg and Shadertoy in a
+            # release build: no plug-in is lost in the split. The expected number is counted in the
+            # sources, as smoketest.sh's BUNDLES (plugin-table.py counts --total).
+            count_plugins: true
     steps:
       - name: Checkout branch
         uses: actions/checkout@v5
@@ -290,24 +311,39 @@ jobs:
         # The bundles are installed in install-<config>/OFX/Plugins.
         run: |
           cmake -S . -B build -G Ninja ${{ matrix.options }}
-          cmake --build build
+          cmake --build build -j4
           cmake --install build --prefix "$PWD/install-${{ matrix.config }}"
+      - name: Functional tests (ctest)
+        # the per-pixel formulas that a render can't reach (tests/formulas), built with BUILD_TESTING (ON by default
+        # in Debug builds); a few milliseconds
+        if: contains(matrix.options, '-DBUILD_TESTING=ON') || contains(matrix.options, '-DCMAKE_BUILD_TYPE=Debug')
+        run: ctest --test-dir build -R '^functional_' --output-on-failure --no-tests=error
       - name: Load test
-        # The install tree. matrix.plugins: the expected number of
-        # plug-ins (ofxload's "<n> binaries, <m> plugins, <e> errors")
+        # The install tree. matrix.count_plugins: check the number of plug-ins (ofxload's
+        # "<n> binaries, <m> plugins, <e> errors") against the sources (plugin-table.py)
         run: |
           .github/tools/loadtest.sh install-${{ matrix.config }} | tee loadtest.log
-          if [ -n "${{ matrix.plugins }}" ]; then
+          if [ "${{ matrix.count_plugins }}" = true ]; then
+            want=$(python3 -I .github/tools/plugin-table.py counts --total)
             n=$(sed -n 's/^[0-9]* binaries, \([0-9]*\) plugins, .*/\1/p' loadtest.log | head -n 1)
-            [ "$n" = "${{ matrix.plugins }}" ] || { echo "::error::$n plug-ins, expected ${{ matrix.plugins }}"; exit 1; }
+            [ "$n" = "$want" ] || { echo "::error::$n plug-ins, expected $want"; exit 1; }
           fi
       - name: Render test (hostDemo)
         if: matrix.rendertest
         # debug (-O0): the same limit as the smoke test (the release render test takes about 8 min)
         timeout-minutes: ${{ matrix.config == 'debug' && 50 || 15 }}
         run: |
-          [ "${{ matrix.config }}" != debug ] || export RENDERTEST_DEBUG=1
-          .github/tools/rendertest.sh install-${{ matrix.config }}
+          # -j: half as many test cases at a time as cores (their output in order), with the OpenMP
+          # plug-ins (CImg) on 2 threads each, as ci.yml; debug (-O0, OpenMP): one at a time, as before,
+          # since each render may take most of RENDERTEST_TIMEOUT
+          jobs=$(( $(nproc) / 2 > 1 ? $(nproc) / 2 : 1 ))
+          if [ "${{ matrix.config }}" = debug ]; then
+            export RENDERTEST_DEBUG=1
+            jobs=1
+          else
+            export OMP_NUM_THREADS=2
+          fi
+          .github/tools/rendertest.sh -j "$jobs" install-${{ matrix.config }}
       - name: Smoke test (hostDemo, all plug-ins)
         if: matrix.rendertest
         # debug (-O0): SMOKETEST_DEBUG=1 for the "debug:" entries, and 600 s per render
@@ -378,8 +414,15 @@ jobs:
         run: |
           set -eo pipefail
           cmake -S . -B build -G Ninja ${{ matrix.options }}
-          cmake --build build
+          cmake --build build -j4
           cmake --install build --prefix "$PWD/install-${{ matrix.config }}"
+      - name: Functional tests (ctest)
+        # the per-pixel formulas that a render can't reach (tests/formulas), built with BUILD_TESTING (ON by default
+        # in Debug builds); a few milliseconds
+        if: contains(matrix.options, '-DBUILD_TESTING=ON') || contains(matrix.options, '-DCMAKE_BUILD_TYPE=Debug')
+        run: |
+          set -eo pipefail
+          ctest --test-dir build -R '^functional_' --output-on-failure --no-tests=error
       - name: Load test
         run: |
           set -eo pipefail
@@ -398,7 +441,9 @@ jobs:
         # and TestOpenGL, hostDemo --gpu=opengl) get a WGL context on Mesa llvmpipe
         # (RENDERTEST_GPU=require: they must run). It includes the CImgConvolve renders (above). A
         # hung render is killed after RENDERTEST_TIMEOUT (taskkill on Windows, #508).
-        # Linux runs it in 5 to 7 minutes; Windows starts processes about three times slower.
+        # Linux runs it in 5 to 7 minutes; Windows starts processes about three times slower, so the
+        # test cases run as many at a time as cores (-j, their output in order; no OpenMP in this
+        # build, so no OMP_NUM_THREADS).
         if: matrix.rendertest == 'full'
         timeout-minutes: 30
         env:
@@ -408,7 +453,7 @@ jobs:
           set -eo pipefail
           mesa="$(cygpath -u "$RUNNER_TEMP")/mesa"
           cp install-${{ matrix.config }}/bin/hostDemo.exe "$mesa/"
-          HOSTDEMO="$mesa/hostDemo.exe" .github/tools/rendertest.sh install-${{ matrix.config }}
+          HOSTDEMO="$mesa/hostDemo.exe" .github/tools/rendertest.sh -j "$(nproc)" install-${{ matrix.config }}
 
   # Windows MSVC: the downloadable weekly Windows builds (#203). They are built with MSVC, since users
   # also run them in third-party hosts. .github/tools/msvc-build.sh (also run by ci.yml for arm64x,
@@ -483,6 +528,7 @@ jobs:
       - name: Build
         # (in Git for Windows' bash, whose sh patches CImg.h); x64: also hostDemo, for the smoke test,
         # and the OSMesa Shadertoy
+        # (msvc-build.sh configures BUILD_TESTING=OFF: no Test bundle and no functional ctests here)
         run: |
           extra=()
           [ "${{ matrix.arch }}" != x64 ] ||

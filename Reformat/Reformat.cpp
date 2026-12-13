@@ -67,16 +67,28 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 //              a tile outside the image reads is 2 pixels wide in x too (the output is unchanged).
 // versions 2.1 and 1.2: a Type or Resize Type value that is not an option (a corrupt project) fails the render with
 //              an error, and the other actions use the defaults of the version (a Format value: PC_Video) (#506)
-#define kPluginVersionMajor 2 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
-#define kPluginVersionMinor 2 // Increment this when you have fixed a bug or made it faster.
-// 2.2: Downscale Filtering also lists Feline and Rows (Rows: as Nuke's Reformat, for the projects that come from it).
+#define kPluginVersionMajor 3 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
+#define kPluginVersionMinor 0 // Increment this when you have fixed a bug or made it faster.
+#define kPluginVersionMinorV2 1 // the minor version of the obsolete version 2
+#define kPluginVersionMinorV1 2 // the minor version of the obsolete version 1
+// 3.0: Downscale Filtering defaults to Exact (described below); everything else listed for 2.1 is in 3.0 too.
+//      Version 2 (2.1, obsolete) keeps the defaults of Natron 2.5.0, so that its projects render as before (the
+//      parameter did not exist then, and a host restores only the non-default values of a saved project):
+//      Downscale Filtering defaults to Supersampling.
 // 2.1 and 1.2: the Lanczos4, Lanczos6 and Sinc4 filters (appended options) and
-//      the Downscale Filtering choice (after the filter parameters): Off (the supersampling) and Exact
+//      the Downscale Filtering choice (after the filter parameters): Supersampling and Exact
 //      (issue #270, issue #493, SupportExt#280, SupportExt#312, SupportExt#332). Its transform is always
 //      axis-aligned, so Exact is exact.
-//      Exact is the default in version 2 (a fix for aliasing: scaling down filters the image), so its
-//      output changes where it scales down. It is Off by default in version 1 (obsolete), whose output is
-//      unchanged.
+//      Exact is the default in version 3 (a fix for aliasing: scaling down filters the image), so its
+//      output changes where it scales down. It is Supersampling by default in versions 2 and 1 (obsolete),
+//      whose output is unchanged.
+// 2.1 and 1.2: with Black Outside, where the image is scaled down, Downscale Filtering Supersampling and
+//      Exact fade its edges (the output pixels just outside the source keep their footprint; the outer half of
+//      each edge was lost) and the region of definition grows by the filter's reach (SupportExt#387).
+// 3.0, 2.1 and 1.2: with the Box filter, when the host concatenates an upstream perspective (Preserve BBox
+//      lets it), each output pixel integrates the source over the box of its four corners projected into the
+//      source, not over its footprint linearized at its centre, so a tiled render equals the whole render
+//      (SupportExt#397). Renders that are not concatenated with a perspective are unchanged.
 
 #define kParamUseRoD "useRoD"
 #define kParamUseRoDLabel "Use Source RoD"
@@ -371,12 +383,8 @@ ReformatPlugin::getResize(double time) const
 void
 ReformatPlugin::render(const RenderArguments &args)
 {
-    const char *error = !getType() ? "Unknown type" : !getResize(args.time) ? "Unknown resize type" : nullptr;
-    if (error) {
-        setPersistentMessage(Message::eMessageError, "", error);
-        throwSuiteStatusException(kOfxStatFailed);
-    }
-    clearPersistentMessage(); // the error above, if a previous render posted it
+    ofxsRenderFailsUnless(*this, getType().has_value(), "Unknown type");
+    ofxsRenderFailsUnless(*this, getResize(args.time).has_value(), "Unknown resize type");
     Transform3x3Plugin::render(args);
 }
 
@@ -645,8 +653,9 @@ ReformatPlugin::getBoxValues(const double time, int *w, int *h, double *par, boo
         } else {
             // a value that is not an option (a corrupt project, a buggy host) is the default format: casting it
             // would be undefined, and it left the size and PAR unset (#506)
-            EParamFormat format = ofxsChoiceToEnum(_format->getValue(), (EParamFormat)(eParamFormatCount - 1)).value_or(kParamFormatDefault);
-            getFormatResolution(format, w, h, par);
+            if ( !getFormatResolution(_format->getValue(), w, h, par) ) {
+                getFormatResolution(kParamFormatDefault, w, h, par);
+            }
             assert(*par != -1);
         }
         *boxFixed = true;
@@ -832,7 +841,7 @@ template<unsigned int majorVersion>
 void
 ReformatPluginFactory<majorVersion>::describe(ImageEffectDescriptor &desc)
 {
-    desc.setIsObsolete(majorVersion <= 1);
+    desc.setIsObsolete(majorVersion < kPluginVersionMajor);
     // basic labels
     desc.setLabel(kPluginName);
     desc.setPluginGrouping(kPluginGrouping);
@@ -1143,12 +1152,10 @@ ReformatPluginFactory<majorVersion>::describeInContext(ImageEffectDescriptor &de
     // filter, clamp, black outside, then Preserve BBox (the order of Foundry's Reformat panel)
     ofxsFilterDescribeParamsInterpolate2D(desc, page, /*blackOutsideDefault*/ false, eFilterSetSinc);
 
-    // after the filter parameters (issue #270): Exact in version 2, Off (the supersampling) in version 1;
-    // the transform is axis-aligned, where Exact is exact (issue #493); Rows is there for the projects that come
-    // from Nuke, whose Reformat reads its filters from a table as its Transform does (and Feline with it:
-    // the options are in the order of FilterDownscaleEnum)
-    ofxsFilterDescribeParamDownscale(desc, page, (majorVersion >= 2) ? eFilterDownscaleExact : eFilterDownscaleOff,
-                                     eFilterDownscaleSetAll);
+    // after the filter parameters (issue #270): Exact in version 3, Supersampling in versions 2 and 1 (as 2.5.0
+    // rendered); Supersampling and Exact only (issue #493): the transform is axis-aligned, where Exact is exact
+    ofxsFilterDescribeParamDownscale(desc, page, (majorVersion >= 3) ? eFilterDownscaleExact : eFilterDownscaleSupersampling,
+                                     eFilterDownscaleSetSupersamplingExact);
 
     // Preserve bounding box
     {
@@ -1174,7 +1181,9 @@ ReformatPluginFactory<majorVersion>::createInstance(OfxImageEffectHandle handle,
 
 static ReformatPluginFactory<kPluginVersionMajor> p(kPluginIdentifier, kPluginVersionMinor);
 mRegisterPluginFactoryInstance(p)
-static ReformatPluginFactory<1> p_old(kPluginIdentifier, 2); // 1.2: see the history at the top
+static ReformatPluginFactory<2> p_v2(kPluginIdentifier, kPluginVersionMinorV2); // 2.1: see the history at the top
+mRegisterPluginFactoryInstance(p_v2)
+static ReformatPluginFactory<1> p_old(kPluginIdentifier, kPluginVersionMinorV1); // 1.2: see the history at the top
 mRegisterPluginFactoryInstance(p_old)
 
 OFXS_NAMESPACE_ANONYMOUS_EXIT

@@ -60,6 +60,7 @@
 
 #include "ofxsOGLTextRenderer.h"
 #include "ofxsCoords.h"
+#include "ofxsRGBAProcessing.h" // ofxsPremultDescribeParamChanged
 #include "ofxsTransform3x3.h"
 #include "ofxsThreadSuite.h"
 #include "ofxsOGLHiDPI.h"
@@ -109,14 +110,24 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
     "point to the selection or remove it, and drag any selected point to move " \
     "all the selected points together. Escape clears the selection, or cancels " \
     "a drag in progress.\n" \
-    "In Natron versions with the fixed selection rectangle " \
-    "(NatronGitHub/Natron#1196), the viewer selection rectangle also selects the " \
+    "In Natron 2.6 and later, the viewer selection rectangle also selects the " \
     "points of the CornerPin whose overlay is shown (shift+drag adds them to the " \
     "selection), and a click on empty space clears the selection (also when the " \
-    "overlay of another node is shown). In other Natron versions and in other " \
+    "overlay of another node is shown). In earlier Natron versions and in other " \
     "hosts, only click, shift-click and Escape select points.\n" \
     "\n" \
-    "This plugin concatenates transforms, except with Extend Edges checked."
+    "In version 2, Clamp sets the negative output values to 0 and keeps the values above 0 (see its hint for " \
+    "Downscale Filtering Rows), and Deringing limits the ringing of the sharp filters to the range of the nearby " \
+    "source values; in version 1, Clamp limits the output to the range of the nearby source values.\n" \
+    "\n" \
+    "This plugin concatenates transforms. On a host that concatenates transforms without their edge handling, Extend Edges is lost where this plugin is concatenated."
+
+#define kPluginMaskedDescription \
+    "\n" \
+    "\n" \
+    "In version 2, the transformed image is weighted by the mask times Mix, clamped to [0, 1]: a mask above 1 or " \
+    "below 0 counts as 1 or 0 at Mix 1, and a Mix above 1 multiplies the mask. Version 1 weights it by the mask " \
+    "times Mix clamped to [0, 1], without clamping the product."
 
 #define kPluginIdentifier "net.sf.openfx.CornerPinPlugin"
 #define kPluginMaskedIdentifier "net.sf.openfx.CornerPinMaskedPlugin"
@@ -146,25 +157,48 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 // #271, in the current minor versions: a Fringe checkbox on the mask of CornerPinMasked (off by default) applies the
 //      effect only at the edge of the mask
 #define kPluginVersionMajor 2 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
-#define kPluginVersionMinor 1 // Increment this when you have fixed a bug or made it faster.
+#define kPluginVersionMinor 2 // Increment this when you have fixed a bug or made it faster.
+#define kPluginVersionMajorClamp 2 // the first major of CornerPin and CornerPinMasked with the new Clamp, Deringing and mask weight
+// 2.2 (CornerPinMasked): where a mask is applied, the transformed image is weighted by the mask times Mix, clamped to
+//      [0, 1], at every Mix, as in TransformMasked 2 (#573, #671, SupportExt#369): a mask above 1 or below 0 no
+//      longer extrapolates the transform, and a Mix above 1 multiplies the mask. Without a mask, Mix is clamped to
+//      [0, 1], as in version 1. Version 1 keeps the weights of Natron 2.5.0: the mask, unclamped, times Mix clamped
+//      to [0, 1].
+// 2.2: Clamp sets the negative output values to 0 and keeps the values above 0, the overshoot of the sharp filters
+//      above 1 included, and the Deringing checkbox (after Clamp, off by default) limits that ringing to the range of
+//      the nearby source values, one filtering pass at a time, as in Transform 2 (#571, SupportExt#371, Natron#2865).
+//      At the identity, the source passes through, whatever the filter (Clamp still sets its negative values to 0).
+//      Version 1 keeps the Clamp of Natron 2.5.0, to the range of the nearby source values, and has no Deringing.
 // 2.1: overlay point selection, host selection rectangle param (Natron);
 //      a transform matrix whose inverse overflows (huge entries, e.g. a concatenated source transform) is reported as not invertible (SupportExt #229)
 // 1.1 and 2.1: new "Set to input format" button (appended), which copies the
 //      input format into the "from" points (issue #270); "Set to input rod" is unchanged.
 // 1.1 and 2.1: the Lanczos4, Lanczos6 and Sinc4 filters (appended options) and the
-//      Downscale Filtering choice (after Black Outside): Off (the supersampling), Exact, Feline and Rows
+//      Downscale Filtering choice (after Black Outside): Supersampling, Exact, Feline, Rows and None
 //      (issue #270, SupportExt#280, SupportExt#332, SupportExt#349).
 //      Exact is the default in version 2 (a fix for aliasing: scaling down filters the image; it is exact for
 //      scales and for rotations with a uniform scale, and slightly soft for shears, anisotropic scales after a
 //      rotation and perspectives, which Feline filters along the directions they stretch and shrink the image,
-//      SupportExt#292), so its output changes where it scales down. It is Off by default in version 1
+//      SupportExt#292), so its output changes where it scales down. It is Supersampling by default in version 1
 //      (obsolete), whose output is unchanged.
 // 2.1 (version 2 is not released yet, so this is fixed in place; version 1 is unchanged): with two pins
 //      enabled, the transform is a similarity of the pixel grid, not of canonical coordinates (they
 //      differ when the pixel aspect ratio is not 1) (issue #270).
 // 2.1: the Extend Edges checkbox (after Downscale Filtering, off by default, so projects render as before; not in
 //      version 1): with Black Outside off, the region of definition also covers the source's, filled by repeating
-//      the edge pixels, and the transform is then not concatenated (issue #534, SupportExt#346).
+//      the edge pixels (issue #534, SupportExt#346). The transform is concatenated with its edge handling on a
+//      host that folds it, Natron#2518 (#539, SupportExt#356); a concatenated Extend Edges is lost on other hosts.
+//      Extend Edges renders as Black Outside off does, over the wider region: the filters clamp their taps to
+//      the source's edge, so beyond each edge its edge pixels repeat and beyond each corner a wedge takes the
+//      corner pixel's colour (SupportExt#380).
+// 2.1 and 1.1: with Black Outside, where the image is scaled down, Downscale Filtering Supersampling, Exact
+//      and Feline fade its edges (the output pixels just outside the source keep their footprint; the outer
+//      half of each edge was lost) and the region of definition grows by the filter's reach
+//      (SupportExt#387).
+// 2.1 and 1.1: with the Box filter under a perspective, each output pixel integrates the source over the box of
+//      its four corners projected into the source, not over its footprint linearized at its centre, so a tiled
+//      render equals the whole render, also when the host concatenates an upstream perspective (SupportExt#397).
+//      Affine pins render as before.
 
 #define POINT_SIZE 5
 // Pick tolerance in screen pixels, through kOfxInteractPropPixelScale. As in RectangleInteract and
@@ -279,6 +313,13 @@ public:
 #ifdef OFX_EXTENSIONS_NATRON
             _overlaySelectedOnRectangleStart[i] = false;
 #endif
+        }
+        if (masked) {
+            // CornerPinMasked: version 2 weights the transformed image by the mask times Mix, clamped to [0, 1], at
+            // every Mix, as TransformMasked 2 (#573, #671); version 1 keeps the weights of Natron 2.5.0 (the raw
+            // mask times Mix, Mix clamped to [0, 1])
+            setMaskClamp( ofxsMaskClampFromMajor(majorVersion, kPluginVersionMajorClamp) );
+            setMixClamp( (majorVersion >= kPluginVersionMajorClamp) ? MixClampEnum::eMixClampWeight : MixClampEnum::eMixClamp );
         }
         // NON-GENERIC
         for (int i = 0; i < 4; ++i) {
@@ -1791,6 +1832,24 @@ CornerPinPluginDescribeInContextAppended(ImageEffectDescriptor &desc,
     }
 }
 
+// The filtering options of CornerPin and CornerPinMasked: in version 2, Downscale Filtering Exact by default, Extend
+// Edges (issues #270, #534), and Clamp and Deringing as in Transform 2 (#571); version 1 keeps the defaults and the
+// Clamp of Natron 2.5.0
+static
+Transform3x3DescribeOptions
+CornerPinPluginDescribeOptions(unsigned int majorVersion,
+                               bool maskFringe)
+{
+    Transform3x3DescribeOptions options;
+    options.filtering = eTransform3x3FilteringSincPrefilter;
+    options.downscaleDefault = (majorVersion >= 2) ? eFilterDownscaleExact : eFilterDownscaleSupersampling;
+    options.maskFringe = maskFringe;
+    options.extendEdges = majorVersion >= 2;
+    options.filterClamp = ofxsFilterClampFromMajor(majorVersion, kPluginVersionMajorClamp);
+
+    return options;
+}
+
 mDeclarePluginFactoryVersioned(CornerPinPluginFactory, {ofxsThreadSuiteCheck();}, {});
 template<unsigned int majorVersion>
 void
@@ -1819,17 +1878,10 @@ CornerPinPluginFactory<majorVersion>::describeInContext(ImageEffectDescriptor &d
 
     CornerPinPluginDescribeInContext(desc, context, page);
 
-    Transform3x3DescribeInContextEnd(desc, context, page, false, Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur, eTransform3x3FilteringSincPrefilter, (majorVersion >= 2) ? eFilterDownscaleExact : eFilterDownscaleOff, /*maskFringe=*/ false, /*extendEdges=*/ majorVersion >= 2); // Exact and Extend Edges in version 2 (issues #270, #534)
+    Transform3x3DescribeInContextEnd(desc, context, page, false, Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur, CornerPinPluginDescribeOptions(majorVersion, /*maskFringe=*/ false));
 
     // srcClipChanged
-    {
-        BooleanParamDescriptor* param = desc.defineBooleanParam(kParamSrcClipChanged);
-        param->setDefault(false);
-        param->setIsSecretAndDisabled(true);
-        param->setAnimates(false);
-        param->setEvaluateOnChange(false);
-        page->addChild(*param);
-    }
+    ofxsPremultDescribeParamChanged(desc, kParamSrcClipChanged, page);
 
     CornerPinPluginDescribeInContextAppended(desc, page);
 }
@@ -1850,7 +1902,7 @@ CornerPinMaskedPluginFactory<majorVersion>::describe(ImageEffectDescriptor &desc
     // basic labels
     desc.setLabel(kPluginMaskedName);
     desc.setPluginGrouping(kPluginGrouping);
-    desc.setPluginDescription(kPluginDescription);
+    desc.setPluginDescription(kPluginDescription kPluginMaskedDescription);
 
     Transform3x3Describe(desc, true);
     if (majorVersion < kPluginVersionMajor) {
@@ -1870,17 +1922,10 @@ CornerPinMaskedPluginFactory<majorVersion>::describeInContext(ImageEffectDescrip
 
     CornerPinPluginDescribeInContext(desc, context, page);
 
-    Transform3x3DescribeInContextEnd(desc, context, page, true, Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur, eTransform3x3FilteringSincPrefilter, (majorVersion >= 2) ? eFilterDownscaleExact : eFilterDownscaleOff, /*maskFringe=*/ true, /*extendEdges=*/ majorVersion >= 2); // Exact and Extend Edges in version 2 (issues #270, #534)
+    Transform3x3DescribeInContextEnd(desc, context, page, true, Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur, CornerPinPluginDescribeOptions(majorVersion, /*maskFringe=*/ true));
 
     // srcClipChanged
-    {
-        BooleanParamDescriptor* param = desc.defineBooleanParam(kParamSrcClipChanged);
-        param->setDefault(false);
-        param->setIsSecretAndDisabled(true);
-        param->setAnimates(false);
-        param->setEvaluateOnChange(false);
-        page->addChild(*param);
-    }
+    ofxsPremultDescribeParamChanged(desc, kParamSrcClipChanged, page);
 
     CornerPinPluginDescribeInContextAppended(desc, page);
 }

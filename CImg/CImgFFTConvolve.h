@@ -27,6 +27,9 @@
 #ifndef Misc_CImgFFTConvolve_h
 #define Misc_CImgFFTConvolve_h
 
+#include <algorithm> // max
+#include <cfloat> // FLT_MAX, DBL_MAX
+#include <cmath> // abs
 #include <vector>
 
 #include "CImgFilter.h" // CImg.h, cimgpix_t
@@ -215,6 +218,16 @@ cimgFFTSize(unsigned int n)
 // (mx, my) is the offset of the first kernel pixel w.r.t. the kernel origin (the pixel that does
 // not shift the image). Pixels outside of img are zero: the FFT is computed on the zero-padded
 // image (see cimgFFTSize()), which gives the exact linear convolution.
+// A non-finite pixel (NaN or +-inf) only reaches the output pixels whose kernel weight for it is
+// not zero, as with a direct convolution: the FFT would spread it over the whole image, since
+// every output pixel is a sum over all the frequencies. So would a finite pixel large enough for a
+// frequency to overflow the float range (two pixels at FLT_MAX make the mean frequency inf). The
+// two channels of a pair are the real and imaginary parts of one complex FFT, so a frequency is at
+// most the sum of the absolute values of both channels, and its product by the kernel's that sum
+// times the sum of the |kernel| weights: every pixel above FLT_MAX / (2 * FFT area * max(1, sum
+// of the |kernel| weights)) is left out. These pixels are zero in the FFT, and their products by
+// the kernel are then added over their footprints, which costs a kernel area per pixel. Without
+// them, the result is the plain FFT one.
 // Returns false if the effect was aborted (img is then partially processed).
 static inline bool
 cimgConvolveFFT(cimg_library::CImg<cimgpix_t>& img,
@@ -248,6 +261,22 @@ cimgConvolveFFT(cimg_library::CImg<cimgpix_t>& img,
     // since the kernel is real, the convolution of a complex signal is the complex combination
     // of the convolutions of its real and imaginary parts)
     cimg_library::CImg<cimgpix_t> sre, sim;
+    // the pixels of the two channels that the FFT can't take (see above), at (x, y): v0, v1 is the
+    // value of each channel there if the FFT can't take it, else 0
+    struct Unsafe
+    {
+        int x, y;
+        cimgpix_t v0, v1;
+    };
+    std::vector<Unsafe> unsafe;
+    double kernelSum = 0.; // the sum of the |kernel| weights, as used
+    cimg_for(kernel, p, cimgpix_t) {
+        kernelSum += std::abs(*p * (cimgpix_t)scale);
+    }
+    // a kernel that is not finite makes every frequency non-finite anyway: only leave out the
+    // non-finite pixels then
+    const double bound = (kernelSum <= DBL_MAX) ? FLT_MAX / ( 2. * fw * fh * (std::max)(1., kernelSum) ) : FLT_MAX;
+    const auto fftSafe = [bound](cimgpix_t v) { return std::abs( (double)v ) <= bound; };
     for (std::size_t i = 0; i < chans.size(); i += 2) {
         const int c0 = chans[i];
         const int c1 = (i + 1 < chans.size()) ? chans[i + 1] : -1;
@@ -256,6 +285,18 @@ cimgConvolveFFT(cimg_library::CImg<cimgpix_t>& img,
         sre.draw_image( 0, 0, img.get_shared_channel(c0) );
         if (c1 >= 0) {
             sim.draw_image( 0, 0, img.get_shared_channel(c1) );
+        }
+        unsafe.clear();
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const cimgpix_t v0 = sre(x, y);
+                const cimgpix_t v1 = sim(x, y);
+                if ( !fftSafe(v0) || !fftSafe(v1) ) {
+                    unsafe.push_back( { x, y, fftSafe(v0) ? 0 : v0, fftSafe(v1) ? 0 : v1 } );
+                    sre(x, y) = fftSafe(v0) ? v0 : 0;
+                    sim(x, y) = fftSafe(v1) ? v1 : 0;
+                }
+            }
         }
         cimg_library::CImg<cimgpix_t>::FFT(sre, sim, false);
         if ( effect.abort() ) {
@@ -295,6 +336,32 @@ cimgConvolveFFT(cimg_library::CImg<cimgpix_t>& img,
                     d0[x] = 0;
                     if (d1) {
                         d1[x] = 0;
+                    }
+                }
+            }
+        }
+        // the pixels that the FFT left out, over their footprint: the image pixels x = p.x + mx + kx
+        for (std::size_t n = 0; n < unsafe.size(); ++n) {
+            if ( (n % 256 == 0) && effect.abort() ) {
+                return false;
+            }
+            const Unsafe& p = unsafe[n];
+            for (int ky = 0; ky < kh; ++ky) {
+                const int y = p.y + my + ky;
+                if ( (y < 0) || (y >= h) ) {
+                    continue;
+                }
+                for (int kx = 0; kx < kw; ++kx) {
+                    const int x = p.x + mx + kx;
+                    const cimgpix_t k = kernel(kx, ky) * (cimgpix_t)scale;
+                    if ( (x < 0) || (x >= w) || (k == 0) ) {
+                        continue;
+                    }
+                    if (p.v0 != 0) {
+                        img(x, y, 0, c0) += k * p.v0;
+                    }
+                    if ( (c1 >= 0) && (p.v1 != 0) ) {
+                        img(x, y, 0, c1) += k * p.v1;
                     }
                 }
             }

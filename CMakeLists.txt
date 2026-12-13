@@ -19,8 +19,8 @@
 # The build of the openfx-misc bundles (CMake is the only build system):
 # - Misc.ofx.bundle, CImg.ofx.bundle (BUILD_CIMG_PLUGINS) and Shadertoy.ofx.bundle
 #   (BUILD_SHADERTOY);
-# - by default in Debug builds only: Test.ofx.bundle (BUILD_TESTING) and DebugProxy.ofx.bundle
-#   (BUILD_DEBUGPROXY);
+# - by default in Debug builds only: Test.ofx.bundle and the functional ctests (BUILD_TESTING), and
+#   DebugProxy.ofx.bundle (BUILD_DEBUGPROXY);
 # assembled in <build>/Plugins and installed by "cmake --install" into
 # ${CMAKE_INSTALL_PREFIX}/OFX/Plugins (openfx's PLUGIN_INSTALLDIR): use --prefix /usr (Linux) or
 # /Library (macOS) for the standard OpenFX plug-in directories.
@@ -53,7 +53,8 @@
 #   -DFFT=pocketfft|pow2|fftw3: the FFT of the CImg plugins: pocketfft
 #      (default: header-only, downloaded), pow2 (CImg's own FFT, images padded to a power of two:
 #      slower), or fftw3 (opt-in, GPL only: FFTW >= 3.3.5, found with pkg-config)
-#   -DBUILD_TESTING=ON|OFF, -DBUILD_DEBUGPROXY=ON|OFF (default: ON in Debug builds)
+#   -DBUILD_TESTING=ON|OFF (the Test bundle and the functional ctests, tests/formulas),
+#   -DBUILD_DEBUGPROXY=ON|OFF (default: ON in Debug builds)
 #   -DBUILD_TEMPLATES=ON (default OFF): the Templates bundle, the model plug-ins of Templates/
 #      (developers and CI only: it checks that they still compile; not for installation)
 #   -DUSE_OSMESA=ON: Shadertoy CPU rendering with a mangled
@@ -159,7 +160,7 @@ if(_build_type STREQUAL "DEBUG")
 else()
   set(_debug_build OFF)
 endif()
-option(BUILD_TESTING "Build the Test bundle (host tests, for developers)" ${_debug_build})
+option(BUILD_TESTING "Build the Test bundle (host tests, for developers) and the functional ctests" ${_debug_build})
 option(BUILD_DEBUGPROXY "Build the DebugProxy bundle (wraps the plugin given by OFX_DEBUGPROXY_BINARY)" ${_debug_build})
 option(BUILD_TEMPLATES "Build the Templates bundle (the model plug-ins of Templates/, so that they keep compiling)" OFF)
 option(USE_OSMESA "Shadertoy: CPU rendering with OSMesa (OSMESA_PATH) and LLVM (LLVM_PATH)" OFF)
@@ -617,6 +618,20 @@ if(BUILD_TESTING)
   target_link_libraries(Test PRIVATE OpenGL::GL ${CMAKE_DL_LIBS}) # dl: eglGetCurrentContext lookup (TestOpenGL)
   target_include_directories(Test PRIVATE ${OFXMISC_GLEXT_INCLUDE_DIR}) # MSVC: GL/glext.h
   ofx_deploy_bundle(Test)
+endif()
+
+########################################################################
+# functional_infinite_limits (ctest, BUILD_TESTING): tests/formulas/functional/infinite_limits.cpp checks the
+# per-pixel formulas of Merge 3, Rectangle and Radial, and Roto on infinite inputs, which a render can't give
+# them (hostDemo reads only finite images). ctest --test-dir build -R functional_
+########################################################################
+if(BUILD_TESTING)
+  enable_testing()
+  add_executable(functional_infinite_limits tests/formulas/functional/infinite_limits.cpp)
+  set_target_properties(functional_infinite_limits PROPERTIES CXX_STANDARD ${OFX_CXX_STANDARD} CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+  target_include_directories(functional_infinite_limits PRIVATE ${OFXMISC_SUPPORTEXT_DIR})
+  target_link_libraries(functional_infinite_limits PRIVATE openfx::Support)
+  add_test(NAME functional_infinite_limits COMMAND functional_infinite_limits)
 endif()
 
 ########################################################################

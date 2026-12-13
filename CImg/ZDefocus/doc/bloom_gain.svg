@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360" font-family="Helvetica, Arial, sans-serif" font-size="12">
+<rect width="640" height="360" fill="#ffffff"/>
+<text x="64" y="22" font-size="14" fill="#191919">Bloom boost of a highlight (Maximum Size 10, Bloom Gain 4)</text>
+<line x1="64" x2="616" y1="308.0" y2="308.0" stroke="#e6e6e6"/>
+<text x="58" y="312.0" text-anchor="end" fill="#666666">1</text>
+<line x1="64" x2="616" y1="218.7" y2="218.7" stroke="#e6e6e6"/>
+<text x="58" y="222.7" text-anchor="end" fill="#666666">2</text>
+<line x1="64" x2="616" y1="129.3" y2="129.3" stroke="#e6e6e6"/>
+<text x="58" y="133.3" text-anchor="end" fill="#666666">3</text>
+<line x1="64" x2="616" y1="40.0" y2="40.0" stroke="#e6e6e6"/>
+<text x="58" y="44.0" text-anchor="end" fill="#666666">4</text>
+<text x="64.0" y="326" text-anchor="middle" fill="#666666">0</text>
+<text x="119.2" y="326" text-anchor="middle" fill="#666666">1</text>
+<text x="174.4" y="326" text-anchor="middle" fill="#666666">2</text>
+<text x="229.6" y="326" text-anchor="middle" fill="#666666">3</text>
+<text x="284.8" y="326" text-anchor="middle" fill="#666666">4</text>
+<text x="340.0" y="326" text-anchor="middle" fill="#666666">5</text>
+<text x="395.2" y="326" text-anchor="middle" fill="#666666">6</text>
+<text x="450.4" y="326" text-anchor="middle" fill="#666666">7</text>
+<text x="505.6" y="326" text-anchor="middle" fill="#666666">8</text>
+<text x="560.8" y="326" text-anchor="middle" fill="#666666">9</text>
+<text x="616.0" y="326" text-anchor="middle" fill="#666666">10</text>
+<line x1="64" x2="616" y1="308.0" y2="308.0" stroke="#666666"/>
+<text x="340" y="348" text-anchor="middle" fill="#666666">blur radius of the pixel (canonical pixels)</text>
+<text transform="translate(16 174) rotate(-90)" text-anchor="middle" fill="#666666">boost</text>
+<polyline points="64.28,308.00 88.01,308.00 88.01,294.88 89.67,294.88 89.67,293.46 93.53,293.46 93.53,290.70 99.88,290.70 99.88,286.61 108.99,286.61 108.99,281.19 120.30,281.19 120.30,274.43 134.38,274.43 134.38,266.34 150.94,266.34 150.94,256.92 169.98,256.92 169.98,246.16 191.51,246.16 191.51,234.07 215.52,234.07 215.52,220.64 242.02,220.64 242.02,205.89 271.00,205.89 271.00,189.80 302.74,189.80 302.74,172.37 336.69,172.37 336.69,153.62 373.40,153.62 373.40,133.53 412.59,133.53 412.59,112.10 454.26,112.10 454.26,89.35 498.42,89.35 498.42,65.26 545.07,65.26 545.07,40.00 616.00,40.00" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round"/>
+<text x="152.3" y="297.3" text-anchor="start" fill="#666666">level 0: not blurred, no boost</text>
+</svg>

@@ -1,0 +1,149 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="636" height="390" viewBox="0 0 636 390" font-family="sans-serif" font-size="12">
+<rect width="100%" height="100%" fill="white"/>
+<text x="10" y="18" font-weight="bold">(a) a moving object over a still background</text>
+<text x="10" y="34">Source</text>
+<line x1="10" y1="100" x2="298" y2="100" stroke="#999"/>
+<rect x="10" y="92.5" width="18" height="7.5" fill="#4a7" stroke="white"/>
+<rect x="28" y="92.5" width="18" height="7.5" fill="#4a7" stroke="white"/>
+<rect x="46" y="92.5" width="18" height="7.5" fill="#4a7" stroke="white"/>
+<rect x="64" y="92.5" width="18" height="7.5" fill="#4a7" stroke="white"/>
+<rect x="82" y="62.5" width="18" height="37.5" fill="#4a7" stroke="white"/>
+<rect x="100" y="62.5" width="18" height="37.5" fill="#4a7" stroke="white"/>
+<rect x="118" y="62.5" width="18" height="37.5" fill="#4a7" stroke="white"/>
+<rect x="136" y="62.5" width="18" height="37.5" fill="#4a7" stroke="white"/>
+<rect x="154" y="92.5" width="18" height="7.5" fill="#4a7" stroke="white"/>
+<rect x="172" y="92.5" width="18" height="7.5" fill="#4a7" stroke="white"/>
+<rect x="190" y="92.5" width="18" height="7.5" fill="#4a7" stroke="white"/>
+<rect x="208" y="92.5" width="18" height="7.5" fill="#4a7" stroke="white"/>
+<rect x="226" y="92.5" width="18" height="7.5" fill="#4a7" stroke="white"/>
+<rect x="244" y="92.5" width="18" height="7.5" fill="#4a7" stroke="white"/>
+<rect x="262" y="92.5" width="18" height="7.5" fill="#4a7" stroke="white"/>
+<rect x="280" y="92.5" width="18" height="7.5" fill="#4a7" stroke="white"/>
+<text x="10" y="124">weight received</text>
+<line x1="10" y1="190" x2="298" y2="190" stroke="#999"/>
+<rect x="10" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<rect x="28" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<rect x="46" y="147.8" width="18" height="42.2" fill="#888" stroke="white"/>
+<rect x="64" y="138.4" width="18" height="51.6" fill="#888" stroke="white"/>
+<rect x="82" y="166.6" width="18" height="23.4" fill="#888" stroke="white"/>
+<rect x="100" y="157.2" width="18" height="32.8" fill="#888" stroke="white"/>
+<rect x="118" y="157.2" width="18" height="32.8" fill="#888" stroke="white"/>
+<rect x="136" y="166.6" width="18" height="23.4" fill="#888" stroke="white"/>
+<rect x="154" y="138.4" width="18" height="51.6" fill="#888" stroke="white"/>
+<rect x="172" y="147.8" width="18" height="42.2" fill="#888" stroke="white"/>
+<rect x="190" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<rect x="208" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<rect x="226" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<rect x="244" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<rect x="262" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<rect x="280" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<text x="10" y="214">Normalize on</text>
+<line x1="10" y1="280" x2="298" y2="280" stroke="#999"/>
+<rect x="10" y="272.5" width="18" height="7.5" fill="#47c" stroke="white"/>
+<rect x="28" y="272.5" width="18" height="7.5" fill="#47c" stroke="white"/>
+<rect x="46" y="269.2" width="18" height="10.8" fill="#47c" stroke="white"/>
+<rect x="64" y="264.3" width="18" height="15.7" fill="#47c" stroke="white"/>
+<rect x="82" y="242.5" width="18" height="37.5" fill="#47c" stroke="white"/>
+<rect x="100" y="242.5" width="18" height="37.5" fill="#47c" stroke="white"/>
+<rect x="118" y="242.5" width="18" height="37.5" fill="#47c" stroke="white"/>
+<rect x="136" y="242.5" width="18" height="37.5" fill="#47c" stroke="white"/>
+<rect x="154" y="264.3" width="18" height="15.7" fill="#47c" stroke="white"/>
+<rect x="172" y="269.2" width="18" height="10.8" fill="#47c" stroke="white"/>
+<rect x="190" y="272.5" width="18" height="7.5" fill="#47c" stroke="white"/>
+<rect x="208" y="272.5" width="18" height="7.5" fill="#47c" stroke="white"/>
+<rect x="226" y="272.5" width="18" height="7.5" fill="#47c" stroke="white"/>
+<rect x="244" y="272.5" width="18" height="7.5" fill="#47c" stroke="white"/>
+<rect x="262" y="272.5" width="18" height="7.5" fill="#47c" stroke="white"/>
+<rect x="280" y="272.5" width="18" height="7.5" fill="#47c" stroke="white"/>
+<text x="10" y="304">Normalize off</text>
+<line x1="10" y1="370" x2="298" y2="370" stroke="#999"/>
+<rect x="10" y="362.5" width="18" height="7.5" fill="#c74" stroke="white"/>
+<rect x="28" y="362.5" width="18" height="7.5" fill="#c74" stroke="white"/>
+<rect x="46" y="357.8" width="18" height="12.2" fill="#c74" stroke="white"/>
+<rect x="64" y="348.4" width="18" height="21.6" fill="#c74" stroke="white"/>
+<rect x="82" y="346.6" width="18" height="23.4" fill="#c74" stroke="white"/>
+<rect x="100" y="337.2" width="18" height="32.8" fill="#c74" stroke="white"/>
+<rect x="118" y="337.2" width="18" height="32.8" fill="#c74" stroke="white"/>
+<rect x="136" y="346.6" width="18" height="23.4" fill="#c74" stroke="white"/>
+<rect x="154" y="348.4" width="18" height="21.6" fill="#c74" stroke="white"/>
+<rect x="172" y="357.8" width="18" height="12.2" fill="#c74" stroke="white"/>
+<rect x="190" y="362.5" width="18" height="7.5" fill="#c74" stroke="white"/>
+<rect x="208" y="362.5" width="18" height="7.5" fill="#c74" stroke="white"/>
+<rect x="226" y="362.5" width="18" height="7.5" fill="#c74" stroke="white"/>
+<rect x="244" y="362.5" width="18" height="7.5" fill="#c74" stroke="white"/>
+<rect x="262" y="362.5" width="18" height="7.5" fill="#c74" stroke="white"/>
+<rect x="280" y="362.5" width="18" height="7.5" fill="#c74" stroke="white"/>
+<text x="338" y="18" font-weight="bold">(b) vectors that point apart: a hole</text>
+<text x="338" y="34">Source</text>
+<line x1="338" y1="100" x2="626" y2="100" stroke="#999"/>
+<rect x="338" y="88.8" width="18" height="11.2" fill="#4a7" stroke="white"/>
+<rect x="356" y="87.2" width="18" height="12.7" fill="#4a7" stroke="white"/>
+<rect x="374" y="85.8" width="18" height="14.2" fill="#4a7" stroke="white"/>
+<rect x="392" y="84.2" width="18" height="15.7" fill="#4a7" stroke="white"/>
+<rect x="410" y="82.8" width="18" height="17.2" fill="#4a7" stroke="white"/>
+<rect x="428" y="81.2" width="18" height="18.8" fill="#4a7" stroke="white"/>
+<rect x="446" y="79.8" width="18" height="20.3" fill="#4a7" stroke="white"/>
+<rect x="464" y="78.2" width="18" height="21.8" fill="#4a7" stroke="white"/>
+<rect x="482" y="76.8" width="18" height="23.2" fill="#4a7" stroke="white"/>
+<rect x="500" y="75.2" width="18" height="24.7" fill="#4a7" stroke="white"/>
+<rect x="518" y="73.8" width="18" height="26.2" fill="#4a7" stroke="white"/>
+<rect x="536" y="72.2" width="18" height="27.7" fill="#4a7" stroke="white"/>
+<rect x="554" y="70.8" width="18" height="29.2" fill="#4a7" stroke="white"/>
+<rect x="572" y="69.2" width="18" height="30.8" fill="#4a7" stroke="white"/>
+<rect x="590" y="67.8" width="18" height="32.2" fill="#4a7" stroke="white"/>
+<rect x="608" y="66.2" width="18" height="33.7" fill="#4a7" stroke="white"/>
+<text x="338" y="124">weight received</text>
+<line x1="338" y1="190" x2="626" y2="190" stroke="#999"/>
+<rect x="338" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<rect x="356" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<rect x="374" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<rect x="392" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<rect x="410" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<rect x="428" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<rect x="446" y="190.0" width="18" height="0.0" fill="orange" stroke="white"/>
+<rect x="464" y="190.0" width="18" height="0.0" fill="orange" stroke="white"/>
+<rect x="482" y="190.0" width="18" height="0.0" fill="orange" stroke="white"/>
+<rect x="500" y="190.0" width="18" height="0.0" fill="orange" stroke="white"/>
+<rect x="518" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<rect x="536" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<rect x="554" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<rect x="572" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<rect x="590" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<rect x="608" y="152.5" width="18" height="37.5" fill="#888" stroke="white"/>
+<text x="338" y="214">Normalize on (holes keep the Source)</text>
+<line x1="338" y1="280" x2="626" y2="280" stroke="#999"/>
+<rect x="338" y="265.8" width="18" height="14.2" fill="#47c" stroke="white"/>
+<rect x="356" y="264.2" width="18" height="15.7" fill="#47c" stroke="white"/>
+<rect x="374" y="262.8" width="18" height="17.2" fill="#47c" stroke="white"/>
+<rect x="392" y="261.2" width="18" height="18.8" fill="#47c" stroke="white"/>
+<rect x="410" y="259.8" width="18" height="20.3" fill="#47c" stroke="white"/>
+<rect x="428" y="258.2" width="18" height="21.8" fill="#47c" stroke="white"/>
+<rect x="446" y="259.8" width="18" height="20.3" fill="orange" stroke="white"/>
+<rect x="464" y="258.2" width="18" height="21.8" fill="orange" stroke="white"/>
+<rect x="482" y="256.8" width="18" height="23.2" fill="orange" stroke="white"/>
+<rect x="500" y="255.2" width="18" height="24.7" fill="orange" stroke="white"/>
+<rect x="518" y="256.8" width="18" height="23.2" fill="#47c" stroke="white"/>
+<rect x="536" y="255.2" width="18" height="24.7" fill="#47c" stroke="white"/>
+<rect x="554" y="253.8" width="18" height="26.2" fill="#47c" stroke="white"/>
+<rect x="572" y="252.2" width="18" height="27.7" fill="#47c" stroke="white"/>
+<rect x="590" y="250.8" width="18" height="29.2" fill="#47c" stroke="white"/>
+<rect x="608" y="249.2" width="18" height="30.8" fill="#47c" stroke="white"/>
+<text x="338" y="304">Normalize off</text>
+<line x1="338" y1="370" x2="626" y2="370" stroke="#999"/>
+<rect x="338" y="355.8" width="18" height="14.2" fill="#c74" stroke="white"/>
+<rect x="356" y="354.3" width="18" height="15.7" fill="#c74" stroke="white"/>
+<rect x="374" y="352.8" width="18" height="17.2" fill="#c74" stroke="white"/>
+<rect x="392" y="351.3" width="18" height="18.7" fill="#c74" stroke="white"/>
+<rect x="410" y="349.8" width="18" height="20.2" fill="#c74" stroke="white"/>
+<rect x="428" y="348.3" width="18" height="21.7" fill="#c74" stroke="white"/>
+<rect x="446" y="370.0" width="18" height="0.0" fill="orange" stroke="white"/>
+<rect x="464" y="370.0" width="18" height="0.0" fill="orange" stroke="white"/>
+<rect x="482" y="370.0" width="18" height="0.0" fill="orange" stroke="white"/>
+<rect x="500" y="370.0" width="18" height="0.0" fill="orange" stroke="white"/>
+<rect x="518" y="346.8" width="18" height="23.2" fill="#c74" stroke="white"/>
+<rect x="536" y="345.3" width="18" height="24.7" fill="#c74" stroke="white"/>
+<rect x="554" y="343.8" width="18" height="26.2" fill="#c74" stroke="white"/>
+<rect x="572" y="342.3" width="18" height="27.7" fill="#c74" stroke="white"/>
+<rect x="590" y="340.8" width="18" height="29.2" fill="#c74" stroke="white"/>
+<rect x="608" y="339.3" width="18" height="30.7" fill="#c74" stroke="white"/>
+</svg>

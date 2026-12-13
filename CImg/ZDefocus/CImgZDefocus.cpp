@@ -28,14 +28,18 @@
  */
 
 #include <cmath>
+#include <cassert>
 #include <cfloat> // DBL_MAX
 #include <algorithm>
+#include <utility> // std::move
 #include <vector>
 
 #include "ofxsImageEffect.h"
 #include "ofxsMacros.h"
 #include "ofxsCoords.h"
 #include "ofxsCopier.h" // fillBlack
+#include "ofxsFilter.h" // the resize filters of the Image filter
+#include "ofxsMaskMix.h"
 #include "ofxsNormalisedDefaults.h"
 #include "ofxsOpenMP.h" // ofxsPinOpenMPRuntime
 #ifdef OFX_EXTENSIONS_NATRON
@@ -43,10 +47,11 @@
 #endif
 
 #include "CImgFilter.h" // CImg.h, with the abort mechanism used by all CImg plugins
-#include "CImgFFTConvolve.h" // FFT convolution, shared with ConvolveCImg
+#include "CImgAperture.h" // the apertures, the Source loading and the output mix
 
 using namespace OFX;
 using namespace cimg_library;
+using namespace CImgAperture;
 
 OFXS_NAMESPACE_ANONYMOUS_ENTER
 
@@ -54,15 +59,16 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 #define kPluginGrouping      "Filter"
 #define kPluginDescription \
 "Depth-dependent defocus (depth of field) effect.\n" \
-"The Source image is split into focus slices according to the Depth input (a depth map, a disparity map or a blur size map, see 'Depth Type'). " \
+"The Source image is split into focus slices according to the Depth input (a depth map, a disparity map or a blur size map, see 'Math'). " \
 "Each slice is blurred with its own blur size and merged over the farther ones, so that blurred foreground objects occlude the background. " \
-"A pixel between two slices is shared by both, so that its blur changes continuously with depth, and the background hidden by a blurred foreground is filled from the pixels around it ('Fill Background').\n" \
-"As for a thin lens, the blur size is proportional to the difference of inverse depth (or disparity) between a pixel and the depth of focus. " \
-"'Size' is the blur radius at infinity (with no Depth of Focus), and 'Maximum Size' the largest blur radius, in pixels at full resolution. " \
-"Focus is in the units of the Depth input.\n" \
-"The aperture (the bokeh shape) may be a Gaussian, an antialiased disc, or a custom kernel given by the Filter input (for example made with the DiscBlades generator). " \
-"Draft renders and renders at a reduced scale (proxy) always use the Gaussian aperture.\n" \
-"The Source image is processed as premultiplied, and pixels outside of it are ignored, so that the image edges are not darkened.\n" \
+"The blur radii go in steps: each slice (a depth layer) has one blur radius, and the steps are finer for small blurs than for large ones (see 'Automatic Layer Spacing'). " \
+"The background hidden by a blurred foreground is filled from the pixels around it ('Fill Foreground').\n" \
+"As for a thin lens, the blur size is proportional to the difference of inverse depth (or disparity) between a pixel and the focus plane. " \
+"'Size' is the blur radius at infinity (with no Depth of Field), and 'Maximum Size' the largest blur radius, in canonical coordinates (pixels at full resolution, along the vertical axis): on non-square pixels, the blur is a circle on the displayed image, an ellipse in pixels whose horizontal radius is the vertical one divided by the pixel aspect ratio. " \
+"The focus plane is in the units of the Depth input. The setup outputs show the blur of each pixel, its depth layer, and the filter shape.\n" \
+"The filter (the bokeh shape) may be a Gaussian, an antialiased disc, a blend of both, a polygonal iris with rounded sides, an inner polygon and a catadioptric hole, or a kernel given by the Filter input (for example made with the DiscBlades generator, one channel or each channel), with an aspect ratio. The highlights may be enhanced by a gamma correction and a bloom before the blur.\n" \
+"Draft renders and renders at a reduced scale (proxy) always use the Gaussian filter.\n" \
+"The Source image is processed as premultiplied, and its edge pixels are repeated outside of it (with their depth), so that the image edges are not darkened.\n" \
 "Uses the 'convolve' and 'FFT' functions from the CImg library.\n" \
 "CImg is a free, open-source library distributed under the CeCILL-C " \
 "(close to the GNU LGPL) or CeCILL (compatible with the GNU GPL) licenses. " \
@@ -70,7 +76,18 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 
 #define kPluginIdentifier    "net.sf.cimg.CImgZDefocus"
 // History:
-// version 1.0: initial version (#266)
+// version 1.0: initial version (#266); unreleased, so these changes are in place:
+//              edge-repeat boundary conditions instead of a normalized convolution;
+//              Size and Maximum Size in canonical coordinates (an ellipse on non-square pixels);
+//              the Disc filter is an exact 2D kernel, antialiased by area (not row-separable);
+//              the defaults are Far = 0, Size 5, Maximum Size 10 and the Disc filter;
+//              the blur radii go in kernel levels, one slice per level (no Focus Slices parameter);
+//              the reference node's parameters: Math (8 options), Output (setup views), Show Image,
+//              Fill Foreground, Automatic Layer Spacing, Depth Layers, Layer Curve, Filter Type,
+//              Filter Shape, Aspect Ratio, Gamma Correction, Bloom, the channels, Mask and Mix;
+//              the Bladed filter and its controls (Blades to Catadioptric);
+//              the Image filter's controls (Filter Channel to Clamp Image Filter); its kernel is the
+//              Filter within its region of definition (not the bounding box of its significant pixels)
 #define kPluginVersionMajor 1 // Incrementing this number means that you have broken backwards compatibility of the plug-in.
 #define kPluginVersionMinor 0 // Increment this when you have fixed a bug or made it faster.
 
@@ -90,7 +107,9 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 #define kClipDepthHint "Depth or disparity map. The channel used is given by the 'Depth Channel' parameter. If not connected, the effect does nothing."
 
 #define kClipFilter "Filter"
-#define kClipFilterHint "Custom aperture (bokeh) kernel, used if 'Aperture' is 'Custom', for example made with the DiscBlades generator. The kernel is the Filter alpha (or its luminance if it has no alpha) within the bounding box of its significant pixels (above 1/1000 of the kernel maximum), and is centered on the center of this bounding box (unlike ConvolveCImg, which centers the kernel on the Filter format center by default). If not connected or empty, a disc aperture is used."
+#define kClipMask "Mask"
+
+#define kClipFilterHint "Filter kernel (bokeh), used if 'Filter Type' is 'Image', for example made with the DiscBlades generator. The kernel is the Filter Channel (or each channel, with Use Input Channels) within the Filter's region of definition, centered on its center (unlike ConvolveCImg, which centers the kernel on the Filter format center by default). If not connected or empty, the Disc filter is used."
 
 #define kParamDepthChannel "depthChannel"
 #define kParamDepthChannelLabel "Depth Channel"
@@ -103,254 +122,497 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 // The options are in the order of CImgKernelChannelEnum: the Depth pixels are read by
 // cimgKernelValue().
 
-#define kParamDepthType "depthType"
-#define kParamDepthTypeLabel "Depth Type"
-#define kParamDepthTypeHint "What the Depth input contains: a depth map (larger values are farther), a disparity map (proportional to the inverse of depth: larger values are nearer), or the blur size."
-#define kParamDepthTypeOptionDepth "Depth", "The input is a depth map. Values less than or equal to zero, and NaN values, are at infinity.", "depth"
-#define kParamDepthTypeOptionDisparity "Disparity", "The input is a disparity map (inverse depth, up to a scale factor). Values less than or equal to zero, and NaN values, are at infinity.", "disparity"
-#define kParamDepthTypeOptionDisparityOffset "Disparity with Offset", "The input is a disparity map with an unknown offset, such as the disparity of a converged stereo pair, or the relative inverse depth from a monocular depth estimator. The blur size is Size times the disparity difference to the depth of focus.", "disparityoffset"
-#define kParamDepthTypeOptionNegatedDepth "Negated Depth", "The input is minus a depth map (values less than or equal to zero are in front of the camera), as written by some renderers, with a negated focus.", "negateddepth"
-#define kParamDepthTypeOptionNegatedDisparity "Negated Disparity", "The input is minus a disparity map (-1/depth), with a negated focus.", "negateddisparity"
-#define kParamDepthTypeOptionDirect "Direct", "The input directly controls the blur: the blur radius is Size times the difference between the input and the focus value, and larger values are farther. With a focus of 0, the radius is Size times the value. The Depth of Focus is a dead zone around the focus. For larger values in front, use 'Disparity with Offset', which has the same blur.", "direct"
-enum DepthTypeEnum
+#define kParamMath "depthType"
+#define kParamMathLabel "Math"
+#define kParamMathHint "How the Depth input gives the distance between the camera and each pixel, and so its blur radius and whether it is in front of the focus plane (nearer) or behind it. The focus plane is 'Focus Plane (C)', in the units of the Depth input."
+#define kParamMathOptionDirect "Direct", "The input directly controls the blur: the blur radius is Size*|Z - C|, and larger values are farther (behind the focus plane). The depth of field is a dead zone of the same units around C.", "direct"
+#define kParamMathOptionDepth "Depth", "Z is the distance in front of the camera: the blur radius is Size*|1 - C/Z|. Values less than or equal to zero, and NaN values, are at infinity.", "depth"
+#define kParamMathOptionFar0 "Far = 0", "Z is 1/distance (a disparity, 0 at infinity): the blur radius is Size*|Z/C - 1|. Values less than or equal to zero, and NaN values, are at infinity.", "far0"
+#define kParamMathOptionFar1 "Far = 1", "Z is 0 at the near plane and 1 at the far plane (as a normalized depth buffer), which is at infinity: 1 - Z is a disparity, and the blur radius is Size*|(1 - Z)/(1 - C) - 1|. Values greater than or equal to 1 are at infinity.", "far1"
+#define kParamMathOptionNegDirect "-Direct", "Same as Direct, with the occlusion reversed: larger values are nearer (in front of the focus plane).", "negdirect"
+#define kParamMathOptionNegDepth "-Depth", "Z is minus the distance in front of the camera, and |C| is the distance in focus: the blur radius is Size*|1 - |C|/(-Z)|. Values greater than or equal to zero are at infinity.", "negdepth"
+#define kParamMathOptionFarNeg0 "Far = -0", "Z is -1/distance, and |C| is the value of |Z| in focus: the blur radius is Size*|(-Z)/|C| - 1|. Values greater than or equal to zero are at infinity.", "farneg0"
+#define kParamMathOptionFarNeg1 "Far = -1", "Z is 0 at the near plane and -1 at the far plane, which is at infinity, and |C| is the value of |Z| in focus: 1 + Z is a disparity, and the blur radius is Size*|(1 + Z)/(1 - |C|) - 1|. Values less than or equal to -1 are at infinity.", "farneg1"
+enum MathEnum
 {
-    eDepthTypeDepth = 0,
-    eDepthTypeDisparity,
-    eDepthTypeDisparityOffset,
-    eDepthTypeDirect,
-    eDepthTypeNegatedDepth,
-    eDepthTypeNegatedDisparity,
+    eMathDirect = 0,
+    eMathDepth,
+    eMathFar0,
+    eMathFar1,
+    eMathNegDirect,
+    eMathDepthNeg,
+    eMathFarNeg0,
+    eMathFarNeg1,
 };
 
-// A depth type that is not negated, and the sign of the values for it: Negated Depth is Depth of
-// -v, Negated Disparity is Disparity of -v.
-struct SignedDepthType
+#define kParamOutput "output"
+#define kParamOutputLabel "Output"
+#define kParamOutputHint "What to output: the result, or a view to set up the effect."
+#define kParamOutputOptionResult "Result", "The defocused image.", "result"
+#define kParamOutputOptionFocalPlane "Focal Plane Setup", "The blur of each pixel, before the depth layers, divided by Size (and at most Maximum Size/Size): red for the pixels in front of the focus plane (nearer), green for the pixels in focus (1), and blue for the pixels behind it. The alpha is 0. With 'Show Image', the input image, at half its intensity, is shown under these colors (red, green or blue, at half intensity), with its alpha.", "focalplane"
+#define kParamOutputOptionLayer "Layer Setup", "As Focal Plane Setup (without the image), after the blur radii are divided into depth layers: the pixels of a layer get the same blur.", "layer"
+#define kParamOutputOptionFilterShape "Filter Shape Setup", "The filter shape (the kernel of the largest blur), in a 255x255 image, normalized to a peak of 1 in all channels.", "filtershape"
+enum OutputEnum
 {
-    DepthTypeEnum type;
-    double sign;
+    eOutputResult = 0,
+    eOutputFocalPlane,
+    eOutputLayer,
+    eOutputFilterShape,
 };
 
-SignedDepthType
-unnegatedDepthType(DepthTypeEnum depthType)
-{
-    switch (depthType) {
-    case eDepthTypeNegatedDepth:
-        return {eDepthTypeDepth, -1.};
-    case eDepthTypeNegatedDisparity:
-        return {eDepthTypeDisparity, -1.};
-    default:
-        return {depthType, 1.};
-    }
-}
+// The size of the Filter Shape Setup output, in pixels.
+constexpr int kFilterShapeSize = 255;
+
+#define kParamShowImage "showImage"
+#define kParamShowImageLabel "Show Image"
+#define kParamShowImageHint "With the Focal Plane Setup output, show the input image under the setup colors."
+
+#define kParamFillForeground "fillForeground"
+#define kParamFillForegroundLabel "Fill Foreground"
+#define kParamFillForegroundHint "Fill the background hidden by each layer in front of the focal plane with the farther pixels around it, so that a blurred foreground object becomes transparent near its edges and shows the background behind it, instead of having a hard inner edge. The filled background may show smeared detail. Slower."
 
 #define kParamUseFocusPoint "useFocusPoint"
 #define kParamUseFocusPointLabel "Use Focus Point"
-#define kParamUseFocusPointHint "If checked, the focus is the value of the Depth input at the Focus Point (or the Focus value, if that value is NaN or not available). Else, the Focus value is used."
+#define kParamUseFocusPointHint "If checked, the focus plane is the value of the Depth input at the Focus Point (or 'Focus Plane (C)', if that value is NaN or not available). Else, 'Focus Plane (C)' is used."
 
 #define kParamFocusPoint "focusPoint"
-#define kParamFocusPointLabel "Focus Point"
-#define kParamFocusPointHint "Point in the image where the focus is set. The depth (or disparity) is read from the Depth input at this point, at render time."
+#define kParamFocusPointLabel "Focal Point"
+#define kParamFocusPointHint "Point in the image that is in focus, with 'Use Focus Point'. The depth is read from the Depth input at this point, at render time."
 
 #define kParamFocus "focus"
-#define kParamFocusLabel "Focus"
-#define kParamFocusHint "Focus distance (or focus disparity), in the same units as the Depth input. Used if 'Use Focus Point' is not checked, or if the depth at the focus point is not available or NaN. With a focus of 0, 'Depth' blurs every pixel by Size, and 'Disparity' blurs every pixel with a disparity above 0 by Maximum Size (the ratio disparity/focus is infinite) and the sky by Size. For a sharp sky (a disparity of 0), use 'Disparity with Offset' with a focus of 0."
+#define kParamFocusLabel "Focus Plane (C)"
+#define kParamFocusHint "The value of the Depth input that is in focus (see 'Math'). Used if 'Use Focus Point' is not checked, or if the depth at the focus point is not available or NaN. With a focus plane of 0, 'Depth' blurs every pixel by Size, and 'Far = 0' blurs every pixel with a value above 0 by Maximum Size and the sky by Size."
 
 #define kParamDepthOfFocus "depthOfFocus"
-#define kParamDepthOfFocusLabel "Depth of Focus"
-#define kParamDepthOfFocusHint "Width of the region around the focus that is in focus (not blurred). For 'Depth' and 'Disparity' (and their negated types), it is in units of the normalized defocus |1 - focus/depth| (|1 - disparity/focus|): the blur radius is Size*max(0, |1 - focus/depth| - depthOfFocus/2). For 'Disparity with Offset' and 'Direct', it is in the units of the Depth input. It is a dead zone: it never adds blur."
+#define kParamDepthOfFocusLabel "Depth of Field"
+#define kParamDepthOfFocusHint "Width of the region around the focus plane that is in focus (not blurred). For the depth and disparity maths, it is in units of the normalized defocus |1 - C/Z| (|Z/C - 1|): the blur radius is Size*max(0, |1 - C/Z| - dof/2). For 'Direct' and '-Direct', it is in the units of the Depth input. It is a dead zone: it never adds blur."
 
 #define kParamSize "size"
 #define kParamSizeLabel "Size"
-#define kParamSizeHint "Blur radius (in pixels at full resolution) of objects at infinity, if 'Depth of Focus' is 0 (the depth of focus reduces all the blur radii). Size is a radius, the distance from the center of a point's blur to its edge, as for the radius of a circle of confusion; the kernel diameter is twice the Size. For 'Depth', the blur radius is Size*|1 - focus/depth|, and for 'Disparity', Size*|1 - disparity/focus|. For 'Disparity with Offset' and 'Direct', Size is the blur radius per unit of the Depth input: Size*|value - focus|."
+#define kParamSizeHint "Blur radius (in canonical coordinates: pixels at full resolution along the vertical axis, divided by the pixel aspect ratio along the horizontal axis) of objects at infinity, if 'Depth of Field' is 0 (the depth of field reduces all the blur radii). Size is a radius, the distance from the center of a point's blur to its edge, as for the radius of a circle of confusion; the kernel diameter is twice the Size. For 'Direct', Size is the blur radius for |Z - C| = 1."
 
 #define kParamMaxSize "maxSize"
 #define kParamMaxSizeLabel "Maximum Size"
-#define kParamMaxSizeHint "Maximum blur radius (in pixels at full resolution). The focus slices are spread evenly between 0 and this size. Larger values are slower to render, because more of the input around each rendered tile is needed."
+#define kParamMaxSizeHint "Maximum blur radius (in canonical coordinates, as Size). The blur radii between 0 and this size go in steps, the depth layers (see 'Automatic Layer Spacing'). The blur radius of the pixels at Maximum Size is somewhat less than Maximum Size (about Maximum Size minus 0.87 with the automatic layer spacing). Larger values are slower to render and use more memory, because more of the input around each rendered tile is needed (about (width + 2*Maximum Size)*(height + 2*Maximum Size) pixels per tile, for each buffer)."
 
-#define kParamSlices "slices"
-#define kParamSlicesLabel "Focus Slices"
-#define kParamSlicesHint "Number of focus slices on each side of the focal plane, evenly spaced in blur size between 0 and 'Maximum Size'. A pixel between two slices is shared by both, so that its blur changes continuously with depth. More slices are more accurate but slower to render."
+#define kParamAutoLayerSpacing "autoLayerSpacing"
+#define kParamAutoLayerSpacingLabel "Automatic Layer Spacing"
+#define kParamAutoLayerSpacingHint "If checked, the number of depth layers on each side of the focus plane is 2*Maximum Size, rounded up (at most 50), and they are evenly spaced in the square root of the blur radius, so that small blurs have finer steps. Uncheck to set them with 'Depth Layers' and 'Layer Curve'."
 
-#define kParamFillBackground "fillBackground"
-#define kParamFillBackgroundLabel "Fill Background"
-#define kParamFillBackgroundHint "Fill the background hidden by each slice in front of the focal plane with the farther pixels around it, so that a blurred foreground object becomes transparent near its edges and shows the background behind it, instead of having a hard inner edge. The filled background may show smeared detail. Slower."
+#define kParamLayers "layers"
+#define kParamLayersLabel "Depth Layers"
+#define kParamLayersHint "With the automatic layer spacing off, the number of depth layers (blur steps) on each side of the focus plane. Fewer layers render faster."
+
+#define kParamLayerCurve "layerCurve"
+#define kParamLayerCurveLabel "Layer Curve"
+#define kParamLayerCurveHint "With the automatic layer spacing off, the spacing of the depth layers: 0 spaces them evenly in blur radius; positive values concentrate them near the focus plane (1 spaces them evenly in the square root of the blur radius, as the automatic spacing); negative values concentrate them far from the focal plane, near Maximum Size (-1 spaces them evenly in the square of the blur radius)."
 
 #define kParamBlurInside "blurInside"
 #define kParamBlurInsideLabel "Blur Inside"
-#define kParamBlurInsideHint "Slightly blur the pixels that are in focus (with no blur: within the Depth of Focus, or exactly at the focus), with a 3x3 separable kernel [0.125, 0.75, 0.125] of variance 0.25 (a standard deviation of 0.5 pixel), the smallest blur that softens one-pixel edges. By design, only the in-focus region is blurred: the pixels that are out of focus are not affected, even slightly."
+#define kParamBlurInsideHint "Slightly blur the pixels that the defocus does not blur (those in focus, within the Depth of Field or exactly at the focus plane, and those too close to the focus to be blurred), with the 3x3 separable binomial kernel [1/8, 3/4, 1/8] of variance 1/4 (a standard deviation of 0.5 pixel), the smallest blur that softens one-pixel edges."
 
-#define kParamAperture "aperture"
-#define kParamApertureLabel "Aperture"
-#define kParamApertureHint "Shape of the aperture (the blur kernel). Draft renders and renders at a reduced scale (proxy) always use the Gaussian."
-#define kParamApertureOptionGaussian "Gaussian", "Gaussian aperture of standard deviation radius/sqrt(8), truncated at the blur radius horizontally and vertically. At the radius, this Gaussian is exp(-4) = 1.8 percent of its peak, so the truncation, which gives it the support of the disc, changes it little. Large kernels use the FFT.", "gaussian"
-#define kParamApertureOptionDisc "Disc", "Disc (circular) aperture with an antialiased edge, giving a bokeh effect: a pixel at a distance d from the center has the weight clamp(radius - d, 0, 1), a linear antialiasing over the last pixel inside the radius, so that the disc never reaches beyond its radius, and a radius of 1 pixel or less is sharp.", "disc"
-#define kParamApertureOptionCustom "Custom", "Custom aperture given by the Filter input, scaled so that its larger dimension is twice the blur radius. Large kernels use the FFT, which is slower than Disc. If the Filter input is not connected or empty, Disc is used.", "custom"
-enum ApertureEnum
+#define kParamBokehFilter "filterType"
+#define kParamBokehFilterLabel "Filter Type"
+#define kParamBokehFilterHint "The aperture (the blur kernel, or bokeh). Draft renders and renders at a reduced scale (proxy) always use the Gaussian (a Disc of Filter Shape 0)."
+#define kParamBokehFilterOptionDisc "Disc", "A disc, or a Gaussian, or a blend of both (see 'Filter Shape').", "disc"
+#define kParamBokehFilterOptionBladed "Bladed", "A polygonal iris, as the blades of a camera diaphragm make (see 'Blades' to 'Catadioptric'). The radius of its corners is the blur radius plus one pixel.", "bladed"
+#define kParamBokehFilterOptionImage "Image", "The kernel given by the Filter input (see 'Filter Channel' to 'Clamp Image Filter'). Large kernels use the FFT, which is slower than Disc. If the Filter input is not connected or empty, or its Filter Channel is zero everywhere (such as the alpha of an RGB Filter), Disc is used.", "image"
+enum FilterTypeEnum
 {
-    eApertureGaussian = 0,
-    eApertureDisc,
-    eApertureCustom,
+    eFilterTypeDisc = 0,
+    eFilterTypeBladed,
+    eFilterTypeImage,
 };
 
-// custom kernel pixels below this fraction of the kernel maximum are outside of the bokeh
-constexpr double kKernelThreshold = 1e-3;
+#define kParamFilterChannel "filterChannel"
+#define kParamFilterChannelLabel "Filter Channel"
+#define kParamFilterChannelHint "The channel of the Filter input used as the kernel of the Image filter (unless 'Use Input Channels' is checked)."
 
-// Below this, a blurred weight (the blurred all-ones image, the coverage, 1 - a slice mask) is 0.
-constexpr float kMinWeight = 1e-6f;
+#define kParamUseInputChannels "useInputChannels"
+#define kParamUseInputChannelsLabel "Use Input Channels"
+#define kParamUseInputChannelsHint "Blur each channel of the Source with the same channel of the Filter (R with R, G with G, and so on), for a colored bokeh. The slices of the depth layers are still blurred with 'Filter Channel'."
+
+#define kParamImageFilter "imageFilter"
+#define kParamImageFilterLabel "Image Filter"
+#define kParamImageFilterHint "The filter that resamples the Filter image to the kernel size; when the kernel is smaller than the Filter image, the filter is widened by the ratio, so that every Filter pixel counts. The filters marked (*) have negative lobes (see 'Clamp Image Filter')."
+#define kParamClampImageFilter "clampImageFilter"
+#define kParamClampImageFilterLabel "Clamp Image Filter"
+#define kParamClampImageFilterHint "Set the negative values of the resampled kernel to 0, which removes the ringing of the image filters that have negative lobes."
+
+#define kParamFilterShape "filterShape"
+#define kParamFilterShapeLabel "Filter Shape"
+#define kParamFilterShapeHint "Shape of the Disc filter: 0 is a Gaussian of standard deviation radius/sqrt(8), truncated at the blur radius horizontally and vertically (at the radius, this Gaussian is exp(-4) = 1.8 percent of its peak); 1 is a disc of radius r - 0.5 pixel, antialiased (each pixel weighs the fraction of its area inside the disc), so that along its larger axis the kernel pixels are those whose centers are within the blur radius r; in between, the kernel is flat up to Filter Shape times the radius, and falls off as the Gaussian beyond it."
+
+#define kParamAspectRatio "aspectRatio"
+#define kParamAspectRatioLabel "Aspect Ratio"
+#define kParamAspectRatioHint "Width over height of the filter (of the Disc and Bladed filters). The larger dimension is twice the blur radius: above 1, the filter is shorter, below 1, narrower."
+
+#define kParamBlades "blades"
+#define kParamBladesLabel "Blades"
+#define kParamBladesHint "The number of iris blades of the Bladed filter: 2 gives a lens (a line at Roundness 0), 3 a triangle, 4 a square, 5 a pentagon, 6 a hexagon, and so on."
+
+#define kParamRoundness "roundness"
+#define kParamRoundnessLabel "Roundness"
+#define kParamRoundnessHint "The rounding of the sides of the Bladed filter: 0 gives straight sides, 1 a circle, and negative values curve the sides inwards (each side is the blend of the straight side and of the arc of the circle through its ends, with the weight Roundness). The sides curve inwards at most until they meet the corners along the radius: at 3 blades, Roundness stops at -0.705; at 2 blades, a negative Roundness gives the same lens as a positive one."
+
+#define kParamRotation "rotation"
+#define kParamRotationLabel "Rotation"
+#define kParamRotationHint "The rotation of the Bladed filter, in degrees, counter-clockwise. At 0, a corner points to the right."
+
+#define kParamInnerSize "innerSize"
+#define kParamInnerSizeLabel "Inner Size"
+#define kParamInnerSizeHint "The size of the inner polygon of the Bladed filter, as a fraction of the outer polygon. The filter has the Inner Brightness up to the smaller of Inner Size and Inner Feather, the brightness 1 beyond the larger one, and goes linearly from one to the other in between."
+
+#define kParamInnerFeather "innerFeather"
+#define kParamInnerFeatherLabel "Inner Feather"
+#define kParamInnerFeatherHint "The other end of the feather of the inner polygon of the Bladed filter, as a fraction of the outer polygon (see 'Inner Size'): above Inner Size, the feather goes outwards, below it, inwards; at Inner Size, there is no feather."
+
+#define kParamInnerBrightness "innerBrightness"
+#define kParamInnerBrightnessLabel "Inner Brightness"
+#define kParamInnerBrightnessHint "The brightness of the inner polygon of the Bladed filter, relative to its edge (0 is black, 1 is as bright as the edge)."
+
+#define kParamCatadioptricSize "catadioptricSize"
+#define kParamCatadioptricSizeLabel "Catadioptric Size"
+#define kParamCatadioptricSizeHint "With Catadioptric, the radius of the hole in the center of the Bladed filter, as a fraction of the radius of its corners. A hole that covers the whole filter leaves the tips of its corners, half a pixel deep."
+
+#define kParamCatadioptric "catadioptric"
+#define kParamCatadioptricLabel "Catadioptric"
+#define kParamCatadioptricHint "Simulate a catadioptric (mirror) lens with the Bladed filter: the filter has a round hole in its center (see 'Catadioptric Size'), which gives ring-shaped bokeh."
+
+#define kParamBloomGamma "bloomGamma"
+#define kParamBloomGammaLabel "Gamma Correction"
+#define kParamBloomGammaHint "Blur the image in a linear light space, to enhance the highlights: before the blur, the RGB values between 0 and 1 are raised to the power 2.2 and the negative values are set to 0; after it, the values between 0 and 1 are raised to the power 1/2.2 (the other values are unchanged)."
+
+#define kParamBloom "bloom"
+#define kParamBloomLabel "Bloom"
+#define kParamBloomHint "Boost the highlights, to make the lens shape effects more visible: the out-of-focus pixels whose luminance (Rec. 709: 0.2126 R + 0.7152 G + 0.0722 B, after the gamma correction, as the Luminance of Depth Channel and Filter Channel) is above 'Bloom Threshold' are boosted before the blur (see 'Bloom Gain'). The pixels that the defocus does not blur (in focus, or too close to the focus) are unchanged."
+
+#define kParamBloomThreshold "bloomThreshold"
+#define kParamBloomThresholdLabel "Bloom Threshold"
+#define kParamBloomThresholdHint "With Bloom, the luminance above which the out-of-focus pixels are boosted."
+
+#define kParamBloomGain "bloomGain"
+#define kParamBloomGainLabel "Bloom Gain"
+#define kParamBloomGainHint "With Bloom, the boost of the highlights above 'Bloom Threshold', which grows with the blur: a highlight is multiplied by 1 + (Bloom Gain - 1)*R/Rmax, with R the blur radius of its depth layer and Rmax that of the most blurred layer (the layer of Maximum Size), so that the most blurred highlights get the full Bloom Gain, and those that are not blurred none."
+
+#ifdef OFX_EXTENSIONS_NATRON
+#define kParamProcessR kNatronOfxParamProcessR
+#define kParamProcessRLabel kNatronOfxParamProcessRLabel
+#define kParamProcessRHint kNatronOfxParamProcessRHint
+#define kParamProcessG kNatronOfxParamProcessG
+#define kParamProcessGLabel kNatronOfxParamProcessGLabel
+#define kParamProcessGHint kNatronOfxParamProcessGHint
+#define kParamProcessB kNatronOfxParamProcessB
+#define kParamProcessBLabel kNatronOfxParamProcessBLabel
+#define kParamProcessBHint kNatronOfxParamProcessBHint
+#define kParamProcessA kNatronOfxParamProcessA
+#define kParamProcessALabel kNatronOfxParamProcessALabel
+#define kParamProcessAHint kNatronOfxParamProcessAHint
+#else
+#define kParamProcessR      "processR"
+#define kParamProcessRLabel "R"
+#define kParamProcessRHint  "Process red channel."
+#define kParamProcessG      "processG"
+#define kParamProcessGLabel "G"
+#define kParamProcessGHint  "Process green channel."
+#define kParamProcessB      "processB"
+#define kParamProcessBLabel "B"
+#define kParamProcessBHint  "Process blue channel."
+#define kParamProcessA      "processA"
+#define kParamProcessALabel "A"
+#define kParamProcessAHint  "Process alpha channel."
+#endif
 
 // The background hidden by a slice is filled where its blurred mask is above this fraction of
 // the mask of a single pixel, 1/(kernel area) (see fillHiddenBackground())
 constexpr double kFillMinPixelMask = 0.1;
 
-// The cost of the FFT of the Gaussian aperture, in direct convolution taps per pixel of the padded
-// FFT image (see truncatedGaussianBlur())
-constexpr double kGaussianFFTCost = 100.; // measured with pocketfft on 1920x1080 frames
+// The kernel levels (see KernelLevels), with the automatic layer spacing: the blur radii up to
+// kLevelMinRadius (canonical) are not blurred, and there are kLevelsPerRadius levels per unit of
+// Maximum Size on each side of the focus (rounded up), at most kMaxLevels. These values match the step boundaries of the
+// reference's renders with its automatic layer spacing (its default) within 3e-5 pixel, probed
+// with the Disc at Maximum Size 1.3 to 160 (over the whole range of blur radii at Maximum Size
+// 10, 20 and 40). With the automatic spacing off, Depth Layers sets the number of levels
+// instead (kMaxLayers at most), with the same formula at Layer Curve 1.
+constexpr double kLevelMinRadius = 10. / 23.;
+constexpr double kLevelsPerRadius = 2.;
+constexpr double kMaxLevels = 50.;
+constexpr int kMaxLayers = 256;
 
-// The standard deviation of the Gaussian aperture of blur radius r is r/sqrt(8), and the kernel
-// is truncated to |dx|, |dy| <= r.
-constexpr double kGaussianSigmaPerRadius = 0.35355339059327376; // 1/sqrt(8)
-
-// Number of pixels read on each side of a pixel to blur it with a kernel of radius radiusPixels,
-// for all the apertures. Used for the render window padding, which must be the same in render()
-// and getRegionsOfInterest(), and for the slice bounding boxes.
-int
-blurPadding(double radiusPixels)
+// The kernel levels: the blur radii between 0 and Maximum Size go in steps, and all the pixels of
+// a step (a level) get the same kernel, as in the reference's renders. With m = Maximum Size,
+// r0 = kLevelMinRadius, M = m - r0, N levels on each side of the focus and the layer curve c in
+// [-1, 1], the radius at the position u in [0, 1] is
+//   R(u) = (1 - c)*M*u + c*(r0 + M*max(0, u - r0/M)^2)    for c >= 0,
+//   R(u) = (1 + c)*M*u - c*(r0 + M*sqrt(max(0, u - r0/M))) for c < 0,
+// the level of a blur radius r (clamped to m) is the number of step boundaries R(k/(N + 1/2)),
+// k = 1..N, that are at most r, and the kernel of level k < N is the one of the middle of its
+// step, (R(k/(N + 1/2)) + R((k + 1)/(N + 1/2)))/2, and the kernel of level N is R(1) (a fit to the
+// reference's renders). With the automatic spacing,
+// N = min(ceil(kLevelsPerRadius*m), kMaxLevels) and c = 1: the step boundaries are evenly spaced
+// in sqrt(r - r0), the radii up to r0 are not blurred, and level N, which is reached at m, has
+// the radius r0 + (M - r0)^2/M, about m - 0.87. With c = 0, the steps are evenly spaced in r, and
+// with c = -1 evenly spaced in (r - r0)^2, which concentrates them near Maximum Size. The levels
+// that the reference's Layer Setup shows at curves -1 to 1 (10 layers, Maximum Size 20) are these
+// radii within 0.01 pixel, and its curves above 1 (below -1) give the levels of 1 (of -1).
+class KernelLevels
 {
-    return static_cast<int>( std::ceil(radiusPixels) ) + 1;
-}
+public:
+    // the automatic spacing
+    explicit KernelLevels(double maxRadius)
+        : KernelLevels( maxRadius, static_cast<int>( (std::min)(std::ceil(kLevelsPerRadius * (std::max)(0., maxRadius)), kMaxLevels) ), 1. )
+    {
+    }
 
-// Whether the render scale is reduced (proxy). These renders, as the draft renders, use the
-// Gaussian aperture whatever the Aperture parameter.
-bool
-isProxyScale(const OfxPointD& renderScale)
-{
-    return (renderScale.x < 1.) || (renderScale.y < 1.);
-}
+    // n levels on each side of the focus, with the layer curve c
+    KernelLevels(double maxRadius,
+                 int n,
+                 double curve)
+        : _n( (std::max)(1, n) )
+        , _curve( (std::max)( -1., (std::min)(curve, 1.) ) ) // NaN gives -1
+        , _maxRadius(maxRadius)
+        , _range(maxRadius - kLevelMinRadius)
+    {
+        if ( !(_range > 0.) ) {
+            return;
+        }
+        _bounds.resize(_n);
+        for (int k = 1; k <= _n; ++k) {
+            _bounds[k - 1] = position(k / (_n + 0.5));
+        }
+    }
 
-// The render window padding, in pixels at the render scale, for the maximum blur radius (Maximum
-// Size). render() and getRegionsOfInterest() must use the same padding.
-OfxPointI
-renderPadding(double maxRadius,
-              const OfxPointD& renderScale)
-{
-    const double radius = (std::max)(0., maxRadius);
+    // the number of levels with a blur on each side of the focus (0 if every radius is level 0)
+    int count() const
+    {
+        return (_range > 0.) ? _n : 0;
+    }
 
-    return { blurPadding(radius * renderScale.x), blurPadding(radius * renderScale.y) };
-}
+    // the level of a blur radius r >= 0
+    int level(double r) const
+    {
+        if ( !(r > 0.) || !(_range > 0.) ) {
+            return 0; // also NaN
+        }
+        const double rc = (std::min)(r, _maxRadius);
 
-// Pixel aspect ratio of a clip, falling back to 1 if the host returns an invalid value.
+        // the number of boundaries <= rc (they are increasing)
+        return static_cast<int>( std::upper_bound(_bounds.begin(), _bounds.end(), rc) - _bounds.begin() );
+    }
+
+    // the blur radius of the kernel of level k in [0, count()]
+    double radius(int k) const
+    {
+        if ( (k < 0) || !(_range > 0.) ) {
+            return 0.;
+        }
+        if (k >= _n) {
+            return position(1.);
+        }
+
+        return 0.5 * ( position( k / (_n + 0.5) ) + position( (k + 1) / (_n + 0.5) ) );
+    }
+
+private:
+    // R(u), see above
+    double position(double u) const
+    {
+        const double s = (std::max)(0., u - kLevelMinRadius / _range);
+        if (_curve < 0.) {
+            return (1. + _curve) * _range * u - _curve * ( kLevelMinRadius + _range * std::sqrt(s) );
+        }
+
+        return (1. - _curve) * _range * u + _curve * (kLevelMinRadius + _range * s * s);
+    }
+
+    int _n; // N
+    double _curve; // c
+    double _maxRadius; // m
+    double _range; // M
+    std::vector<double> _bounds; // R(k/(N + 1/2)), k = 1..N
+};
+
+// Level 0 is not blurred, whatever the filter, when its radius is at most kLevel0MaxRadius (in
+// canonical units, whatever the pixel aspect ratio and the render scale), and Blur Inside then
+// softens all of it. A kernel of radius at most 1 pixel covers only the pixel itself: the Disc's
+// edge r - 0.5 stays within the pixel, and the Gaussian is truncated at floor(r) = 0 (at r = 1, its
+// tail beyond the pixel is exp(-4) = 1.8 percent of its peak). (With non-square pixels, an Aspect
+// Ratio or a reduced render scale, the radius in pixels differs a little; the Bladed and Image
+// kernels of such a radius are at most 3x3 pixels, about the size of the Blur Inside kernel.)
+// Blurring such a level would leave its pixels sharp, without Blur Inside, next to the softened
+// in-focus pixels. With the automatic spacing, level 0 has a radius of about kLevelMinRadius (0.62
+// at the largest Maximum Size, 1000); a level 0 above 1 (with few layers, or a Layer Curve below 1)
+// is blurred.
+constexpr double kLevel0MaxRadius = 1.;
+
+// The blur radius (canonical) of the kernel of slice k: the radius of level |k|, or 0 if it is
+// not blurred.
 double
-clipPAR(const Clip* clip)
+levelBlurRadius(const KernelLevels& levels,
+                int k)
 {
-    return Coords::parOrOne( clip ? clip->getPixelAspectRatio() : 1. );
+    const double r = levels.radius( std::abs(k) );
+
+    return ( (k == 0) && (r <= kLevel0MaxRadius) ) ? 0. : r;
 }
 
-// The slice coordinate of a pixel (see sliceWeight()), as a function of its Depth value v: its
-// signed blur radius times slices/maxSize (slice k has a radius of |k|*maxSize/slices), clamped
-// to [-slices, slices]. The blur is negative behind the focus, positive in front of it.
+// The slice coordinate of a pixel (see sliceWeight()), as a function of its Depth value v: the
+// kernel level of its blur radius (see KernelLevels; slice k has the kernel of level |k|), negative
+// behind the focus, positive in front of it. It is 0 for the pixels in focus (a blur of 0), and
+// +-0.5 for the other pixels of level 0 (see isInFocus()): the slice of a pixel is the integer part
+// of its coordinate (see sliceOf()).
+// Each Math (see kParamMathHint) is a depth map (Depth, -Depth), a disparity map (the Far maths)
+// or a direct blur (Direct, -Direct). The negated maths are the map of a transformed value w of v,
+// with the focus |C| (the value of |Z| in focus); Far = 1 and Far = -1 are the disparity maps
+// w = 1 - v (focus 1 - C) and w = 1 + v (focus 1 - |C|). In front of the focus plane is always
+// nearer, as the hints say. (The reference's -Depth, Far = 1, Far = -0 and Far = -1 put the
+// farther pixels in front, and its -Depth gives the wrong blur for C > 0: these defects are not
+// copied, see tests/nuke.)
 // For depth and disparity maps, the blur radius is Size*max(0, |s| - dof/2), with the signed
-// normalized defocus s = focus/depth - 1 (depth) or disparity/focus - 1 (disparity): the depth
-// of focus is a dead zone, which never adds blur, and Size is the blur at infinity with no depth
-// of focus, whatever the focus. The ratio focus/depth (disparity/focus) is 0 when it is not
-// positive or is NaN: a depth <= 0, a disparity <= 0, and NaN values are at infinity. So with a
-// focus of 0, a depth map is blurred by Size everywhere, and a disparity map by Maximum Size
-// (the ratio is infinite), except at a disparity of 0 (0/0: Size).
-// For disparity maps with an offset, which have no known infinity, the blur is
-// Size*max(0, |v - focus| - dof/2), and so is it for the Direct type, with larger values
-// farther. A NaN value is then in focus.
+// normalized defocus s = focus/w - 1 (depth) or w/focus - 1 (disparity): the depth of field is
+// a dead zone, which never adds blur, and Size is the blur at infinity with no depth of field,
+// whatever the focus. The ratio focus/w (w/focus) is 0 when it is not positive or is NaN: a depth
+// <= 0, a disparity <= 0, and NaN values are at infinity. So with a focus of 0, a depth map is
+// blurred by Size everywhere, and a disparity map by Maximum Size (the ratio is infinite), except
+// at a disparity of 0 (0/0: Size).
+// For Direct, the blur is Size*max(0, |v - C| - dof/2), larger values farther (-Direct: nearer).
+// A NaN value is then in focus.
 class BlurModel
 {
 public:
-    BlurModel(DepthTypeEnum depthType,
+    BlurModel(MathEnum math,
               double focus,
               double depthOfFocus,
               double radius,
-              double maxRadius,
-              int slices)
-        : _depthType( unnegatedDepthType(depthType) ) // a negated type is the type of -v, with -focus
-        , _focus(_depthType.sign * focus)
+              KernelLevels levels)
+        : _kind(eKindDirect)
+        , _scale(1.)
+        , _offset(0.)
+        , _focus(focus)
         , _halfDoF(depthOfFocus / 2)
         , _radius(radius)
-        , _maxRadius(maxRadius)
-        , _slices(slices)
+        , _levels( std::move(levels) )
     {
+        switch (math) {
+        case eMathDirect:
+            _scale = -1.; // s = C - v: larger values are farther
+            _offset = focus;
+            break;
+        case eMathNegDirect:
+            _offset = -focus; // s = v - C
+            break;
+        case eMathDepth:
+            _kind = eKindDepth;
+            break;
+        case eMathDepthNeg:
+            _kind = eKindDepth;
+            _scale = -1.;
+            _focus = std::abs(focus);
+            break;
+        case eMathFar0:
+            _kind = eKindDisparity;
+            break;
+        case eMathFar1:
+            _kind = eKindDisparity;
+            _scale = -1.;
+            _offset = 1.;
+            _focus = 1. - focus;
+            break;
+        case eMathFarNeg0:
+            _kind = eKindDisparity;
+            _scale = -1.;
+            _focus = std::abs(focus);
+            break;
+        case eMathFarNeg1:
+            _kind = eKindDisparity;
+            _offset = 1.;
+            _focus = 1. - std::abs(focus);
+            break;
+        }
     }
 
     float sliceCoordinate(double v) const
     {
-        if ( !(_maxRadius > 0.) ) {
-            return 0.f;
+        const double blur = blurRadius(v);
+        if ( std::isnan(blur) || (blur == 0.) ) {
+            return 0.f; // in focus
         }
-        const double blur = blurRadius(_depthType.sign * v);
-        if ( std::isnan(blur) ) {
-            return 0.f;
-        }
-        const double q = blur * _slices / _maxRadius;
+        // level 0, but out of focus (see isInFocus())
+        const float k = (std::max)( 0.5f, static_cast<float>( _levels.level( std::abs(blur) ) ) );
 
-        return static_cast<float>( (std::max)( static_cast<double>(-_slices), (std::min)(static_cast<double>(_slices), q) ) );
+        return (blur < 0.) ? -k : k;
     }
 
-private:
-    // the signed blur radius of a (non-negated) Depth value v
+    // the signed blur radius of a Depth value v: positive in front of the focus plane, negative
+    // behind it, 0 (or NaN) in focus
     double blurRadius(double v) const
     {
-        double s = 0.; // the signed defocus, before the depth of focus
-        switch (_depthType.type) {
-        case eDepthTypeDepth:
-        case eDepthTypeDisparity: {
-            const double ratio = (_depthType.type == eDepthTypeDepth) ? ( (v > 0.) ? _focus / v : 0. ) : v / _focus;
+        const double w = _scale * v + _offset;
+        double s = w; // the signed defocus, before the depth of field
+        if (_kind != eKindDirect) {
+            const double ratio = (_kind == eKindDepth) ? ( (w > 0.) ? _focus / w : 0. ) : w / _focus;
             s = ( (ratio > 0.) ? ratio : 0. ) - 1.; // NaN or <= 0: at infinity
-            break;
-        }
-        case eDepthTypeDisparityOffset:
-            s = v - _focus;
-            break;
-        case eDepthTypeDirect:
-            s = _focus - v; // larger values are farther
-            break;
-        case eDepthTypeNegatedDepth:
-        case eDepthTypeNegatedDisparity:
-            assert(false); // unnegated in the constructor
-            break;
         }
         const double d = (std::max)(0., std::abs(s) - _halfDoF);
 
         return _radius * ( (s < 0.) ? -d : d );
     }
 
-    SignedDepthType _depthType; // never a negated type
+    const KernelLevels& levels() const { return _levels; }
+
+private:
+    enum KindEnum
+    {
+        eKindDirect, // s = w
+        eKindDepth, // s = focus/w - 1
+        eKindDisparity, // s = w/focus - 1
+    };
+
+    KindEnum _kind;
+    double _scale; // w = scale*v + offset
+    double _offset;
     double _focus;
     double _halfDoF;
     double _radius;
-    double _maxRadius;
-    int _slices;
+    KernelLevels _levels;
 };
 
-// The weight in slice k of a pixel with the slice coordinate q, which is shared by its two
-// neighbouring slices k0 = floor(q) and k0 + 1: it is fully in slice k0, the farther one, and
-// partly (q - k0) in slice k0 + 1. Since slice k0 + 1 is merged over slice k0, the pixel is a
-// linear blend of the two blur sizes, which changes continuously with q (no banding).
+// Whether a pixel with the slice coordinate q is in focus (its blur is 0, see BlurModel). These
+// pixels never get the level-0 kernel; Blur Inside blurs them, and also the other pixels of an
+// unblurred level 0 (see blurAndMergeSlice()).
+bool
+isInFocus(float q)
+{
+    return q == 0.f;
+}
+
+// The slice of a pixel with the slice coordinate q (see BlurModel): its kernel level, signed.
+int
+sliceOf(float q)
+{
+    return static_cast<int>(q); // rounded toward 0
+}
+
+// The weight in slice k of a pixel with the slice coordinate q: a pixel is in one slice.
 float
 sliceWeight(float q,
             int k)
 {
-    return (q >= k + 1) ? 0.f : (std::max)( 0.f, (std::min)(1.f, q - k + 1) );
+    return (sliceOf(q) == k) ? 1.f : 0.f;
 }
 
 // The weight of a pixel with the slice coordinate q in the estimate of the background hidden by
-// slice k (k > 0): the part of the pixel that is not in slice k or in a nearer slice (1 - the sum
-// of its weights in them), times 1 if the pixel is not blurrier than slice k (|q| <= k), fading
-// to 0 at |q| = k + 1. The blurrier pixels are left out, since the estimate is blurred with the
-// kernel of slice k: they would show as sharp texture around a blurred foreground. Their part of
-// the hidden background is left to the final normalization by the coverage, as without the fill.
+// slice k (k > 0): 1 if the pixel is behind slice k and not blurrier than it, else 0. The
+// blurrier pixels are left out, since the estimate is blurred with the kernel of slice k: they
+// would show as sharp texture around a blurred foreground. Their part of the hidden background
+// is left to the final normalization by the coverage, as without the fill.
 float
 behindWeight(float q,
              int k)
 {
-    const float notInSlice = (std::max)( 0.f, (std::min)(1.f, k - q) );
-    const float notBlurrier = (std::max)( 0.f, (std::min)(1.f, k + 1 - std::abs(q)) );
+    const int j = sliceOf(q);
 
-    return notInSlice * notBlurrier;
+    return ( (j < k) && (std::abs(j) <= k) ) ? 1.f : 0.f;
 }
 
 // Set the channels [first, first + nComps] of layer (which covers crop) to the premultiplied
@@ -378,235 +640,10 @@ setWeightedImage(CImg<cimgpix_t>& layer,
     }
 }
 
-// The 1D Gaussian kernel of standard deviation sigma, truncated to |x| <= half, normalized.
-CImg<cimgpix_t>
-truncatedGaussianKernel(double sigma,
-                        int half)
-{
-    CImg<cimgpix_t> k(2 * half + 1, 1, 1, 1, 0.f);
-    cimg_forX(k, x) {
-        const double d = x - half;
-        k(x) = static_cast<cimgpix_t>( std::exp( -d * d / (2 * sigma * sigma) ) );
-    }
-    k /= static_cast<cimgpix_t>( k.sum() );
-
-    return k;
-}
-
-// The costs, in direct convolution taps, of convolving img by a kernel directly, at directTaps
-// taps per pixel, and with the FFT, at fftCost taps per pixel of the padded FFT image of area
-// fftArea. Each caller has its own cost model (FFT size and cost) and comparison.
-struct ConvolutionCost
-{
-    double direct;
-    double fft;
-};
-
-ConvolutionCost
-convolutionCost(const CImg<cimgpix_t>& img,
-                double directTaps,
-                double fftArea,
-                double fftCost)
-{
-    return { directTaps * img.width() * img.height(), fftCost * fftArea };
-}
-
-// In-place convolution of all channels of img by the centered kernel k times scale, with the FFT.
-void
-convolveAllChannelsFFT(CImg<cimgpix_t>& img,
-                       const CImg<cimgpix_t>& k,
-                       double scale,
-                       const ImageEffect& effect)
-{
-    std::vector<int> chans( img.spectrum() );
-    for (int c = 0; c < img.spectrum(); ++c) {
-        chans[c] = c;
-    }
-    cimgConvolveFFT( img, chans, k, scale, -(k.width() / 2), -(k.height() / 2), effect );
-}
-
-// In-place separable Gaussian blur of all channels of img, of standard deviations (sigmaX,
-// sigmaY), truncated to |dx| <= halfX and |dy| <= halfY, with zero boundary conditions (as the
-// other apertures). Large kernels use the FFT, whose cost does not depend on the kernel size,
-// with the same (separable) kernel; small ones a direct convolution along each axis.
-void
-truncatedGaussianBlur(CImg<cimgpix_t>& img,
-                      double sigmaX,
-                      double sigmaY,
-                      int halfX,
-                      int halfY,
-                      const ImageEffect& effect)
-{
-    const bool blurX = (halfX > 0) && (sigmaX > 0.);
-    const bool blurY = (halfY > 0) && (sigmaY > 0.);
-    if (!blurX && !blurY) {
-        return;
-    }
-    const CImg<cimgpix_t> kx = blurX ? truncatedGaussianKernel(sigmaX, halfX) : CImg<cimgpix_t>(1, 1, 1, 1, 1.f);
-    const CImg<cimgpix_t> ky = blurY ? truncatedGaussianKernel(sigmaY, halfY).get_transpose() : CImg<cimgpix_t>(1, 1, 1, 1, 1.f);
-    // the direct convolution costs one tap per pixel and kernel pixel along each axis, the FFT
-    // about kGaussianFFTCost taps per pixel of the padded FFT image
-    const double fftArea = static_cast<double>( cimgFFTSize( static_cast<unsigned int>(img.width() + kx.width() - 1) ) ) *
-                           cimgFFTSize( static_cast<unsigned int>(img.height() + ky.height() - 1) );
-    const ConvolutionCost cost = convolutionCost(img, kx.width() + ky.height(), fftArea, kGaussianFFTCost);
-    if (cost.direct > cost.fft) {
-        CImg<cimgpix_t> k( kx.width(), ky.height() );
-        cimg_forXY(k, x, y) {
-            k(x, y) = kx(x) * ky(0, y);
-        }
-        convolveAllChannelsFFT(img, k, 1., effect);
-
-        return;
-    }
-    for (int c = 0; c < img.spectrum() && !effect.abort(); ++c) {
-        CImg<cimgpix_t> channel = img.get_shared_channel(c);
-        if (blurX) {
-            channel.convolve(kx, 0);
-        }
-        if (blurY) {
-            channel.convolve(ky, 0);
-        }
-    }
-}
-
-// In-place Gaussian blur of all channels of img for the blur radii (rx, ry) (see
-// kGaussianSigmaPerRadius).
-void
-gaussianBlur(CImg<cimgpix_t>& img,
-             double rx,
-             double ry,
-             const ImageEffect& effect)
-{
-    truncatedGaussianBlur( img, rx * kGaussianSigmaPerRadius, ry * kGaussianSigmaPerRadius,
-                           static_cast<int>( std::floor(rx) ), static_cast<int>( std::floor(ry) ), effect );
-}
-
-// In-place disc blur of all channels of a planar image, with elliptic radii rx, ry (in pixels).
-// Pixels outside of the image are zero, as with the other apertures (see render()).
-// The disc is antialiased: a pixel at distance d from the center of a disc of radius r is covered
-// by about clamp(r + 0.5 - d, 0, 1). This is approximated separately along each kernel row dy:
-// the row has a weight v (the coverage of its center pixel), and is a box filter whose two end
-// pixels have a fractional weight f, so that each row is computed in O(1) using row prefix sums:
-// O(width*height*(2*ry+1)) per channel. Exact along the two axes of the ellipse.
-void
-discBlur(CImg<cimgpix_t>& img,
-         double rx,
-         double ry,
-         const ImageEffect& effect)
-{
-    const int W = img.width();
-    const int H = img.height();
-    if ( (W <= 0) || (H <= 0) || ( (rx < 0.5) && (ry < 0.5) ) ) {
-        return;
-    }
-    // row dy: pixels |dx| < hw have weight v, pixels |dx| == hw have weight v*f
-    // (hw == 0: only the center pixel, with weight v)
-    struct KernelRow { int hw; float f; float v; };
-    const int Ry = static_cast<int>( std::floor(ry + 0.5) );
-    std::vector<KernelRow> rows(2 * Ry + 1);
-    double total = 0.; // sum of the kernel weights
-    for (int dy = -Ry; dy <= Ry; ++dy) {
-        // the weight of the row pixels is zero at a = the half-chord of the ellipse of radii rx+0.5, ry+0.5
-        const double t = dy / (ry + 0.5);
-        const double a = (rx + 0.5) * std::sqrt( (std::max)(0., 1. - t * t) );
-        KernelRow& r = rows[dy + Ry];
-        r.hw = static_cast<int>( std::floor(a) );
-        r.f = static_cast<float>(a - r.hw);
-        r.v = static_cast<float>( (std::min)( 1., ry + 0.5 - std::abs(dy) ) );
-        total += r.v * ( (r.hw == 0) ? 1. : (2 * r.hw - 1 + 2 * r.f) );
-    }
-    const double norm = 1. / total;
-    CImg<double> prefix(W + 1, H);
-    CImg<cimgpix_t> res(W, H);
-    for (int c = 0; c < img.spectrum(); ++c) {
-        if ( effect.abort() ) {
-            return;
-        }
-        cimg_forY(img, y) {
-            double sum = 0.;
-            prefix(0, y) = 0.;
-            for (int x = 0; x < W; ++x) {
-                sum += img(x, y, 0, c);
-                prefix(x + 1, y) = sum;
-            }
-        }
-        cimg_forXY(res, x, y) {
-            double sum = 0.;
-            for (int dy = -Ry; dy <= Ry; ++dy) {
-                const int yy = y + dy;
-                if ( (yy < 0) || (yy >= H) ) {
-                    continue;
-                }
-                const KernelRow& r = rows[dy + Ry];
-                double rowSum;
-                if (r.hw == 0) {
-                    rowSum = img(x, yy, 0, c);
-                } else {
-                    const int m = r.hw - 1; // half-width of the full-weight part
-                    rowSum = prefix( (std::min)(x + m, W - 1) + 1, yy ) - prefix( (std::max)(x - m, 0), yy );
-                    if (x - r.hw >= 0) {
-                        rowSum += r.f * img(x - r.hw, yy, 0, c);
-                    }
-                    if (x + r.hw < W) {
-                        rowSum += r.f * img(x + r.hw, yy, 0, c);
-                    }
-                }
-                sum += r.v * rowSum;
-            }
-            res(x, y) = static_cast<cimgpix_t>(sum * norm);
-        }
-        img.get_shared_channel(c) = res;
-    }
-} // discBlur
-
-// In-place blur of all channels of a planar image by the custom aperture kernel, scaled so that
-// its larger dimension is the blur diameter (for the radii rx, ry in pixels). Pixels outside of
-// the image are zero.
-void
-customBlur(CImg<cimgpix_t>& img,
-           const CImg<cimgpix_t>& kernel,
-           double rx,
-           double ry,
-           const ImageEffect& effect)
-{
-    const double sx = 2 * rx;
-    const double sy = 2 * ry;
-    const int kw = kernel.width();
-    const int kh = kernel.height();
-    const double scale = 1. / (std::max)(kw, kh);
-    // odd kernel sizes, so that the kernel center is a pixel center: all slices are aligned
-    const int nx = 2 * static_cast<int>( std::floor( (kw * sx * scale - 1.) / 2. + 0.5 ) ) + 1;
-    const int ny = 2 * static_cast<int>( std::floor( (kh * sy * scale - 1.) / 2. + 0.5 ) ) + 1;
-    if ( (nx <= 1) && (ny <= 1) ) {
-        return; // less than a pixel: no blur
-    }
-    // moving average (antialiased) to shrink the kernel; it is nearest-neighbor when enlarging, so use linear then
-    const int interpolation = ( (nx <= kw) && (ny <= kh) ) ? 2 : 3;
-    const CImg<cimgpix_t> k = kernel.get_resize( (std::max)(1, nx), (std::max)(1, ny), 1, 1, interpolation );
-    const double sum = k.sum();
-    if ( !(sum > 0.) ) {
-        return;
-    }
-    // Direct convolution costs about 1 ns per pixel and kernel pixel, and the FFT about 100 ns per
-    // pixel of the zero-padded power-of-two image (measured with CImg 3.x without FFTW).
-    const double fftArea = static_cast<double>( cimg::nearest_pow2( static_cast<unsigned int>(img.width() + k.width() - 1) ) ) *
-                           cimg::nearest_pow2( static_cast<unsigned int>(img.height() + k.height() - 1) );
-    const ConvolutionCost cost = convolutionCost( img, static_cast<double>( k.size() ), fftArea, 100. );
-    if (cost.direct < cost.fft) {
-        const CImg<cimgpix_t> kn = k / static_cast<cimgpix_t>(sum);
-        for (int c = 0; c < img.spectrum() && !effect.abort(); ++c) {
-            img.get_shared_channel(c).convolve(kn, 0); // zero boundary conditions, centered kernel
-        }
-
-        return;
-    }
-    convolveAllChannelsFFT(img, k, 1. / sum, effect);
-} // customBlur
-
-// The Blur Inside kernel: a separable [a, b, a] of variance 2a = 0.25 (a standard deviation of
-// 0.5 pixel), so a = 0.125 and b = 0.75, whatever the aperture.
-constexpr float kInsideCenter = 0.75f;
-constexpr float kInsideSide = (1.f - kInsideCenter) / 2;
+// The Blur Inside kernel: the separable binomial [a, b, a] with a = 1/8 and b = 1 - 2a = 3/4,
+// whatever the aperture: a variance of 2a = 1/4 (a standard deviation of 0.5 pixel).
+constexpr float kInsideSide = 0.125f;
+constexpr float kInsideCenter = 1.f - 2 * kInsideSide;
 
 // In-place "blur inside" of all channels of img (see kInsideCenter), at the render scale: a
 // Gaussian with the same standard deviation at a reduced scale.
@@ -616,7 +653,8 @@ insideBlur(CImg<cimgpix_t>& img,
            const ImageEffect& effect)
 {
     if ( isProxyScale(renderScale) ) {
-        truncatedGaussianBlur(img, 0.5 * renderScale.x, 0.5 * renderScale.y, 1, 1, effect);
+        const double sigma = std::sqrt(2. * kInsideSide);
+        truncatedGaussianBlur(img, sigma * renderScale.x, sigma * renderScale.y, 1, 1, effect);
         return;
     }
     const CImg<cimgpix_t> kx(3, 1, 1, 1, kInsideSide, kInsideCenter, kInsideSide);
@@ -624,33 +662,6 @@ insideBlur(CImg<cimgpix_t>& img,
     for (int c = 0; c < img.spectrum() && !effect.abort(); ++c) {
         img.get_shared_channel(c).convolve(kx, 0).convolve(ky, 0); // zero boundary conditions
     }
-}
-
-// In-place blur of all channels of img by the aperture, with the blur radii (rx, ry) in pixels.
-// The custom kernel is only used by eApertureCustom. Returns false if the effect was aborted.
-bool
-apertureBlur(CImg<cimgpix_t>& img,
-             ApertureEnum aperture,
-             const CImg<cimgpix_t>& kernel,
-             double rx,
-             double ry,
-             const ImageEffect& effect)
-{
-    switch (aperture) {
-    case eApertureCustom:
-        customBlur(img, kernel, rx, ry, effect);
-        break;
-    case eApertureDisc:
-        // a pixel at distance d from the center has the weight clamp(r - d, 0, 1) for a radius r:
-        // the disc of discBlur() with a radius of r - 0.5
-        discBlur(img, rx - 0.5, ry - 0.5, effect);
-        break;
-    case eApertureGaussian:
-        gaussianBlur(img, rx, ry, effect);
-        break;
-    }
-
-    return !effect.abort();
 }
 
 // A rectangle that bounds nothing, in a W x H image (see addPixel()).
@@ -673,32 +684,31 @@ addPixel(OfxRectI& b,
     b.y2 = (std::max)(b.y2, y + 1);
 }
 
-// The channels of a slice layer (see render()): the premultiplied slice image [0, nComps), the
-// slice mask, the all-ones image, and, with the background fill, the premultiplied background
-// behind the slice [behind(), behind() + nComps) and its mask.
+// The channels of a slice layer (see setSliceLayer()): the premultiplied slice image [0, nComps),
+// the slice mask, and, with the background fill, the premultiplied background behind the slice
+// [behind(), behind() + nComps) and its mask.
 struct LayerChannels
 {
     int nComps;
 
     int mask() const { return nComps; }
-    int ones() const { return nComps + 1; }
-    int behind() const { return nComps + 2; }
+    int behind() const { return nComps + 1; }
     int behindMask() const { return behind() + nComps; }
-    int sliceCount() const { return ones() + 1; } // without the background fill
+    int sliceCount() const { return mask() + 1; } // without the background fill
     int fillCount() const { return behindMask() + 1; } // with the background fill
 };
 
 // Before merging the blurred slice layer over result (see mergeOver()), fill the background that
-// the slice hides: where the slice covers result (its normalized blurred mask a is above minMask),
-// the part of result that is not covered yet (1 - coverage: the holes of the farther slices,
-// behind the slice and the nearer ones) gets the blurred background behind the slice, normalized
-// by its blurred weight (the layer channels after the all-ones image, see render()). The fill is
-// partial where the background around is only partly known: its fraction is the normalized
-// blurred background weight over 1 - a, the part of the kernel that is not the slice. This
-// fraction also keeps the estimate bounded where its weight is small (e.g. FFT rounding).
+// the slice hides: where the slice covers result (its blurred mask a is above minMask), the part
+// of result that is not covered yet (1 - coverage: the holes of the farther slices, behind the
+// slice and the nearer ones) gets the blurred background behind the slice, normalized by its
+// blurred weight (the layer channels after the slice mask, see setSliceLayer()). The fill is
+// partial where the background around is only partly known: its fraction is the blurred
+// background weight over 1 - a, the part of the kernel that is not the slice. This fraction also
+// keeps the estimate bounded where its weight is small (e.g. FFT rounding).
 // Without the fill, the final division by the coverage would show the slice color alone where its
 // blurred mask is partial: a hard inner edge on a blurred foreground over a sharp background
-// (ZDefocus.md, "Partial occlusion").
+// (ZDefocus.md, section 8.5).
 void
 fillHiddenBackground(CImg<cimgpix_t>& result,
                      const CImg<cimgpix_t>& layer,
@@ -707,20 +717,19 @@ fillHiddenBackground(CImg<cimgpix_t>& result,
                      float minMask)
 {
     cimg_forXY(layer, x, y) {
-        const float ones = layer(x, y, 0, ch.ones());
         float& coverage = result(crop.x1 + x, crop.y1 + y, 0, ch.nComps);
-        if ( !(ones > kMinWeight) || !(coverage < 1.f) ) {
+        if ( !(coverage < 1.f) ) {
             continue;
         }
-        const float a = layer(x, y, 0, ch.mask()) / ones;
+        const float a = layer(x, y, 0, ch.mask());
         const float open = 1.f - a; // the part of the kernel that is not the slice
-        const float known = layer(x, y, 0, ch.behindMask()) / ones; // the part that is background
+        const float known = layer(x, y, 0, ch.behindMask()); // the part that is background
         if ( !(a > minMask) || !(open > kMinWeight) || !(known > 0.f) ) {
             continue;
         }
         const float hidden = 1.f - coverage;
         // fraction filled: min(1, known/open); the estimate: background color / known
-        const float scale = hidden / ( ones * (std::max)(known, open) );
+        const float scale = hidden / (std::max)(known, open);
         for (int c = 0; c < ch.nComps; ++c) {
             result(crop.x1 + x, crop.y1 + y, 0, c) += scale * layer(x, y, 0, ch.behind() + c);
         }
@@ -728,9 +737,9 @@ fillHiddenBackground(CImg<cimgpix_t>& result,
     }
 }
 
-// Merge the blurred slice layer (the slice color, the slice mask and the blurred all-ones image,
-// see render()) over result, at the offset (crop.x1, crop.y1). The slice is first normalized by
-// the blurred all-ones image (normalized convolution).
+// Merge the blurred slice layer (the premultiplied slice color and the slice mask, see
+// setSliceLayer()) over result, at the offset (crop.x1, crop.y1). Where the slice is opaque, it
+// hides result, even a NaN or infinite value there (0 times it would be NaN).
 void
 mergeOver(CImg<cimgpix_t>& result,
           const CImg<cimgpix_t>& layer,
@@ -738,57 +747,26 @@ mergeOver(CImg<cimgpix_t>& result,
           const LayerChannels& ch)
 {
     cimg_forXY(layer, x, y) {
-        const float ones = layer(x, y, 0, ch.ones());
-        if ( !(ones > kMinWeight) ) {
-            continue;
-        }
         // clamp the mask: it may have small negative values (ringing) after the FFT
-        const float a = (std::max)( 0.f, (std::min)(1.f, layer(x, y, 0, ch.mask()) / ones) );
+        const float a = (std::max)( 0.f, (std::min)(1.f, layer(x, y, 0, ch.mask())) );
+        const float behind = 1.f - a; // the part of result that the slice does not hide
         for (int c = 0; c < ch.nComps; ++c) {
             float& r = result(crop.x1 + x, crop.y1 + y, 0, c);
-            r = layer(x, y, 0, c) / ones + (1.f - a) * r;
+            r = ( (behind == 0.f) && !std::isfinite(r) ) ? layer(x, y, 0, c) : layer(x, y, 0, c) + behind * r;
         }
         float& coverage = result(crop.x1 + x, crop.y1 + y, 0, ch.nComps);
-        coverage = a + (1.f - a) * coverage;
+        coverage = a + behind * coverage;
     }
 }
 
-// Whether an image with these premultiplication and components has unpremultiplied colors.
-bool
-isUnpremultipliedRGBA(PreMultiplicationEnum premult,
-                      int nComps)
-{
-    return (nComps == 4) && (premult == eImageUnPreMultiplied);
-}
-
-// The Source image within rect, premultiplied.
-CImg<cimgpix_t>
-loadPremultiplied(const Image& src,
-                  const OfxRectI& rect)
-{
-    const int nComps = src.getPixelComponentCount();
-    const bool unpremultiplied = isUnpremultipliedRGBA(src.getPreMultiplication(), nComps);
-    CImg<cimgpix_t> img(rect.x2 - rect.x1, rect.y2 - rect.y1, 1, nComps, 0.f);
-
-    cimg_forXY(img, x, y) {
-        const float* s = static_cast<const float*>( src.getPixelAddress(rect.x1 + x, rect.y1 + y) );
-        if (s) {
-            const float a = unpremultiplied ? s[3] : 1.f;
-            for (int c = 0; c < nComps; ++c) {
-                img(x, y, 0, c) = (unpremultiplied && c < 3) ? s[c] * a : s[c];
-            }
-        }
-    }
-
-    return img;
-}
-
-// The slice coordinate (see BlurModel) of each pixel of rect, from the Depth image.
-// A pixel without depth has the value 0: at infinity for Depth and Disparity, and a value of 0 for
-// Disparity with Offset and Direct.
+// The slice coordinate (see BlurModel) of each pixel of rect, from the Depth image. Outside of
+// the Source edges srcEdges (see sourceEdges()), a pixel has the depth of the Source edge pixel
+// that is repeated there (see loadPremultiplied()). A pixel without depth has the value 0: at
+// infinity for the depth and disparity maths, and a value of 0 for Direct and -Direct.
 CImg<float>
 sliceCoordinates(const Image* depth,
                  const OfxRectI& rect,
+                 const OfxRectI& srcEdges,
                  CImgKernelChannelEnum depthChannel,
                  const BlurModel& blurModel)
 {
@@ -796,7 +774,8 @@ sliceCoordinates(const Image* depth,
     const int depthComps = depth ? depth->getPixelComponentCount() : 0;
 
     cimg_forXY(sliceCoord, x, y) {
-        const float* dp = depth ? static_cast<const float*>( depth->getPixelAddress(rect.x1 + x, rect.y1 + y) ) : nullptr;
+        const OfxPointI p = clampToBounds(rect.x1 + x, rect.y1 + y, srcEdges);
+        const float* dp = depth ? static_cast<const float*>( depth->getPixelAddress(p.x, p.y) ) : nullptr;
         sliceCoord(x, y) = blurModel.sliceCoordinate( dp ? cimgKernelValue(dp, depthComps, depthChannel) : 0. );
     }
 
@@ -804,7 +783,7 @@ sliceCoordinates(const Image* depth,
 }
 
 // The bounding box of the pixels of each slice k in [-slices, slices] (at index k + slices),
-// empty (x1 >= x2) if the slice has no pixels. A pixel is in the slices where its weight is not 0.
+// empty (x1 >= x2) if the slice has no pixels.
 std::vector<OfxRectI>
 sliceBoxes(const CImg<float>& sliceCoord,
            int slices)
@@ -812,53 +791,82 @@ sliceBoxes(const CImg<float>& sliceCoord,
     std::vector<OfxRectI> sliceBox( 2 * slices + 1, emptyRect( sliceCoord.width(), sliceCoord.height() ) );
 
     cimg_forXY(sliceCoord, x, y) {
-        const float q = sliceCoord(x, y);
-        const int k0 = static_cast<int>( std::floor(q) );
-        addPixel(sliceBox[k0 + slices], x, y);
-        if ( (k0 < slices) && (q > k0) ) {
-            addPixel(sliceBox[k0 + 1 + slices], x, y);
-        }
+        addPixel(sliceBox[sliceOf( sliceCoord(x, y) ) + slices], x, y);
     }
 
     return sliceBox;
 }
 
-// Write the merged result (which covers procRect, see render()), divided by its coverage and
-// unpremultiplied if the Source is (srcPremult), to dst within outRect.
-void
-writeOutput(const CImg<cimgpix_t>& result,
-            const OfxRectI& procRect,
-            const OfxRectI& outRect,
-            PreMultiplicationEnum srcPremult,
-            Image& dst)
+// The Bloom factor of each kernel level k in [0, levels.count()]: 1 + (gain - 1)*R(k)/Rmax, with
+// R(k) the blur radius of level k (levelBlurRadius()) and Rmax that of the last level, so that the
+// boost grows with the blur, is the full gain on the last level, and is 1 on an unblurred level 0.
+// All the factors are 1 if no level is blurred.
+std::vector<double>
+bloomFactors(const KernelLevels& levels,
+             double gain)
 {
-    const int nComps = result.spectrum() - 1;
-    const bool unpremultiplied = isUnpremultipliedRGBA(srcPremult, nComps);
-
-    for (int y = outRect.y1; y < outRect.y2; ++y) {
-        float* d = static_cast<float*>( dst.getPixelAddress(outRect.x1, y) );
-        if (!d) {
-            continue;
+    std::vector<double> factor(levels.count() + 1, 1.);
+    const double maxRadius = levelBlurRadius( levels, levels.count() );
+    if (maxRadius > 0.) {
+        for (std::size_t k = 0; k < factor.size(); ++k) {
+            factor[k] = 1. + (gain - 1.) * levelBlurRadius( levels, static_cast<int>(k) ) / maxRadius;
         }
-        for (int x = outRect.x1; x < outRect.x2; ++x, d += nComps) {
-            const int ix = x - procRect.x1;
-            const int iy = y - procRect.y1;
-            const float coverage = result(ix, iy, 0, nComps);
-            const float norm = (coverage > kMinWeight) ? (1.f / coverage) : 0.f;
-            for (int c = 0; c < nComps; ++c) {
-                d[c] = result(ix, iy, 0, c) * norm;
-            }
-            if ( unpremultiplied && (d[3] > 0.f) ) {
-                const float a = d[3];
-                d[0] /= a;
-                d[1] /= a;
-                d[2] /= a;
-            }
+    }
+
+    return factor;
+}
+
+// The Gamma Correction of the RGB channels of the premultiplied image img, in place, before the
+// blur (see kParamBloomGammaHint): the values in (0, 1) are raised to the power kBloomGamma, and
+// the negative values, which have no light, are 0 in this linear space. writeOutput() inverts it.
+void
+applyGammaCorrection(CImg<cimgpix_t>& img)
+{
+    if ( !hasRGB( img.spectrum() ) ) {
+        return;
+    }
+    for (int c = 0; c < 3; ++c) {
+        cimg_forXY(img, x, y) {
+            const float v = img(x, y, 0, c);
+            img(x, y, 0, c) = (v <= 0.f) ? 0.f : gammaCorrect(v, kBloomGamma);
         }
     }
 }
 
-// What the blurs of the slices of a render share (see render()).
+// The Bloom of the RGB channels of the premultiplied image img, in place, before the blur (see
+// kParamBloomHint): the out-of-focus pixels (not isInFocus() of their slice coordinate in
+// sliceCoord) whose Rec. 709 luminance (as the Luminance options of Depth Channel and Filter
+// Channel) is above threshold are multiplied by the factor of their kernel level (see
+// bloomFactors()).
+void
+applyBloom(CImg<cimgpix_t>& img,
+           const CImg<float>& sliceCoord,
+           const std::vector<double>& factor,
+           double threshold)
+{
+    if ( !hasRGB( img.spectrum() ) ) {
+        return;
+    }
+    cimg_forXY(img, x, y) {
+        const float q = sliceCoord(x, y);
+        if ( isInFocus(q) ) {
+            continue;
+        }
+        float rgb[3];
+        for (int c = 0; c < 3; ++c) {
+            rgb[c] = img(x, y, 0, c);
+        }
+        if ( !(cimgKernelValue(rgb, 3, eCImgKernelLuminance) > threshold) ) {
+            continue;
+        }
+        const std::size_t k = (std::min)( static_cast<std::size_t>( std::abs( sliceOf(q) ) ), factor.size() - 1 );
+        for (int c = 0; c < 3; ++c) {
+            img(x, y, 0, c) = static_cast<float>(rgb[c] * factor[k]);
+        }
+    }
+}
+
+// What the blurs of the slices of a render share (see renderResult() and defocusSlices()).
 struct SliceContext
 {
     const CImg<cimgpix_t>& img; // the premultiplied Source, within the processed region
@@ -866,14 +874,71 @@ struct SliceContext
     OfxRectI procBox; // the processed region, in img coordinates: {0, 0, width, height}
     LayerChannels channels;
     ApertureEnum aperture;
-    const CImg<cimgpix_t>& kernel; // the custom aperture kernel
+    const ImageFilter& image; // the Image filter of eApertureImage
+    double shape; // the Filter Shape of eApertureBlend
+    const BladedFilter* bladed; // the filter of eApertureBladed
     OfxPointD renderScale;
     bool fillBackground;
     bool blurInside;
 };
 
-// Blur slice k, whose pixels are within box, with the blur radii (in pixels) radius, and merge
-// it over result (see render()). layer is a work buffer. Returns false if the effect was aborted.
+// The box b grown by (hx, hy) on each side, within the processed region.
+OfxRectI
+growWithinProcessed(const OfxRectI& b,
+                    int hx,
+                    int hy,
+                    const SliceContext& ctx)
+{
+    OfxRectI crop = {b.x1 - hx, b.y1 - hy, b.x2 + hx, b.y2 + hy};
+    Coords::rectIntersection(crop, ctx.procBox, &crop);
+
+    return crop;
+}
+
+// Merge the pixels of img within crop that the defocus does not blur, those of weight
+// weight(q) > 0 (q is the slice coordinate of the pixel), over result: they get the Blur Inside
+// kernel with Blur Inside, and are left as they are without it. layer is a work buffer.
+template <class WeightFunction>
+void
+mergeUnblurredPixels(const SliceContext& ctx,
+                     const OfxRectI& crop,
+                     WeightFunction weight,
+                     CImg<cimgpix_t>& layer,
+                     CImg<cimgpix_t>& result,
+                     const ImageEffect& effect)
+{
+    layer.assign(crop.x2 - crop.x1, crop.y2 - crop.y1, 1, ctx.channels.sliceCount(), 0.f);
+    setWeightedImage(layer, 0, ctx.img, ctx.sliceCoord, crop, weight);
+    if (ctx.blurInside) {
+        insideBlur(layer, ctx.renderScale, effect);
+    }
+    mergeOver(result, layer, crop, ctx.channels);
+}
+
+// Fill the layer of slice k within crop (see LayerChannels): the premultiplied slice image and
+// its mask, and, with the background fill, the premultiplied background behind the slice and its
+// mask, so that they are blurred together. The in-focus pixels are left out of slice 0 (see
+// blurAndMergeSlice()).
+void
+setSliceLayer(const SliceContext& ctx,
+              int k,
+              const OfxRectI& crop,
+              bool fill,
+              CImg<cimgpix_t>& layer)
+{
+    const LayerChannels& channels = ctx.channels;
+    const bool focus = (k == 0);
+    layer.assign(crop.x2 - crop.x1, crop.y2 - crop.y1, 1, fill ? channels.fillCount() : channels.sliceCount(), 0.f);
+    setWeightedImage(layer, 0, ctx.img, ctx.sliceCoord, crop,
+                     [k, focus](float q) { return (focus && isInFocus(q)) ? 0.f : sliceWeight(q, k); });
+    if (fill) {
+        setWeightedImage(layer, channels.behind(), ctx.img, ctx.sliceCoord, crop, [k](float q) { return behindWeight(q, k); });
+    }
+}
+
+// Blur slice k, whose pixels are within box, with the blur radii (in pixels) radius, and merge it
+// over result (see defocusSlices()). layer is a work buffer. Returns false if the effect was
+// aborted.
 bool
 blurAndMergeSlice(const SliceContext& ctx,
                   int k,
@@ -883,46 +948,48 @@ blurAndMergeSlice(const SliceContext& ctx,
                   CImg<cimgpix_t>& result,
                   const ImageEffect& effect)
 {
-    const LayerChannels& channels = ctx.channels;
-    // Only process the slice bounding box, grown by the kernel radius (where the blurred slice is
-    // non-zero) and by the kernel radius again (the pixels read to blur it, used by the
-    // normalization), so that small slices are cheap.
-    const int hx = blurPadding(radius.x);
-    const int hy = blurPadding(radius.y);
-    OfxRectI crop = {box.x1 - 2 * hx, box.y1 - 2 * hy, box.x2 + 2 * hx, box.y2 + 2 * hy};
-    Coords::rectIntersection(crop, ctx.procBox, &crop);
-    // The layer channels: the premultiplied slice image, the slice mask, the all-ones image,
-    // and, to fill the background hidden by the slices in front of the focal plane, the
-    // premultiplied background behind the slice and its mask. They are blurred together.
-    // With Blur Inside, the in-focus pixels (q = 0) are left out of slice 0, and blurred below.
-    const bool fill = ctx.fillBackground && (k > 0);
-    const bool inside = ctx.blurInside && (k == 0);
-    layer.assign(crop.x2 - crop.x1, crop.y2 - crop.y1, 1, fill ? channels.fillCount() : channels.sliceCount(), 0.f);
-    setWeightedImage(layer, 0, ctx.img, ctx.sliceCoord, crop,
-                     [k, inside](float q) { return (inside && q == 0.f) ? 0.f : sliceWeight(q, k); });
-    layer.get_shared_channel( channels.ones() ).fill(1.f);
-    if (fill) {
-        setWeightedImage(layer, channels.behind(), ctx.img, ctx.sliceCoord, crop, [k](float q) { return behindWeight(q, k); });
+    // The pixels that the defocus does not blur: all of slice 0 when level 0 is not blurred (a
+    // radius of 0), within the reach of the Blur Inside kernel.
+    if ( (k == 0) && (radius.x <= 0.) && (radius.y <= 0.) ) {
+        mergeUnblurredPixels(ctx, growWithinProcessed(box, 1, 1, ctx), [](float q) { return sliceWeight(q, 0); },
+                             layer, result, effect);
+
+        return true;
     }
-    if ( !apertureBlur(layer, ctx.aperture, ctx.kernel, radius.x, radius.y, effect) ) {
+    // Only process the slice bounding box, grown by the kernel radius (where the blurred slice is
+    // non-zero), so that small slices are cheap. The background behind the slice is used there
+    // too, and is blurred from the pixels around: with the fill, grow the box by the kernel
+    // radius again.
+    const bool fill = ctx.fillBackground && (k > 0);
+    const int grow = fill ? 2 : 1;
+    const OfxRectI crop = growWithinProcessed(box, grow * blurPadding(radius.x), grow * blurPadding(radius.y), ctx);
+    setSliceLayer(ctx, k, crop, fill, layer);
+    if ( !apertureBlur(layer, ctx.aperture, ctx.image, ctx.shape, ctx.bladed, radius.x, radius.y, effect) ) {
         return false;
     }
     if (fill) {
         // a fraction of the mask of a single pixel, whose blurred mask is 1/(kernel area)
         const double kernelArea = (std::max)(1., OFXS_PI * radius.x * radius.y);
-        fillHiddenBackground( result, layer, crop, channels, static_cast<float>(kFillMinPixelMask / kernelArea) );
+        fillHiddenBackground( result, layer, crop, ctx.channels,
+                              static_cast<float>(kFillMinPixelMask / kernelArea) );
     }
-    mergeOver(result, layer, crop, channels);
-    if (inside) {
-        layer.assign(crop.x2 - crop.x1, crop.y2 - crop.y1, 1, channels.sliceCount(), 0.f);
-        setWeightedImage(layer, 0, ctx.img, ctx.sliceCoord, crop, [](float q) { return (q == 0.f) ? 1.f : 0.f; });
-        layer.get_shared_channel( channels.ones() ).fill(1.f);
-        insideBlur(layer, ctx.renderScale, effect);
-        mergeOver(result, layer, crop, channels);
+    mergeOver(result, layer, crop, ctx.channels);
+    // The in-focus pixels (isInFocus()) are in slice 0 but never get its kernel: merge them over
+    // the blurred slice 0.
+    if (k == 0) {
+        mergeUnblurredPixels(ctx, crop, [](float q) { return isInFocus(q) ? 1.f : 0.f; }, layer, result, effect);
     }
 
     return true;
 }
+
+// The aperture of a render (see ZDefocusPlugin::getAperture()), and the Image filter that
+// eApertureImage uses.
+struct ApertureChoice
+{
+    ApertureEnum aperture;
+    ImageFilter image;
+};
 
 ////////////////////////////////////////////////////////////////////////////////
 /** @brief The plugin that does our work */
@@ -936,18 +1003,49 @@ public:
         , _srcClip( fetchClip(kOfxImageEffectSimpleSourceClipName) )
         , _depthClip( fetchClip(kClipDepth) )
         , _filterClip( fetchClip(kClipFilter) )
+        , _maskClip( fetchClip(kClipMask) )
+        , _processR( fetchBooleanParam(kParamProcessR) )
+        , _processG( fetchBooleanParam(kParamProcessG) )
+        , _processB( fetchBooleanParam(kParamProcessB) )
+        , _processA( fetchBooleanParam(kParamProcessA) )
         , _depthChannel( fetchChoiceParam(kParamDepthChannel) )
-        , _depthType( fetchChoiceParam(kParamDepthType) )
+        , _math( fetchChoiceParam(kParamMath) )
+        , _output( fetchChoiceParam(kParamOutput) )
+        , _showImage( fetchBooleanParam(kParamShowImage) )
+        , _fillForeground( fetchBooleanParam(kParamFillForeground) )
+        , _focus( fetchDoubleParam(kParamFocus) )
         , _useFocusPoint( fetchBooleanParam(kParamUseFocusPoint) )
         , _focusPoint( fetchDouble2DParam(kParamFocusPoint) )
-        , _focus( fetchDoubleParam(kParamFocus) )
         , _depthOfFocus( fetchDoubleParam(kParamDepthOfFocus) )
+        , _blurInside( fetchBooleanParam(kParamBlurInside) )
         , _size( fetchDoubleParam(kParamSize) )
         , _maxSize( fetchDoubleParam(kParamMaxSize) )
-        , _slices( fetchIntParam(kParamSlices) )
-        , _aperture( fetchChoiceParam(kParamAperture) )
-        , _fillBackground( fetchBooleanParam(kParamFillBackground) )
-        , _blurInside( fetchBooleanParam(kParamBlurInside) )
+        , _autoLayerSpacing( fetchBooleanParam(kParamAutoLayerSpacing) )
+        , _layers( fetchIntParam(kParamLayers) )
+        , _layerCurve( fetchDoubleParam(kParamLayerCurve) )
+        , _filterType( fetchChoiceParam(kParamBokehFilter) )
+        , _filterChannel( fetchChoiceParam(kParamFilterChannel) )
+        , _useInputChannels( fetchBooleanParam(kParamUseInputChannels) )
+        , _imageFilter( fetchChoiceParam(kParamImageFilter) )
+        , _clampImageFilter( fetchBooleanParam(kParamClampImageFilter) )
+        , _filterShape( fetchDoubleParam(kParamFilterShape) )
+        , _aspectRatio( fetchDoubleParam(kParamAspectRatio) )
+        , _blades( fetchIntParam(kParamBlades) )
+        , _roundness( fetchDoubleParam(kParamRoundness) )
+        , _rotation( fetchDoubleParam(kParamRotation) )
+        , _innerSize( fetchDoubleParam(kParamInnerSize) )
+        , _innerFeather( fetchDoubleParam(kParamInnerFeather) )
+        , _innerBrightness( fetchDoubleParam(kParamInnerBrightness) )
+        , _catadioptricSize( fetchDoubleParam(kParamCatadioptricSize) )
+        , _catadioptric( fetchBooleanParam(kParamCatadioptric) )
+        , _bloomGamma( fetchBooleanParam(kParamBloomGamma) )
+        , _bloom( fetchBooleanParam(kParamBloom) )
+        , _bloomThreshold( fetchDoubleParam(kParamBloomThreshold) )
+        , _bloomGain( fetchDoubleParam(kParamBloomGain) )
+        , _maskApply( paramExists(kParamMaskApply) ? fetchBooleanParam(kParamMaskApply) : nullptr )
+        , _maskInvert( fetchBooleanParam(kParamMaskInvert) )
+        , _maskFringe( fetchBooleanParam(kParamMaskFringe) )
+        , _mix( fetchDoubleParam(kParamMix) )
     {
         assert( _dstClip && (!_dstClip->isConnected() || _dstClip->getPixelComponents() == ePixelComponentRGBA ||
                              _dstClip->getPixelComponents() == ePixelComponentRGB ||
@@ -955,9 +1053,14 @@ public:
         assert( _srcClip && (!_srcClip->isConnected() || _srcClip->getPixelComponents() == ePixelComponentRGBA ||
                              _srcClip->getPixelComponents() == ePixelComponentRGB ||
                              _srcClip->getPixelComponents() == ePixelComponentAlpha) );
-        assert(_depthClip && _filterClip);
-        assert(_depthChannel && _depthType && _useFocusPoint && _focusPoint && _focus && _depthOfFocus &&
-               _size && _maxSize && _slices && _aperture && _fillBackground && _blurInside);
+        assert(_depthClip && _filterClip && _maskClip);
+        assert(_processR && _processG && _processB && _processA && _depthChannel && _math && _output && _showImage &&
+               _fillForeground && _focus && _useFocusPoint && _focusPoint && _depthOfFocus && _blurInside && _size &&
+               _maxSize && _autoLayerSpacing && _layers && _layerCurve && _filterType && _filterChannel &&
+               _useInputChannels && _imageFilter && _clampImageFilter && _filterShape && _aspectRatio &&
+               _blades && _roundness && _rotation && _innerSize && _innerFeather && _innerBrightness && _catadioptricSize &&
+               _catadioptric &&
+               _bloomGamma && _bloom && _bloomThreshold && _bloomGain && _maskInvert && _maskFringe && _mix);
 
         updateGUI();
         // Hosts that ignore normalised defaults (OFX 1.1 hosts such as VEGAS, and Resolve) give the
@@ -978,26 +1081,83 @@ private:
     // the focus value at the given time, read from the depth at the focus point if necessary
     double getFocusValue(double time, const OfxPointD& renderScale, const Image* depth, CImgKernelChannelEnum depthChannel) const;
 
-    // the custom aperture kernel from the Filter input; empty if it is not available
-    CImg<cimgpix_t> getCustomKernel(const RenderArguments &args);
+    // the Image filter from the Filter input (nComps Source channels); empty if it is not available
+    ImageFilter getImageFilter(const RenderArguments &args, int nComps);
+    BladedFilter getBladedFilter(double time) const;
+
+    // the kernel levels at the given time (see KernelLevels)
+    KernelLevels getLevels(double time) const;
+
+    // the blur model at the given time, with the kernel levels levels (see BlurModel)
+    BlurModel getBlurModel(double time, const OfxPointD& renderScale, const Image* depth, CImgKernelChannelEnum depthChannel,
+                           const KernelLevels& levels) const;
+
+    // the Disc filter of the Filter Shape shape
+    static ApertureEnum discAperture(double shape);
+
+    // the aperture of the Result output (nComps Source channels)
+    ApertureChoice getAperture(const RenderArguments &args, int nComps);
+
+    // the mix of the output with the Source, with the Mask image mask (nullptr if not applied)
+    OutputMix getOutputMix(double time, const Image* mask) const;
+
+    // the Result output: the defocused image
+    void renderResult(const RenderArguments &args, const Image& src, const Image* depth, Image& dst);
+
+    // the Focal Plane Setup and Layer Setup outputs
+    void renderSetup(const RenderArguments &args, OutputEnum output, const Image& src, const Image* depth, Image& dst);
+
+    // the Filter Shape Setup output
+    void renderFilterShape(const RenderArguments &args, Image& dst);
 
     // the ImageEffect owns these
     Clip* _dstClip;
     Clip* _srcClip;
     Clip* _depthClip;
     Clip* _filterClip;
+    Clip* _maskClip;
+    BooleanParam* _processR;
+    BooleanParam* _processG;
+    BooleanParam* _processB;
+    BooleanParam* _processA;
     ChoiceParam* _depthChannel;
-    ChoiceParam* _depthType;
+    ChoiceParam* _math;
+    ChoiceParam* _output;
+    BooleanParam* _showImage;
+    BooleanParam* _fillForeground;
+    DoubleParam* _focus;
     BooleanParam* _useFocusPoint;
     Double2DParam* _focusPoint;
-    DoubleParam* _focus;
     DoubleParam* _depthOfFocus;
+    BooleanParam* _blurInside;
     DoubleParam* _size;
     DoubleParam* _maxSize;
-    IntParam* _slices;
-    ChoiceParam* _aperture;
-    BooleanParam* _fillBackground;
-    BooleanParam* _blurInside;
+    BooleanParam* _autoLayerSpacing;
+    IntParam* _layers;
+    DoubleParam* _layerCurve;
+    ChoiceParam* _filterType;
+    ChoiceParam* _filterChannel;
+    BooleanParam* _useInputChannels;
+    ChoiceParam* _imageFilter;
+    BooleanParam* _clampImageFilter;
+    DoubleParam* _filterShape;
+    DoubleParam* _aspectRatio;
+    IntParam* _blades;
+    DoubleParam* _roundness;
+    DoubleParam* _rotation;
+    DoubleParam* _innerSize;
+    DoubleParam* _innerFeather;
+    DoubleParam* _innerBrightness;
+    DoubleParam* _catadioptricSize;
+    BooleanParam* _catadioptric;
+    BooleanParam* _bloomGamma;
+    BooleanParam* _bloom;
+    DoubleParam* _bloomThreshold;
+    DoubleParam* _bloomGain;
+    BooleanParam* _maskApply; // only on hosts where the Mask input always looks connected
+    BooleanParam* _maskInvert;
+    BooleanParam* _maskFringe;
+    DoubleParam* _mix;
 };
 
 
@@ -1025,49 +1185,346 @@ ZDefocusPlugin::getFocusValue(double time,
     return std::isnan(v) ? focus : v; // a NaN depth is not a usable focus
 }
 
-CImg<cimgpix_t>
-ZDefocusPlugin::getCustomKernel(const RenderArguments &args)
+ImageFilter
+ZDefocusPlugin::getImageFilter(const RenderArguments &args,
+                               int nComps)
 {
-    CImg<cimgpix_t> kernel;
+    ImageFilter f;
+    const double time = args.time;
 
     if ( !_filterClip->isConnected() ) {
-        return kernel;
+        return f;
     }
-    auto_ptr<const Image> filter( _filterClip->fetchImage(args.time) );
+    auto_ptr<const Image> filter( _filterClip->fetchImage(time) );
     if ( !filter.get() ) {
-        return kernel;
+        return f;
     }
     checkBadRenderScaleOrField(filter, args);
     if (filter->getPixelDepth() != eBitDepthFloat) {
         cimgThrowBitDepthUnsupported(*this);
     }
+    f.nComps = nComps;
+    f.perChannel = _useInputChannels->getValueAtTime(time);
+    const int imageFilter = _imageFilter->getValueAtTime(time);
+    f.filter = kImageFilters[ ( (imageFilter >= 0) && ( imageFilter < static_cast<int>(sizeof(kImageFilters) / sizeof(kImageFilters[0]) ) ) ) ?
+                              imageFilter : kImageFilterDefault ];
+    f.clamp = _clampImageFilter->getValueAtTime(time);
     // the kernel is the Filter image within its (finite) RoD
     OfxRectD rod;
     OfxPointD formatCenter;
-    cimgGetFilterRoD(*this, _filterClip, args.time, &rod, &formatCenter);
+    cimgGetFilterRoD(*this, _filterClip, time, &rod, &formatCenter);
     OfxRectI kernelRect;
     Coords::toPixelEnclosing(rod, args.renderScale, _filterClip->getPixelAspectRatio(), &kernelRect);
-    if ( !Coords::rectIntersection(kernelRect, filter->getBounds(), &kernelRect) ) {
-        return kernel;
+    if ( Coords::rectIsEmpty(kernelRect) ) {
+        return f;
     }
-    // alpha, or luminance if there is no alpha (single-channel filters are alpha)
-    const int key = (filter->getPixelComponentCount() == 4) ? eCImgKernelA : eCImgKernelLuminance;
-    cimgExtractKernel(*filter, kernelRect, key, &kernel);
-    // The bokeh is the bounding box of the significant kernel pixels: ignore faint tails
-    // (e.g. a soft edge, or noise), which would make the bokeh smaller than the blur size.
-    const cimgpix_t threshold = static_cast<cimgpix_t>( kKernelThreshold * kernel.max() );
-    if ( !(threshold > 0) ) {
-        return CImg<cimgpix_t>();
-    }
-    OfxRectI box = emptyRect( kernel.width(), kernel.height() );
-    cimg_forXY(kernel, x, y) {
-        if (kernel(x, y) > threshold) {
-            addPixel(box, x, y);
+    // the Filter Channel, and with Use Input Channels the channels of the Source (pixels outside of
+    // the Filter image are 0)
+    f.kernels.resize(1);
+    cimgExtractKernel(*filter, kernelRect, _filterChannel->getValueAtTime(time), &f.kernels[0]);
+    if (f.perChannel) {
+        static const int rgba[4] = {eCImgKernelR, eCImgKernelG, eCImgKernelB, eCImgKernelA};
+        for (int c = 0; c < nComps; ++c) {
+            f.kernels.emplace_back();
+            cimgExtractKernel(*filter, kernelRect, (nComps == 1) ? eCImgKernelA : rgba[c], &f.kernels.back());
         }
     }
-    kernel.crop(box.x1, box.y1, box.x2 - 1, box.y2 - 1);
+    if ( !(f.kernels[0].sum() > 0.) ) {
+        f.kernels.clear(); // no kernel: the Disc filter
+    }
 
-    return (kernel.sum() > 0.) ? kernel : CImg<cimgpix_t>();
+    return f;
+}
+
+BladedFilter
+ZDefocusPlugin::getBladedFilter(double time) const
+{
+    return BladedFilter( _blades->getValueAtTime(time), _roundness->getValueAtTime(time), _rotation->getValueAtTime(time),
+                         _innerSize->getValueAtTime(time), _innerFeather->getValueAtTime(time),
+                         _innerBrightness->getValueAtTime(time), _catadioptric->getValueAtTime(time),
+                         _catadioptricSize->getValueAtTime(time) );
+}
+
+KernelLevels
+ZDefocusPlugin::getLevels(double time) const
+{
+    const double maxRadius = _maxSize->getValueAtTime(time);
+    if ( _autoLayerSpacing->getValueAtTime(time) ) {
+        return KernelLevels(maxRadius);
+    }
+
+    return KernelLevels( maxRadius, (std::max)( 1, (std::min)(_layers->getValueAtTime(time), kMaxLayers) ),
+                         _layerCurve->getValueAtTime(time) );
+}
+
+BlurModel
+ZDefocusPlugin::getBlurModel(double time,
+                             const OfxPointD& renderScale,
+                             const Image* depth,
+                             CImgKernelChannelEnum depthChannel,
+                             const KernelLevels& levels) const
+{
+    return BlurModel( static_cast<MathEnum>( _math->getValueAtTime(time) ),
+                      getFocusValue(time, renderScale, depth, depthChannel),
+                      (std::max)( 0., _depthOfFocus->getValueAtTime(time) ),
+                      _size->getValueAtTime(time),
+                      levels );
+}
+
+ApertureEnum
+ZDefocusPlugin::discAperture(double shape)
+{
+    if ( !(shape > 0.) ) {
+        return eApertureGaussian; // also NaN
+    }
+
+    return (shape < 1.) ? eApertureBlend : eApertureDisc;
+}
+
+// The blur radii (rx, ry) of a filter of aspect ratio (width over height) aspect, whose larger
+// dimension is the blur radius r (see kParamAspectRatioHint).
+OfxPointD
+aspectRadius(const OfxPointD& r,
+             double aspect)
+{
+    if ( !(aspect > 0.) ) {
+        return r;
+    }
+
+    return { r.x * (std::min)(1., aspect), r.y * (std::min)(1., 1. / aspect) };
+}
+
+void
+ZDefocusPlugin::renderSetup(const RenderArguments &args,
+                            OutputEnum output,
+                            const Image& src,
+                            const Image* depth,
+                            Image& dst)
+{
+    const double time = args.time;
+    const CImgKernelChannelEnum depthChannel = static_cast<CImgKernelChannelEnum>( _depthChannel->getValueAtTime(time) );
+    const double size = _size->getValueAtTime(time);
+    const double maxRadius = _maxSize->getValueAtTime(time);
+    const KernelLevels levels = getLevels(time);
+    const BlurModel blurModel = getBlurModel(time, args.renderScale, depth, depthChannel, levels);
+    const bool showImage = (output == eOutputFocalPlane) && _showImage->getValueAtTime(time);
+    const int nComps = dst.getPixelComponentCount();
+    const OfxRectI srcEdges = sourceEdges(src);
+    OfxRectI outRect;
+    if ( !Coords::rectIntersection(args.renderWindow, src.getBounds(), &outRect) ) {
+        return;
+    }
+    for (int y = outRect.y1; y < outRect.y2; ++y) {
+        float* d = static_cast<float*>( dst.getPixelAddress(outRect.x1, y) );
+        if (!d) {
+            continue;
+        }
+        for (int x = outRect.x1; x < outRect.x2; ++x, d += nComps) {
+            const OfxPointI p = clampToBounds(x, y, srcEdges);
+            const float* dp = depth ? static_cast<const float*>( depth->getPixelAddress(p.x, p.y) ) : nullptr;
+            const double r = blurModel.blurRadius( dp ? cimgKernelValue(dp, depth->getPixelComponentCount(), depthChannel) : 0. );
+            // the blur over Size: red in front, green in focus, blue behind
+            float rgb[3] = {0.f, 0.f, 0.f};
+            const bool inFocus = (r == 0.) || std::isnan(r);
+            if (inFocus) {
+                rgb[1] = 1.f;
+            } else {
+                const double a = std::abs(r);
+                double v = (std::min)(a, maxRadius);
+                if (output == eOutputLayer) {
+                    const int k = levels.level(a);
+                    if ( k < levels.count() ) {
+                        v = levels.radius(k);
+                    }
+                }
+                rgb[(r > 0.) ? 0 : 2] = static_cast<float>(v / size);
+            }
+            const float* s = static_cast<const float*>( src.getPixelAddress(x, y) );
+            if (showImage) {
+                // the image at half intensity, under the colors (1 where set) at half intensity
+                for (int c = 0; c < 3; ++c) {
+                    rgb[c] = 0.5f * ( (rgb[c] != 0.f) ? 1.f : 0.f ) + ( (s && hasRGB(nComps)) ? 0.5f * s[c] : 0.f );
+                }
+            }
+            if ( hasRGB(nComps) ) {
+                for (int c = 0; c < 3; ++c) {
+                    d[c] = rgb[c];
+                }
+            }
+            if (nComps != 3) {
+                // the alpha is 0, or the image alpha with Show Image
+                d[nComps - 1] = (showImage && s) ? s[nComps - 1] : 0.f;
+            }
+        }
+    }
+}
+
+void
+ZDefocusPlugin::renderFilterShape(const RenderArguments &args,
+                                  Image& dst)
+{
+    const double time = args.time;
+    const FilterTypeEnum filterType = static_cast<FilterTypeEnum>( _filterType->getValueAtTime(time) );
+    const double shape = _filterShape->getValueAtTime(time);
+    const double aspect = _aspectRatio->getValueAtTime(time);
+    const ApertureEnum aperture = discAperture(shape);
+    CImg<cimgpix_t> kernel;
+    if (filterType == eFilterTypeImage) {
+        ImageFilter image = getImageFilter(args, 1);
+        if ( !image.empty() ) {
+            kernel = std::move(image.kernels[0]);
+        }
+    }
+    // the filter at the radius R, at the center of the kFilterShapeSize x kFilterShapeSize image (in
+    // pixels at full resolution)
+    const double R = kFilterShapeSize / 2.;
+    const OfxPointD radius = (filterType == eFilterTypeImage) ? OfxPointD{R, R} : aspectRadius({R, R}, aspect);
+    // the Bladed filter, antialiased, at full resolution: it fills the image (its corners are at
+    // the radius R, along the larger dimension)
+    // the Disc's coverage reaches up to half an output pixel beyond the radius along the smaller
+    // axis (see kDiscEdgeInset); the Gaussian and the blend are truncated at the radius
+    const bool disc = (aperture != eApertureGaussian) && (aperture != eApertureBlend);
+    const OfxPointD margin = disc ? OfxPointD{0.5 / args.renderScale.x, 0.5 / args.renderScale.y} : OfxPointD{0., 0.};
+    CImg<cimgpix_t> bladed;
+    if (filterType == eFilterTypeBladed) {
+        const int h = kFilterShapeSize / 2;
+        bladed = getBladedFilter(time).kernel(h, h, radius.x, radius.y);
+    }
+    const double kernelScale = kernel.is_empty() ? 1. : kFilterShapeSize / static_cast<double>( (std::max)( kernel.width(), kernel.height() ) );
+    const double kernelMax = kernel.is_empty() ? 1. : kernel.max();
+    const int nComps = dst.getPixelComponentCount();
+    const OfxRectI& window = args.renderWindow;
+    for (int y = window.y1; y < window.y2; ++y) {
+        float* d = static_cast<float*>( dst.getPixelAddress(window.x1, y) );
+        if (!d) {
+            continue;
+        }
+        for (int x = window.x1; x < window.x2; ++x, d += nComps) {
+            const double px = (x + 0.5) / args.renderScale.x - R;
+            const double py = (y + 0.5) / args.renderScale.y - R;
+            double w = 0.;
+            if ( !bladed.is_empty() ) {
+                const int bx = static_cast<int>( std::floor(px + R) );
+                const int by = static_cast<int>( std::floor(py + R) );
+                if ( (bx >= 0) && (by >= 0) && ( bx < bladed.width() ) && ( by < bladed.height() ) ) {
+                    w = bladed(bx, by);
+                }
+            } else if ( !kernel.is_empty() ) {
+                // the kernel, scaled to the image size and by the aspect ratio, centered
+                const double u = px / ( kernelScale * radius.x / R ) + kernel.width() / 2.;
+                const double v = py / ( kernelScale * radius.y / R ) + kernel.height() / 2.;
+                if ( (u >= 0.) && (v >= 0.) && ( u < kernel.width() ) && ( v < kernel.height() ) ) {
+                    w = kernel.linear_atXY(static_cast<float>(u - 0.5), static_cast<float>(v - 0.5), 0, 0) / kernelMax;
+                }
+            } else if ( ( std::abs(px) <= radius.x + margin.x ) && ( std::abs(py) <= radius.y + margin.y ) ) {
+                const double dist = std::hypot(px / radius.x, py / radius.y); // 1 at the radius
+                switch (aperture) {
+                case eApertureGaussian:
+                    w = std::exp(-4. * dist * dist);
+                    break;
+                case eApertureBlend:
+                    w = blendWeight(dist, shape);
+                    break;
+                default: { // the disc, with its edge kDiscEdgeInset inside the radius (see apertureBlur())
+                    // the coverage of the output pixel, of half sizes (hx, hy) at full resolution
+                    const double f = ( (std::max)(radius.x, radius.y) - kDiscEdgeInset ) / (std::max)(radius.x, radius.y);
+                    const double hx = 0.5 / args.renderScale.x;
+                    const double hy = 0.5 / args.renderScale.y;
+                    w = ellipseCoverage(px - hx, px + hx, py - hy, py + hy, radius.x * f, radius.y * f) / (4. * hx * hy);
+                    break;
+                }
+                }
+            }
+            for (int c = 0; c < nComps; ++c) {
+                d[c] = static_cast<float>(w);
+            }
+        }
+    }
+}
+
+// The blur radii (in pixels) of the kernel of slice k (see levelBlurRadius()), with the aperture
+// aperture, on pixels of aspect ratio par, for a filter of aspect ratio aspect (see
+// aspectRadius()). The Image filter keeps the shape of the Filter in pixels (which have the same
+// aspect ratio as the Source's), so its radius is the same number of pixels along x and y.
+OfxPointD
+slicePixelRadius(const KernelLevels& levels,
+                 int k,
+                 ApertureEnum aperture,
+                 const OfxPointD& renderScale,
+                 double par,
+                 double aspect)
+{
+    const double rk = levelBlurRadius(levels, k);
+
+    return (aperture == eApertureImage) ? pixelRadius(rk, renderScale, 1.) : aspectRadius(pixelRadius(rk, renderScale, par), aspect);
+}
+
+// Blur each non-empty slice (sliceBox, see sliceBoxes()) and merge it over result, from far (most
+// negative) to near, so that the nearer slices occlude the farther ones. The last channel of
+// result accumulates the slice masks (merged over), which writeOutput() divides by: this fills
+// the holes left in the far slices by the near slices, which would otherwise produce dark halos
+// around in-focus foreground objects. Returns false if the effect was aborted.
+bool
+defocusSlices(const SliceContext& ctx,
+              const KernelLevels& levels,
+              const std::vector<OfxRectI>& sliceBox,
+              double par,
+              double aspect,
+              CImg<cimgpix_t>& result,
+              const ImageEffect& effect)
+{
+    const int slices = levels.count();
+    CImg<cimgpix_t> layer; // the work buffer of the slices
+    for (int k = -slices; k <= slices; ++k) {
+        const OfxRectI& box = sliceBox[k + slices];
+        if (box.x1 >= box.x2) {
+            continue; // empty slice
+        }
+        if ( effect.abort() ) {
+            return false;
+        }
+        const OfxPointD radius = slicePixelRadius(levels, k, ctx.aperture, ctx.renderScale, par, aspect);
+        if ( !blurAndMergeSlice(ctx, k, radius, box, layer, result, effect) ) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+ApertureChoice
+ZDefocusPlugin::getAperture(const RenderArguments &args,
+                            int nComps)
+{
+    const double time = args.time;
+    // in draft mode or proxy mode, always use the Gaussian aperture
+    const bool draft = args.renderQualityDraft || isProxyScale(args.renderScale);
+    ApertureChoice choice{ draft ? eApertureGaussian : discAperture( _filterShape->getValueAtTime(time) ), ImageFilter() };
+
+    if (draft) {
+        return choice;
+    }
+    const FilterTypeEnum filterType = static_cast<FilterTypeEnum>( _filterType->getValueAtTime(time) );
+    if (filterType == eFilterTypeImage) {
+        // without a usable Filter image, the Disc filter
+        choice.image = getImageFilter(args, nComps);
+        if ( !choice.image.empty() ) {
+            choice.aperture = eApertureImage;
+        }
+    } else if (filterType == eFilterTypeBladed) {
+        choice.aperture = eApertureBladed;
+    }
+
+    return choice;
+}
+
+OutputMix
+ZDefocusPlugin::getOutputMix(double time,
+                             const Image* mask) const
+{
+    return OutputMix{ _mix->getValueAtTime(time), mask, _maskInvert->getValueAtTime(time), _maskFringe->getValueAtTime(time),
+                      { _processR->getValueAtTime(time), _processG->getValueAtTime(time), _processB->getValueAtTime(time),
+                        _processA->getValueAtTime(time) } };
 }
 
 void
@@ -1088,6 +1545,13 @@ ZDefocusPlugin::render(const RenderArguments &args)
     if (dst->getPixelDepth() != eBitDepthFloat) {
         cimgThrowBitDepthUnsupported(*this);
     }
+    const OutputEnum output = static_cast<OutputEnum>( _output->getValueAtTime(time) );
+    if (output == eOutputFilterShape) {
+        fillBlack(*this, renderWindow, args.renderScale, dst.get());
+        renderFilterShape(args, *dst);
+
+        return;
+    }
 
     auto_ptr<const Image> src( _srcClip->isConnected() ?
                                _srcClip->fetchImage(time) : nullptr );
@@ -1107,7 +1571,7 @@ ZDefocusPlugin::render(const RenderArguments &args)
         cimgThrowBitDepthUnsupported(*this);
     }
     // all the images are float: clear the message of cimgThrowBitDepthUnsupported() if a previous
-    // render posted it (the Filter image is checked below, in getCustomKernel())
+    // render posted it (the Filter image is checked below, in getImageFilter())
     clearPersistentMessage();
 
     // the pixels that are not rendered below (outside of the Source) are black
@@ -1115,56 +1579,70 @@ ZDefocusPlugin::render(const RenderArguments &args)
     if ( !src.get() ) {
         return;
     }
-
-    // get the parameters
-    const CImgKernelChannelEnum depthChannel = static_cast<CImgKernelChannelEnum>( _depthChannel->getValueAtTime(time) );
-    const DepthTypeEnum depthType = static_cast<DepthTypeEnum>( _depthType->getValueAtTime(time) );
-    const double maxRadius = _maxSize->getValueAtTime(time);
-    const int slices = (std::max)( 1, _slices->getValueAtTime(time) );
-    const bool fillBackground = _fillBackground->getValueAtTime(time);
-    const bool blurInside = _blurInside->getValueAtTime(time);
-    const ApertureEnum paramAperture = static_cast<ApertureEnum>( _aperture->getValueAtTime(time) );
-    // in draft mode or proxy mode, always use the Gaussian aperture
-    ApertureEnum aperture = ( args.renderQualityDraft || isProxyScale(args.renderScale) ) ? eApertureGaussian : paramAperture;
-    CImg<cimgpix_t> kernel;
-    if (aperture == eApertureCustom) {
-        kernel = getCustomKernel(args);
-        if ( kernel.is_empty() ) {
-            aperture = eApertureDisc;
-        }
+    if (output == eOutputResult) {
+        renderResult(args, *src, depth.get(), *dst);
+    } else {
+        renderSetup(args, output, *src, depth.get(), *dst);
     }
-    const BlurModel blurModel( depthType,
-                               getFocusValue(time, args.renderScale, depth.get(), depthChannel),
-                               (std::max)( 0., _depthOfFocus->getValueAtTime(time) ),
-                               _size->getValueAtTime(time),
-                               maxRadius,
-                               slices );
+} // ZDefocusPlugin::render
 
-    // compute the region to process: the render window, padded by the maximum blur size
-    const OfxPointI pad = renderPadding(maxRadius, args.renderScale);
-    OfxRectI procRect = { renderWindow.x1 - pad.x, renderWindow.y1 - pad.y, renderWindow.x2 + pad.x, renderWindow.y2 + pad.y };
-    if ( !Coords::rectIntersection(procRect, src->getBounds(), &procRect) ) {
+// The stages of the Result output (ZDefocus.md describes each one): load the Source, give each
+// pixel its slice coordinate from the Depth, apply the Gamma Correction and the Bloom, blur and
+// merge the slices from far to near, and write the merged result, normalized by its coverage.
+void
+ZDefocusPlugin::renderResult(const RenderArguments &args,
+                             const Image& src,
+                             const Image* depth,
+                             Image& dst)
+{
+    const double time = args.time;
+    const int nComps = dst.getPixelComponentCount();
+    const CImgKernelChannelEnum depthChannel = static_cast<CImgKernelChannelEnum>( _depthChannel->getValueAtTime(time) );
+    const KernelLevels levels = getLevels(time);
+    const ApertureChoice aperture = getAperture(args, nComps);
+    const BladedFilter bladed = getBladedFilter(time);
+    const BlurModel blurModel = getBlurModel(time, args.renderScale, depth, depthChannel, levels);
+    auto_ptr<const Image> mask( ( ( !_maskApply || _maskApply->getValueAtTime(time) ) && _maskClip->isConnected() ) ?
+                                _maskClip->fetchImage(time) : nullptr );
+    if ( mask.get() ) {
+        checkBadRenderScaleOrField(mask, args);
+    }
+    const OutputMix mix = getOutputMix( time, mask.get() );
+
+    // the rendered pixels: the render window within the Source (outside of it, black)
+    OfxRectI outRect;
+    if ( !Coords::rectIntersection(args.renderWindow, src.getBounds(), &outRect) ) {
         return;
     }
+    // The region to process: the rendered pixels, padded by the maximum blur size, so that it
+    // contains the kernel of every rendered pixel. Outside of the Source, its edge pixels are
+    // repeated, with their depth (edge-repeat boundary conditions): the image edges are neither
+    // darkened nor brightened, and the masks of the near slices do not fall below 1 there (the
+    // far slices would show through).
+    const double par = clipPAR(_srcClip);
+    const OfxPointI pad = renderPadding(_maxSize->getValueAtTime(time), args.renderScale, par);
+    const OfxRectI procRect = { outRect.x1 - pad.x, outRect.y1 - pad.y, outRect.x2 + pad.x, outRect.y2 + pad.y };
     const int W = procRect.x2 - procRect.x1;
     const int H = procRect.y2 - procRect.y1;
 
-    const CImg<cimgpix_t> img = loadPremultiplied(*src, procRect);
-    const CImg<float> sliceCoord = sliceCoordinates(depth.get(), procRect, depthChannel, blurModel);
-    const std::vector<OfxRectI> sliceBox = sliceBoxes(sliceCoord, slices);
-
-    // Blur each slice and merge it over the result, from far (most negative) to near.
-    // The last channel of result accumulates the slice masks (merged over), and is used to
-    // normalize the result: this fills the holes left in the far slices by the near slices,
-    // which would otherwise produce dark halos around in-focus foreground objects.
-    // Each slice is blurred as a normalized convolution: pixels outside of the processed region
-    // are zero for all apertures, and the blurred slice is divided by the blur of an all-ones
-    // image. Without this, the masks of the near slices would fall below 1 near the image edges,
-    // and the far slices would show through.
-    const SliceContext context{ img, sliceCoord, {0, 0, W, H}, LayerChannels{nComps}, aperture, kernel,
-                                args.renderScale, fillBackground, blurInside };
+    // 1. the premultiplied Source and the slice coordinate of each pixel
+    const OfxRectI srcEdges = sourceEdges(src);
+    CImg<cimgpix_t> img = loadPremultiplied(src, procRect, srcEdges);
+    const CImg<float> sliceCoord = sliceCoordinates(depth, procRect, srcEdges, depthChannel, blurModel);
+    // 2. the Gamma Correction and the Bloom, before the blur
+    const bool gamma = _bloomGamma->getValueAtTime(time);
+    if (gamma) {
+        applyGammaCorrection(img);
+    }
+    if ( _bloom->getValueAtTime(time) ) {
+        applyBloom( img, sliceCoord, bloomFactors( levels, _bloomGain->getValueAtTime(time) ), _bloomThreshold->getValueAtTime(time) );
+    }
+    // 3. blur and merge the slices. Pixels outside of the processed region are zero for all
+    // apertures: only the processed pixels that are not rendered read them.
+    const SliceContext context{ img, sliceCoord, {0, 0, W, H}, LayerChannels{nComps}, aperture.aperture, aperture.image,
+                                _filterShape->getValueAtTime(time), &bladed, args.renderScale,
+                                _fillForeground->getValueAtTime(time), _blurInside->getValueAtTime(time) };
     CImg<cimgpix_t> result(W, H, 1, nComps + 1, 0.f);
-    CImg<cimgpix_t> layer;
     try {
         // Register this effect so that CImg's abort test (cimg_abort_test, see CImgFilter.h)
         // can stop the long convolutions when the host aborts the render.
@@ -1172,29 +1650,16 @@ ZDefocusPlugin::render(const RenderArguments &args)
         // which does the same thing around its render() call. The scope ends with the try block,
         // also on any exception.
         const CImgAbortScope abortScope(this);
-        for (int k = -slices; k <= slices; ++k) {
-            const OfxRectI& box = sliceBox[k + slices];
-            if (box.x1 >= box.x2) {
-                continue; // empty slice
-            }
-            if ( abort() ) {
-                return;
-            }
-            const double sliceRadius = std::abs(k) * maxRadius / slices;
-            const OfxPointD radius = { sliceRadius * args.renderScale.x, sliceRadius * args.renderScale.y };
-            if ( !blurAndMergeSlice(context, k, radius, box, layer, result, *this) ) {
-                return;
-            }
+        if ( !defocusSlices(context, levels, sliceBoxes( sliceCoord, levels.count() ), par, _aspectRatio->getValueAtTime(time),
+                            result, *this) ) {
+            return;
         }
     } catch (CImgAbortException&) {
         return;
     }
-
-    OfxRectI outRect;
-    if ( Coords::rectIntersection(renderWindow, procRect, &outRect) ) {
-        writeOutput(result, procRect, outRect, src->getPreMultiplication(), *dst);
-    }
-} // ZDefocusPlugin::render
+    // 4. the output, normalized by the coverage
+    writeOutput(result, procRect, outRect, src.getPreMultiplication(), gamma, src, mix, dst);
+} // ZDefocusPlugin::renderResult
 
 bool
 ZDefocusPlugin::isIdentity(const IsIdentityArguments &args,
@@ -1205,9 +1670,19 @@ ZDefocusPlugin::isIdentity(const IsIdentityArguments &args,
 {
     const double time = args.time;
 
-    // with no blur, Blur Inside still blurs every pixel (they are all in focus)
-    const bool noBlur = (_size->getValueAtTime(time) <= 0.) || (_maxSize->getValueAtTime(time) <= 0.);
-    if ( !_depthClip->isConnected() || ( noBlur && !_blurInside->getValueAtTime(time) ) ) {
+    if (static_cast<OutputEnum>( _output->getValueAtTime(time) ) != eOutputResult) {
+        return false;
+    }
+    // with no blur (every blur is at level 0 at Maximum Size kLevelMinRadius or less), Blur Inside
+    // still blurs every pixel; the Gamma Correction (which sets negative values to 0) and
+    // the Bloom change the image
+    const bool noBlur = (_size->getValueAtTime(time) <= 0.) ||
+                        (_maxSize->getValueAtTime(time) <= kLevelMinRadius);
+    const bool noChange = noBlur && !_blurInside->getValueAtTime(time) && !_bloom->getValueAtTime(time) &&
+                          !_bloomGamma->getValueAtTime(time);
+    const bool noProcess = !_processR->getValueAtTime(time) && !_processG->getValueAtTime(time) &&
+                           !_processB->getValueAtTime(time) && !_processA->getValueAtTime(time);
+    if ( !_depthClip->isConnected() || noChange || noProcess || (_mix->getValueAtTime(time) <= 0.) ) {
         identityClip = _srcClip;
 
         return true;
@@ -1220,6 +1695,13 @@ bool
 ZDefocusPlugin::getRegionOfDefinition(const RegionOfDefinitionArguments &args,
                                       OfxRectD &rod)
 {
+    if (static_cast<OutputEnum>( _output->getValueAtTime(args.time) ) == eOutputFilterShape) {
+        // kFilterShapeSize pixels (at full resolution) on each side
+        const double par = Coords::parOrOne( _dstClip->getPixelAspectRatio() );
+        rod = {0., 0., kFilterShapeSize * par, static_cast<double>(kFilterShapeSize)};
+
+        return true;
+    }
     if ( !_srcClip->isConnected() ) {
         return false;
     }
@@ -1234,20 +1716,26 @@ ZDefocusPlugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
                                      RegionOfInterestSetter &rois)
 {
     const double time = args.time;
-    const ApertureEnum aperture = static_cast<ApertureEnum>( _aperture->getValueAtTime(time) );
-    // same padding as in render(), converted from pixels to canonical coordinates
-    const OfxPointI pad = renderPadding(_maxSize->getValueAtTime(time), args.renderScale);
-    const double padX = pad.x * clipPAR(_srcClip) / args.renderScale.x;
+    const OutputEnum output = static_cast<OutputEnum>( _output->getValueAtTime(time) );
+    const bool image = static_cast<FilterTypeEnum>( _filterType->getValueAtTime(time) ) == eFilterTypeImage;
+    // the setup outputs read the pixel itself; the result reads the blur padding around it, the
+    // same padding as in renderResult(), converted from pixels to canonical coordinates
+    const double par = clipPAR(_srcClip);
+    const OfxPointI pad = (output == eOutputResult) ? renderPadding(_maxSize->getValueAtTime(time), args.renderScale, par) : OfxPointI{0, 0};
+    const double padX = pad.x * par / args.renderScale.x;
     const double padY = pad.y / args.renderScale.y;
     OfxRectD roi = args.regionOfInterest;
     roi.x1 -= padX;
     roi.x2 += padX;
     roi.y1 -= padY;
     roi.y2 += padY;
+    if (output == eOutputFilterShape) {
+        roi = {0., 0., 0., 0.}; // the Source and the Depth are not read
+    }
     rois.setRegionOfInterest(*_srcClip, roi);
     // the Depth RoI also contains the focus point pixel, which is read at render time
     OfxRectD depthRoI = roi;
-    if ( _useFocusPoint->getValueAtTime(time) ) {
+    if ( (output != eOutputFilterShape) && _useFocusPoint->getValueAtTime(time) ) {
         const double depthPar = clipPAR(_depthClip);
         OfxPointI pix;
         Coords::toPixel(_focusPoint->getValueAtTime(time), args.renderScale, depthPar, &pix);
@@ -1257,14 +1745,16 @@ ZDefocusPlugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
         Coords::rectBoundingBox(depthRoI, pixRectD, &depthRoI);
     }
     rois.setRegionOfInterest(*_depthClip, depthRoI);
-    // The custom aperture needs the whole Filter image. Else, the Filter is not used: set an empty
-    // RoI, since the default RoI is the output RoI ("The default RoI is simply the value passed in
-    // on the kOfxImageEffectPropRegionOfInterest inArgs property set"), so that the host does not
-    // render the kernel generator for nothing. At a reduced render scale (proxy), the Gaussian is
-    // used. Draft mode is only known at render time ("Property Set - render calls" for
-    // kOfxImageEffectPropRenderQualityDraft), so a draft render may ask for the Filter for nothing.
+    // The Image filter needs the whole Filter image (in the result and the filter shape setup).
+    // Else, the Filter is not used: set an empty RoI, since the default RoI is the output RoI
+    // ("The default RoI is simply the value passed in on the kOfxImageEffectPropRegionOfInterest
+    // inArgs property set"), so that the host does not render the kernel generator for nothing. At
+    // a reduced render scale (proxy), the result uses the Gaussian. Draft mode is only known at
+    // render time ("Property Set - render calls" for kOfxImageEffectPropRenderQualityDraft), so a
+    // draft render may ask for the Filter for nothing.
     OfxRectD filterRoI = {0., 0., 0., 0.};
-    if ( (aperture == eApertureCustom) && !isProxyScale(args.renderScale) && _filterClip->isConnected() ) {
+    const bool needsFilter = (output == eOutputFilterShape) || ( (output == eOutputResult) && !isProxyScale(args.renderScale) );
+    if ( image && needsFilter && _filterClip->isConnected() ) {
         OfxPointD formatCenter;
         cimgGetFilterRoD(*this, _filterClip, time, &filterRoI, &formatCenter);
     }
@@ -1275,16 +1765,42 @@ void
 ZDefocusPlugin::updateGUI()
 {
     const bool useFocusPoint = _useFocusPoint->getValue();
+    const bool autoSpacing = _autoLayerSpacing->getValue();
+    const bool bloom = _bloom->getValue();
 
     _focusPoint->setEnabled(useFocusPoint);
     _focus->setEnabled(!useFocusPoint);
+    _showImage->setEnabled(static_cast<OutputEnum>( _output->getValue() ) == eOutputFocalPlane);
+    _layers->setEnabled(!autoSpacing);
+    _layerCurve->setEnabled(!autoSpacing);
+    const FilterTypeEnum filterType = static_cast<FilterTypeEnum>( _filterType->getValue() );
+    const bool bladed = (filterType == eFilterTypeBladed);
+    const bool image = (filterType == eFilterTypeImage);
+    _filterChannel->setEnabled( image && !_useInputChannels->getValue() );
+    _useInputChannels->setEnabled(image);
+    _imageFilter->setEnabled(image);
+    _clampImageFilter->setEnabled(image);
+    _filterShape->setEnabled(filterType == eFilterTypeDisc);
+    _aspectRatio->setEnabled(filterType != eFilterTypeImage);
+    _blades->setEnabled(bladed);
+    _roundness->setEnabled(bladed);
+    _rotation->setEnabled(bladed);
+    _innerSize->setEnabled(bladed);
+    _innerFeather->setEnabled(bladed);
+    _innerBrightness->setEnabled(bladed);
+    _catadioptricSize->setEnabled( bladed && _catadioptric->getValue() );
+    _catadioptric->setEnabled(bladed);
+    _bloomThreshold->setEnabled(bloom);
+    _bloomGain->setEnabled(bloom);
 }
 
 void
 ZDefocusPlugin::changedParam(const InstanceChangedArgs & /*args*/,
                              const std::string &paramName)
 {
-    if (paramName == kParamUseFocusPoint) {
+    if ( (paramName == kParamUseFocusPoint) || (paramName == kParamOutput) || (paramName == kParamAutoLayerSpacing) ||
+         (paramName == kParamBokehFilter) || (paramName == kParamCatadioptric) ||
+         (paramName == kParamUseInputChannels) || (paramName == kParamBloom) ) {
         updateGUI();
     }
 }
@@ -1318,6 +1834,58 @@ ZDefocusPluginFactory::describe(ImageEffectDescriptor &desc)
 #ifdef OFX_EXTENSIONS_NATRON
     desc.setChannelSelector(ePixelComponentNone);
 #endif
+}
+
+// Add a param to the page, if any.
+void
+addToPage(PageParamDescriptor* page,
+          ParamDescriptor* param)
+{
+    if (page) {
+        page->addChild(*param);
+    }
+}
+
+// Define a boolean param.
+BooleanParamDescriptor*
+defineBoolean(ImageEffectDescriptor &desc,
+              PageParamDescriptor* page,
+              const char* name,
+              const char* label,
+              const char* hint,
+              bool def)
+{
+    BooleanParamDescriptor* param = desc.defineBooleanParam(name);
+    param->setLabel(label);
+    param->setHint(hint);
+    param->setDefault(def);
+    addToPage(page, param);
+
+    return param;
+}
+
+// Define a double param.
+DoubleParamDescriptor*
+defineDouble(ImageEffectDescriptor &desc,
+             PageParamDescriptor* page,
+             const char* name,
+             const char* label,
+             const char* hint,
+             double def,
+             double min,
+             double max,
+             double displayMin,
+             double displayMax)
+{
+    DoubleParamDescriptor* param = desc.defineDoubleParam(name);
+    param->setLabel(label);
+    param->setHint(hint);
+    param->setRange(min, max);
+    param->setDisplayRange(displayMin, displayMax);
+    param->setDefault(def);
+    addToPage(page, param);
+
+    return param;
 }
 
 void
@@ -1356,6 +1924,13 @@ ZDefocusPluginFactory::describeInContext(ImageEffectDescriptor &desc,
     filterClip->setSupportsTiles(kSupportsTiles);
     filterClip->setIsMask(false);
 
+    ClipDescriptor *maskClip = desc.defineClip(kClipMask);
+    maskClip->addSupportedComponent(ePixelComponentAlpha);
+    maskClip->setTemporalClipAccess(false);
+    maskClip->setOptional(true);
+    maskClip->setSupportsTiles(kSupportsTiles);
+    maskClip->setIsMask(true);
+
     // create the mandated output clip
     ClipDescriptor *dstClip = desc.defineClip(kOfxImageEffectOutputClipName);
     dstClip->addSupportedComponent(ePixelComponentRGBA);
@@ -1363,9 +1938,19 @@ ZDefocusPluginFactory::describeInContext(ImageEffectDescriptor &desc,
     dstClip->addSupportedComponent(ePixelComponentAlpha);
     dstClip->setSupportsTiles(kSupportsTiles);
 
-    // make some pages and to things in
+    // the params, in the order of the reference node's knobs (tests/nuke/test_param_order.py)
     PageParamDescriptor *page = desc.definePageParam("Controls");
-
+    {
+        const char* names[4] = {kParamProcessR, kParamProcessG, kParamProcessB, kParamProcessA};
+        const char* labels[4] = {kParamProcessRLabel, kParamProcessGLabel, kParamProcessBLabel, kParamProcessALabel};
+        const char* hints[4] = {kParamProcessRHint, kParamProcessGHint, kParamProcessBHint, kParamProcessAHint};
+        for (int c = 0; c < 4; ++c) {
+            BooleanParamDescriptor* param = defineBoolean(desc, page, names[c], labels[c], hints[c], true);
+            if (c < 3) {
+                param->setLayoutHint(eLayoutHintNoNewLine, 1);
+            }
+        }
+    }
     {
         ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamDepthChannel);
         param->setLabel(kParamDepthChannelLabel);
@@ -1381,51 +1966,53 @@ ZDefocusPluginFactory::describeInContext(ImageEffectDescriptor &desc,
         assert(param->getNOptions() == eCImgKernelLuminance);
         param->appendOption(kParamDepthChannelOptionLuminance);
         param->setDefault( static_cast<int>(eCImgKernelR) );
-        if (page) {
-            page->addChild(*param);
-        }
+        addToPage(page, param);
     }
     {
-        ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamDepthType);
-        param->setLabel(kParamDepthTypeLabel);
-        param->setHint(kParamDepthTypeHint);
-        assert(param->getNOptions() == eDepthTypeDepth);
-        param->appendOption(kParamDepthTypeOptionDepth);
-        assert(param->getNOptions() == eDepthTypeDisparity);
-        param->appendOption(kParamDepthTypeOptionDisparity);
-        assert(param->getNOptions() == eDepthTypeDisparityOffset);
-        param->appendOption(kParamDepthTypeOptionDisparityOffset);
-        assert(param->getNOptions() == eDepthTypeDirect);
-        param->appendOption(kParamDepthTypeOptionDirect);
-        assert(param->getNOptions() == eDepthTypeNegatedDepth);
-        param->appendOption(kParamDepthTypeOptionNegatedDepth);
-        assert(param->getNOptions() == eDepthTypeNegatedDisparity);
-        param->appendOption(kParamDepthTypeOptionNegatedDisparity);
-        param->setDefault( static_cast<int>(eDepthTypeDepth) );
-        if (page) {
-            page->addChild(*param);
-        }
+        ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamMath);
+        param->setLabel(kParamMathLabel);
+        param->setHint(kParamMathHint);
+        assert(param->getNOptions() == eMathDirect);
+        param->appendOption(kParamMathOptionDirect);
+        assert(param->getNOptions() == eMathDepth);
+        param->appendOption(kParamMathOptionDepth);
+        assert(param->getNOptions() == eMathFar0);
+        param->appendOption(kParamMathOptionFar0);
+        assert(param->getNOptions() == eMathFar1);
+        param->appendOption(kParamMathOptionFar1);
+        assert(param->getNOptions() == eMathNegDirect);
+        param->appendOption(kParamMathOptionNegDirect);
+        assert(param->getNOptions() == eMathDepthNeg);
+        param->appendOption(kParamMathOptionNegDepth);
+        assert(param->getNOptions() == eMathFarNeg0);
+        param->appendOption(kParamMathOptionFarNeg0);
+        assert(param->getNOptions() == eMathFarNeg1);
+        param->appendOption(kParamMathOptionFarNeg1);
+        param->setDefault( static_cast<int>(eMathFar0) );
+        addToPage(page, param);
     }
     {
-        DoubleParamDescriptor* param = desc.defineDoubleParam(kParamFocus);
-        param->setLabel(kParamFocusLabel);
-        param->setHint(kParamFocusHint);
-        param->setDisplayRange(0., 100.);
-        param->setDefault(0.);
-        if (page) {
-            page->addChild(*param);
-        }
+        ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamOutput);
+        param->setLabel(kParamOutputLabel);
+        param->setHint(kParamOutputHint);
+        assert(param->getNOptions() == eOutputResult);
+        param->appendOption(kParamOutputOptionResult);
+        assert(param->getNOptions() == eOutputFocalPlane);
+        param->appendOption(kParamOutputOptionFocalPlane);
+        assert(param->getNOptions() == eOutputLayer);
+        param->appendOption(kParamOutputOptionLayer);
+        assert(param->getNOptions() == eOutputFilterShape);
+        param->appendOption(kParamOutputOptionFilterShape);
+        param->setDefault( static_cast<int>(eOutputResult) );
+        addToPage(page, param);
     }
+    defineBoolean(desc, page, kParamShowImage, kParamShowImageLabel, kParamShowImageHint, true);
+    defineBoolean(desc, page, kParamFillForeground, kParamFillForegroundLabel, kParamFillForegroundHint, true);
     {
-        BooleanParamDescriptor* param = desc.defineBooleanParam(kParamUseFocusPoint);
-        param->setLabel(kParamUseFocusPointLabel);
-        param->setHint(kParamUseFocusPointHint);
-        param->setDefault(false);
-        param->setAnimates(false);
-        if (page) {
-            page->addChild(*param);
-        }
+        DoubleParamDescriptor* param = defineDouble(desc, page, kParamFocus, kParamFocusLabel, kParamFocusHint, 0., -DBL_MAX, DBL_MAX, 0., 100.);
+        param->setIncrement(0.1);
     }
+    defineBoolean(desc, page, kParamUseFocusPoint, kParamUseFocusPointLabel, kParamUseFocusPointHint, false);
     {
         Double2DParamDescriptor* param = desc.defineDouble2DParam(kParamFocusPoint);
         param->setLabel(kParamFocusPointLabel);
@@ -1437,87 +2024,101 @@ ZDefocusPluginFactory::describeInContext(ImageEffectDescriptor &desc,
         if ( param->getHostHasNativeOverlayHandle() ) {
             param->setUseHostNativeOverlayHandle(true);
         }
-        if (page) {
-            page->addChild(*param);
-        }
+        addToPage(page, param);
+    }
+    defineDouble(desc, page, kParamDepthOfFocus, kParamDepthOfFocusLabel, kParamDepthOfFocusHint, 0., 0., DBL_MAX, 0., 1.);
+    defineBoolean(desc, page, kParamBlurInside, kParamBlurInsideLabel, kParamBlurInsideHint, true);
+    defineDouble(desc, page, kParamSize, kParamSizeLabel, kParamSizeHint, 5., 0., DBL_MAX, 1., 100.);
+    defineDouble(desc, page, kParamMaxSize, kParamMaxSizeLabel, kParamMaxSizeHint, 10., 0., 1000., 1., 100.);
+    defineBoolean(desc, page, kParamAutoLayerSpacing, kParamAutoLayerSpacingLabel, kParamAutoLayerSpacingHint, true);
+    {
+        IntParamDescriptor* param = desc.defineIntParam(kParamLayers);
+        param->setLabel(kParamLayersLabel);
+        param->setHint(kParamLayersHint);
+        param->setRange(1, kMaxLayers);
+        param->setDisplayRange(1, kMaxLayers);
+        param->setDefault(50);
+        addToPage(page, param);
+    }
+    defineDouble(desc, page, kParamLayerCurve, kParamLayerCurveLabel, kParamLayerCurveHint, 1., -1., 1., -1., 1.);
+    {
+        ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamBokehFilter);
+        param->setLabel(kParamBokehFilterLabel);
+        param->setHint(kParamBokehFilterHint);
+        assert(param->getNOptions() == eFilterTypeDisc);
+        param->appendOption(kParamBokehFilterOptionDisc);
+        assert(param->getNOptions() == eFilterTypeBladed);
+        param->appendOption(kParamBokehFilterOptionBladed);
+        assert(param->getNOptions() == eFilterTypeImage);
+        param->appendOption(kParamBokehFilterOptionImage);
+        param->setDefault( static_cast<int>(eFilterTypeDisc) );
+        addToPage(page, param);
     }
     {
-        DoubleParamDescriptor* param = desc.defineDoubleParam(kParamDepthOfFocus);
-        param->setLabel(kParamDepthOfFocusLabel);
-        param->setHint(kParamDepthOfFocusHint);
-        param->setRange(0., DBL_MAX);
-        param->setDisplayRange(0., 10.);
-        param->setDefault(0.);
-        if (page) {
-            page->addChild(*param);
-        }
+        ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamFilterChannel);
+        param->setLabel(kParamFilterChannelLabel);
+        param->setHint(kParamFilterChannelHint);
+        assert(param->getNOptions() == eCImgKernelR);
+        param->appendOption(kParamDepthChannelOptionR);
+        assert(param->getNOptions() == eCImgKernelG);
+        param->appendOption(kParamDepthChannelOptionG);
+        assert(param->getNOptions() == eCImgKernelB);
+        param->appendOption(kParamDepthChannelOptionB);
+        assert(param->getNOptions() == eCImgKernelA);
+        param->appendOption(kParamDepthChannelOptionA);
+        assert(param->getNOptions() == eCImgKernelLuminance);
+        param->appendOption(kParamDepthChannelOptionLuminance);
+        param->setDefault( static_cast<int>(eCImgKernelA) );
+        addToPage(page, param);
     }
+    defineBoolean(desc, page, kParamUseInputChannels, kParamUseInputChannelsLabel, kParamUseInputChannelsHint, false);
     {
-        BooleanParamDescriptor* param = desc.defineBooleanParam(kParamBlurInside);
-        param->setLabel(kParamBlurInsideLabel);
-        param->setHint(kParamBlurInsideHint);
-        param->setDefault(true);
-        if (page) {
-            page->addChild(*param);
-        }
+        ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamImageFilter);
+        param->setLabel(kParamImageFilterLabel);
+        param->setHint(kParamImageFilterHint);
+        param->appendOption(kFilterImpulse);
+        param->appendOption(kFilterBilinear);
+        param->appendOption(kFilterCubic);
+        param->appendOption(kFilterKeys);
+        param->appendOption(kFilterSimon);
+        param->appendOption(kFilterRifman);
+        param->appendOption(kFilterMitchell);
+        param->appendOption(kFilterParzen);
+        param->appendOption(kFilterNotch);
+        param->appendOption(kFilterLanczos4);
+        param->appendOption(kFilterLanczos6);
+        param->appendOption(kFilterSinc4);
+        assert( param->getNOptions() == static_cast<int>( sizeof(kImageFilters) / sizeof(kImageFilters[0]) ) );
+        param->setDefault(kImageFilterDefault);
+        addToPage(page, param);
     }
+    defineBoolean(desc, page, kParamClampImageFilter, kParamClampImageFilterLabel, kParamClampImageFilterHint, false);
+    defineDouble(desc, page, kParamFilterShape, kParamFilterShapeLabel, kParamFilterShapeHint, 1., 0., 1., 0., 1.);
+    defineDouble(desc, page, kParamAspectRatio, kParamAspectRatioLabel, kParamAspectRatioHint, 1., 0.01, 100., 0.5, 2.);
     {
-        DoubleParamDescriptor* param = desc.defineDoubleParam(kParamSize);
-        param->setLabel(kParamSizeLabel);
-        param->setHint(kParamSizeHint);
-        param->setRange(0., DBL_MAX);
-        param->setDisplayRange(0., 100.);
-        param->setDefault(25.);
-        if (page) {
-            page->addChild(*param);
-        }
+        IntParamDescriptor* param = desc.defineIntParam(kParamBlades);
+        param->setLabel(kParamBladesLabel);
+        param->setHint(kParamBladesHint);
+        param->setRange(2, 360);
+        param->setDisplayRange(2, 360);
+        param->setDefault(5);
+        addToPage(page, param);
     }
+    defineDouble(desc, page, kParamRoundness, kParamRoundnessLabel, kParamRoundnessHint, 0.2, -1., 1., -1., 1.);
     {
-        DoubleParamDescriptor* param = desc.defineDoubleParam(kParamMaxSize);
-        param->setLabel(kParamMaxSizeLabel);
-        param->setHint(kParamMaxSizeHint);
-        param->setRange(0., 1000.);
-        param->setDisplayRange(0., 100.);
-        param->setDefault(50.);
-        if (page) {
-            page->addChild(*param);
-        }
+        DoubleParamDescriptor* param = defineDouble(desc, page, kParamRotation, kParamRotationLabel, kParamRotationHint, 0., -DBL_MAX, DBL_MAX, 0., 360.);
+        param->setDoubleType(eDoubleTypeAngle);
     }
-    {
-        IntParamDescriptor* param = desc.defineIntParam(kParamSlices);
-        param->setLabel(kParamSlicesLabel);
-        param->setHint(kParamSlicesHint);
-        param->setRange(1, 100);
-        param->setDisplayRange(1, 30);
-        param->setDefault(20);
-        if (page) {
-            page->addChild(*param);
-        }
-    }
-    {
-        ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamAperture);
-        param->setLabel(kParamApertureLabel);
-        param->setHint(kParamApertureHint);
-        assert(param->getNOptions() == eApertureGaussian);
-        param->appendOption(kParamApertureOptionGaussian);
-        assert(param->getNOptions() == eApertureDisc);
-        param->appendOption(kParamApertureOptionDisc);
-        assert(param->getNOptions() == eApertureCustom);
-        param->appendOption(kParamApertureOptionCustom);
-        param->setDefault( static_cast<int>(eApertureGaussian) );
-        if (page) {
-            page->addChild(*param);
-        }
-    }
-    {
-        BooleanParamDescriptor* param = desc.defineBooleanParam(kParamFillBackground);
-        param->setLabel(kParamFillBackgroundLabel);
-        param->setHint(kParamFillBackgroundHint);
-        param->setDefault(true);
-        if (page) {
-            page->addChild(*param);
-        }
-    }
+    defineDouble(desc, page, kParamInnerSize, kParamInnerSizeLabel, kParamInnerSizeHint, 0.8, 0., 1., 0., 1.);
+    defineDouble(desc, page, kParamInnerFeather, kParamInnerFeatherLabel, kParamInnerFeatherHint, 1., 0., 1., 0., 1.);
+    defineDouble(desc, page, kParamInnerBrightness, kParamInnerBrightnessLabel, kParamInnerBrightnessHint, 0.8, 0., 1., 0., 1.);
+    defineDouble(desc, page, kParamCatadioptricSize, kParamCatadioptricSizeLabel, kParamCatadioptricSizeHint, 0.3, 0., 1., 0., 1.);
+    defineBoolean(desc, page, kParamCatadioptric, kParamCatadioptricLabel, kParamCatadioptricHint, false);
+    defineBoolean(desc, page, kParamBloomGamma, kParamBloomGammaLabel, kParamBloomGammaHint, false);
+    defineBoolean(desc, page, kParamBloom, kParamBloomLabel, kParamBloomHint, false);
+    defineDouble(desc, page, kParamBloomThreshold, kParamBloomThresholdLabel, kParamBloomThresholdHint, 0.8, -DBL_MAX, DBL_MAX, 0., 1.);
+    defineDouble(desc, page, kParamBloomGain, kParamBloomGainLabel, kParamBloomGainHint, 2., 0., DBL_MAX, 1., 4.);
+    ofxsMaskMixDescribeParams(desc, page, /*maskFringe=*/true);
 } // ZDefocusPluginFactory::describeInContext
 
 ImageEffect*
