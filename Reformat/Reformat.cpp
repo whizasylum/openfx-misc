@@ -1155,7 +1155,8 @@ ReformatPluginFactory<majorVersion>::describeInContext(ImageEffectDescriptor &de
     // after the filter parameters (issue #270): Exact in version 3, Supersampling in versions 2 and 1 (as 2.5.0
     // rendered); Supersampling and Exact only (issue #493): the transform is axis-aligned, where Exact is exact
     ofxsFilterDescribeParamDownscale(desc, page, (majorVersion >= 3) ? eFilterDownscaleExact : eFilterDownscaleSupersampling,
-                                     eFilterDownscaleSetSupersamplingExact);
+                                     // the fork (wa/studio): version 3 also lists Feline, Rows (the reference's filtering) and None
+                                     (majorVersion >= 3) ? eFilterDownscaleSetAll : eFilterDownscaleSetSupersamplingExact);
 
     // Preserve bounding box
     {

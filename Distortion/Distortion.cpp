@@ -1088,7 +1088,9 @@ constexpr double kSeparableBlurMaxPosition = 1e9;
 // value), and floor() would take the pixel before the edge. The tie-break is the position times FLT_EPSILON, which
 // covers that rounding at any width (1e-3 pixel at x = 8192), and at least this many pixels near 0; it moves no
 // sample visibly
-constexpr double kNearestPixelOffset = 1e-4;
+// The fork (wa/studio): 0.01 pixel, the threshold measured on the reference's renders (between 0.0098 and 0.0102),
+// where upstream has 1e-4
+constexpr double kNearestPixelOffset = 0.01;
 
 // the position s plus the Impulse tie-break (kNearestPixelOffset)
 inline double
