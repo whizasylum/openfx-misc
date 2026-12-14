@@ -513,15 +513,26 @@ def run_nuke(nuke, case, work):
             for k, v in results.items()}
 
 
-def hostdemo_command(prefix):
-    """The command that runs hostDemo, and its environment."""
+# The plug-ins whose describeInContext needs the parametric parameter suite,
+# which hostDemo offers only with --parametric (#569). hostDemo can't set the
+# points of a curve, so the cases use the default curves
+# (https://github.com/NatronGitHub/openfx/issues/578).
+PARAMETRIC_PLUGINS = {"net.sf.openfx.ColorLookupPlugin",
+                      "net.sf.openfx.HueCorrect", "net.sf.openfx.HueKeyer"}
+
+
+def hostdemo_command(prefix, plugin=None):
+    """The command that runs hostDemo (for plugin), and its environment."""
     hostdemo = (os.environ.get("HOSTDEMO")
                 or os.path.join(prefix, "bin", "hostDemo"))
     env = dict(os.environ,
                OFX_PLUGIN_PATH=os.path.join(prefix, "OFX", "Plugins"))
     if os.environ.get("HOSTDEMO") and not env.get("HOSTDEMO_REAL"):
         env["HOSTDEMO_REAL"] = os.path.join(prefix, "bin", "hostDemo")
-    return [hostdemo, "--no-std-paths", "--no-cache", "--quiet"], env
+    command = [hostdemo, "--no-std-paths", "--no-cache", "--quiet"]
+    if plugin in PARAMETRIC_PLUGINS:
+        command.append("--parametric")
+    return command, env
 
 
 # hostDemo --describe results by plug-in identifier, for the process (one
@@ -547,7 +558,7 @@ def _describe_contexts(prefix, plugin, work):
         if isinstance(_DESCRIPTIONS[key], CaseError):
             raise _DESCRIPTIONS[key]
         return _DESCRIPTIONS[key]
-    command, env = hostdemo_command(prefix)
+    command, env = hostdemo_command(prefix, plugin)
     describe_dir = os.path.join(work, "describe")
     os.makedirs(describe_dir, exist_ok=True)
     path = os.path.join(describe_dir, "%s.%d.json" % (plugin, os.getpid()))
@@ -650,6 +661,8 @@ def ofx_input_spec(name, case_dir):
     spec = "file:%s+%s.alpha.pfm" % (rgb, name)
     if (x1, y1) != (0, 0):
         spec += "@%d,%d" % (x1, y1)
+    if image.get("format"):
+        spec += "%%%d,%d,%d,%d" % image["format"]
     if image.get("premult"):
         spec += "#premult"
     if image.get("rgb"):
@@ -669,7 +682,7 @@ def ofx_command(prefix, case, work, case_dir):
         if clip not in contexts[context]:
             raise CaseError("%s has no clip %s in the %s context"
                             % (plugin, clip, context))
-    command, _ = hostdemo_command(prefix)
+    command, _ = hostdemo_command(prefix, plugin)
     x1, y1, x2, y2, _ = case_region(case)
     command += ["-p", plugin, "-c", context, "-d", "float",
                 "--format", "pfm", "--frames",
@@ -792,24 +805,24 @@ def run_ofx(prefix, case, work):
     return results
 
 
-def difference(n, o, relative=False, nuke_inf_finite=False):
-    """The difference between a reference value n and a value o.
+def difference(ref, ours, relative=False, nuke_inf_finite=False):
+    """The difference between a reference value ref and our value ours.
 
     NaN on both sides counts as equal; NaN on one side only is an infinite
     difference, and so is an infinite value on one side only, or of
-    different signs, unless nuke_inf_finite and n is infinite and o finite
-    (then 0). If relative, the difference of values larger than 1 in
-    magnitude is divided by |n|.
+    different signs, unless nuke_inf_finite and ref is infinite and ours
+    finite (then 0). If relative, the difference of values larger than 1 in
+    magnitude is divided by |ref|.
     """
-    if math.isnan(n) and math.isnan(o):
+    if math.isnan(ref) and math.isnan(ours):
         return 0.
-    if math.isnan(n) or math.isnan(o):
+    if math.isnan(ref) or math.isnan(ours):
         return math.inf
-    if math.isinf(n) or math.isinf(o):
-        return 0. if n == o or (nuke_inf_finite and math.isfinite(o)) \
-            else math.inf
-    d = abs(n - o)
-    return d / max(1., abs(n)) if relative else d
+    if math.isinf(ref) or math.isinf(ours):
+        return (0. if ref == ours or (nuke_inf_finite and math.isfinite(ours))
+                else math.inf)
+    d = abs(ref - ours)
+    return d / max(1., abs(ref)) if relative else d
 
 
 def compare(case, nuke_results, ofx_results):

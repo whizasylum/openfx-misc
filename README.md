@@ -225,7 +225,7 @@ along with openfx-misc.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
 
 Third-party code: the CImg plugins use [CImg](https://github.com/GreycLab/CImg)
 (CeCILL-C or CeCILL), downloaded at build time (see below), and, for their Fourier transforms
-(ConvolveCImg, ZDefocusCImg), [pocketfft](https://github.com/mreineck/pocketfft)
+(ConvolveCImg, DefocusCImg, ZDefocusCImg), [pocketfft](https://github.com/mreineck/pocketfft)
 (BSD-3-Clause, header-only, downloaded at build time; the default), or optionally
 [FFTW](https://www.fftw.org) (GPL, opt-in). Builds with pocketfft include its licence,
 `Licence_pocketfft.txt`, in `CImg.ofx.bundle/Contents/Resources`.
@@ -319,6 +319,7 @@ grouping).
 * BlurCImg: Blur input stream by a quasi-Gaussian or Gaussian filter (recursive implementation), or compute derivatives.
 * ChromaBlurCImg: Blur the chrominance components (usually to prep strongly compressed and chroma subsampled footage for keying).
 * ConvolveCImg: Convolve the input by an arbitrary kernel image (e.g. an aperture shape, for bokeh effects), using the FFT.
+* DefocusCImg: Lens blur (defocus) of the whole image, with an antialiased disc, Gaussian, bladed (polygonal iris) or custom (bokeh kernel from the Filter input, e.g. made with DiscBlades) aperture.
 * DenoiseSharpen: Denoise and/or sharpen images using wavelet-based algorithms.
 * DilateCImg/ErodeCImg: Dilate/erode input stream by a rectangular structuring element of specified size and Neumann (a.k.a. nearest) boundary conditions.
 * DirBlur (Transform)OFX: Directional blur, the mean of transformed copies of the image.
@@ -326,6 +327,7 @@ grouping).
 * DirBlur2OFX: Directional, zoom or radial blur: the mean of point samples of the image along a line, towards a centre or around it.
 * Distance: Compute the distance from each pixel to the closest zero-valued pixel.
 * EdgeDetectCImg: Perform edge detection by computing the image gradient magnitude.
+* EdgeDetectWrapperCImg: Edge detection between a blur and an erosion: the blur of BlurCImg, the edges of EdgeDetectCImg and their threshold, then the erosion or dilation of ErodeBlurCImg.
 * EdgeExtend: Fill a matte (i.e. a non-opaque color image with an alpha channel) by extending the edges of the matte.
 * ErodeBlurCImg: Erode or dilate a mask by smoothing.
 * ErodeSmoothCImg (obsolete, kept for existing projects; see FilterErodeCImg): Erode or dilate input stream using a [normalized power-weighted filter](http://dx.doi.org/10.1109/ICPR.2004.1334273).
@@ -490,7 +492,7 @@ prefix `/usr` on Linux and `/Library` on macOS. The builds use the Ninja generat
 CMake's default generator works too):
 
 	cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-	cmake --build build -j4
+	cmake --build build -j$(nproc)                # macOS: -j$(sysctl -n hw.ncpu)
 	sudo cmake --install build --prefix /usr     # Linux: /usr/OFX/Plugins
 	sudo cmake --install build --prefix /Library # macOS: /Library/OFX/Plugins
 
@@ -574,7 +576,7 @@ to the prefix (or absolute). The main options are:
 ### CImg.h and FFT
 
 The CImg plugins take `-DFFT=pocketfft|pow2|fftw3`, the library of the Fourier
-transforms of ConvolveCImg, ZDefocusCImg and the `fft()` of ExpressionCImg:
+transforms of ConvolveCImg, DefocusCImg, ZDefocusCImg and the `fft()` of ExpressionCImg:
 - `pocketfft` (default): header-only, downloaded at a pinned commit, any image size.
   It has no dependency and no global state shared with other plugins, and it was faster
   than FFTW in our benchmarks. On Windows it is single-threaded (`POCKETFFT_NO_MULTITHREADING`,

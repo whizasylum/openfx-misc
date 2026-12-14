@@ -470,7 +470,7 @@ if(BUILD_CIMG_PLUGINS)
 # except that pocketfft is the default for all licences (no dependency, no global FFTW planner
 # shared with other plug-ins, and faster than FFTW in our benchmarks).
 # OFX_LICENSE: GPL (default), or COMMERCIAL (Natron's NATRON_LICENSE), which does not use FFTW (GPL).
-# FFT: the library of the Fourier transforms of ConvolveCImg, ZDefocusCImg and the fft() of
+# FFT: the library of the Fourier transforms of ConvolveCImg, DefocusCImg, ZDefocusCImg and the fft() of
 # ExpressionCImg (CImgFFTConvolve.h):
 # fftw3 (FFTW, GPL, multithreaded, opt-in), pocketfft (BSD-3-Clause, header-only, downloaded at
 # POCKETFFTCOMMIT, through CImg's cimg_use_pocketfft, CImg >= 4.0.8), or pow2 (CImg's own FFT,
@@ -629,7 +629,7 @@ if(BUILD_TESTING)
   enable_testing()
   add_executable(functional_infinite_limits tests/formulas/functional/infinite_limits.cpp)
   set_target_properties(functional_infinite_limits PROPERTIES CXX_STANDARD ${OFX_CXX_STANDARD} CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
-  target_include_directories(functional_infinite_limits PRIVATE ${OFXMISC_SUPPORTEXT_DIR})
+  target_include_directories(functional_infinite_limits PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${OFXMISC_SUPPORTEXT_DIR})
   target_link_libraries(functional_infinite_limits PRIVATE openfx::Support)
   add_test(NAME functional_infinite_limits COMMAND functional_infinite_limits)
 endif()

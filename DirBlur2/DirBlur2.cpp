@@ -35,7 +35,7 @@
 #include "ofxsProcessing.H"
 #include "ofxsCoords.h"
 #include "ofxsMaskMix.h"
-#include "ofxsRGBAProcessing.h" // ofxsMaskRoDExcludesRenderWindow
+#include "ofxsRGBAProcessing.h" // ofxsMaskRoDExcludesRenderWindow, ofxsProcessDescribeParams
 #include "ofxsMacros.h"
 #include "ofxsThreadSuite.h"
 
@@ -165,34 +165,6 @@ enum HoldoutEnum
     "row past the row of the pixel; the mean is still divided by the number of samples without them, so the " \
     "result can be brighter than the Source. With a holdout, they count as samples: the smear then takes as " \
     "many more."
-
-#ifdef OFX_EXTENSIONS_NATRON
-#define kParamProcessR kNatronOfxParamProcessR
-#define kParamProcessRLabel kNatronOfxParamProcessRLabel
-#define kParamProcessRHint kNatronOfxParamProcessRHint
-#define kParamProcessG kNatronOfxParamProcessG
-#define kParamProcessGLabel kNatronOfxParamProcessGLabel
-#define kParamProcessGHint kNatronOfxParamProcessGHint
-#define kParamProcessB kNatronOfxParamProcessB
-#define kParamProcessBLabel kNatronOfxParamProcessBLabel
-#define kParamProcessBHint kNatronOfxParamProcessBHint
-#define kParamProcessA kNatronOfxParamProcessA
-#define kParamProcessALabel kNatronOfxParamProcessALabel
-#define kParamProcessAHint kNatronOfxParamProcessAHint
-#else
-#define kParamProcessR      "processR"
-#define kParamProcessRLabel "R"
-#define kParamProcessRHint  "Process red component."
-#define kParamProcessG      "processG"
-#define kParamProcessGLabel "G"
-#define kParamProcessGHint  "Process green component."
-#define kParamProcessB      "processB"
-#define kParamProcessBLabel "B"
-#define kParamProcessBHint  "Process blue component."
-#define kParamProcessA      "processA"
-#define kParamProcessALabel "A"
-#define kParamProcessAHint  "Process alpha component."
-#endif
 
 // No pixel takes more samples than this, in every type (a design choice: the power of two above what the sliders
 // of Linear and Zoom reach, Length 200 times Samples 100, and it bounds the render time); above it, the samples
@@ -850,10 +822,10 @@ public:
         _maskClip = fetchClip("Mask");
         assert(!_maskClip || !_maskClip->isConnected() || _maskClip->getPixelComponents() == ePixelComponentAlpha);
         _type = fetchChoiceParam(kParamType);
-        _processR = fetchBooleanParam(kParamProcessR);
-        _processG = fetchBooleanParam(kParamProcessG);
-        _processB = fetchBooleanParam(kParamProcessB);
-        _processA = fetchBooleanParam(kParamProcessA);
+        _processR = fetchBooleanParam(kOfxsParamProcessR);
+        _processG = fetchBooleanParam(kOfxsParamProcessG);
+        _processB = fetchBooleanParam(kOfxsParamProcessB);
+        _processA = fetchBooleanParam(kOfxsParamProcessA);
         assert(_processR && _processG && _processB && _processA);
         _holdout = fetchChoiceParam(kParamHoldout);
         _center = fetchDouble2DParam(kParamCenter);
@@ -1539,25 +1511,7 @@ DirBlur2PluginFactory::describeInContext(ImageEffectDescriptor &desc,
             page->addChild(*param);
         }
     }
-    {
-        const char* const names[4] = {kParamProcessR, kParamProcessG, kParamProcessB, kParamProcessA};
-        const char* const labels[4] = {kParamProcessRLabel, kParamProcessGLabel, kParamProcessBLabel, kParamProcessALabel};
-        const char* const hints[4] = {kParamProcessRHint, kParamProcessGHint, kParamProcessBHint, kParamProcessAHint};
-        for (int i = 0; i < 4; ++i) {
-            BooleanParamDescriptor* param = desc.defineBooleanParam(names[i]);
-            param->setLabel(labels[i]);
-            param->setHint(hints[i]);
-            param->setDefault(i < 3); // R, G and B
-#ifdef OFX_EXTENSIONS_NUKE
-            if (i < 3) {
-                param->setLayoutHint(eLayoutHintNoNewLine, 1);
-            }
-#endif
-            if (page) {
-                page->addChild(*param);
-            }
-        }
-    }
+    ofxsProcessDescribeParams(desc, page, ProcessAlphaEnum::eProcessAlphaUnchecked);
     {
         ChoiceParamDescriptor *param = desc.defineChoiceParam(kParamHoldout);
         param->setLabel(kParamHoldoutLabel);
