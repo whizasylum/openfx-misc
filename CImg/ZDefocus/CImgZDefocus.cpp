@@ -595,9 +595,10 @@ setWeightedImage(CImg<cimgpix_t>& layer,
     }
 }
 
-// The Blur Inside kernel: the separable binomial [a, b, a] with a = 1/8 and b = 1 - 2a = 3/4,
-// whatever the aperture: a variance of 2a = 1/4 (a standard deviation of 0.5 pixel).
-constexpr float kInsideSide = 0.125f;
+// The Blur Inside kernel: the separable [a, b, a] with b = 1 - 2a, whatever the aperture.
+// wa/studio (parity): the reference's a = 0.126653 (measured, the same with every setting), where
+// upstream has the binomial a = 1/8.
+constexpr float kInsideSide = 0.126653f;
 constexpr float kInsideCenter = 1.f - 2 * kInsideSide;
 
 // In-place "blur inside" of all channels of img (see kInsideCenter), at the render scale: a
@@ -852,7 +853,8 @@ growWithinProcessed(const OfxRectI& b,
 
 // Merge the pixels of img within crop that the defocus does not blur, those of weight
 // weight(q) > 0 (q is the slice coordinate of the pixel), over result: they get the Blur Inside
-// kernel with Blur Inside, and are left as they are without it. layer is a work buffer.
+// kernel with Blur Inside (if inside is true), and are left as they are without it. layer is a
+// work buffer.
 template <class WeightFunction>
 void
 mergeUnblurredPixels(const SliceContext& ctx,
@@ -860,11 +862,12 @@ mergeUnblurredPixels(const SliceContext& ctx,
                      WeightFunction weight,
                      CImg<cimgpix_t>& layer,
                      CImg<cimgpix_t>& result,
-                     const ImageEffect& effect)
+                     const ImageEffect& effect,
+                     bool inside = true)
 {
     layer.assign(crop.x2 - crop.x1, crop.y2 - crop.y1, 1, ctx.channels.sliceCount(), 0.f);
     setWeightedImage(layer, 0, ctx.img, ctx.sliceCoord, crop, weight);
-    if (ctx.blurInside) {
+    if (ctx.blurInside && inside) {
         insideBlur(layer, ctx.renderScale, effect);
     }
     mergeOver(result, layer, crop, ctx.channels);
@@ -906,8 +909,13 @@ blurAndMergeSlice(const SliceContext& ctx,
     // The pixels that the defocus does not blur: all of slice 0 when level 0 is not blurred (a
     // radius of 0), within the reach of the Blur Inside kernel.
     if ( (k == 0) && (radius.x <= 0.) && (radius.y <= 0.) ) {
-        mergeUnblurredPixels(ctx, growWithinProcessed(box, 1, 1, ctx), [](float q) { return sliceWeight(q, 0); },
-                             layer, result, effect);
+        // wa/studio (parity): Blur Inside softens only the in-focus pixels (a blur of exactly 0),
+        // as the reference does: the other pixels of level 0 stay as they are, and the softened
+        // in-focus pixels are merged over them. Upstream softens all of slice 0.
+        const OfxRectI crop = growWithinProcessed(box, 1, 1, ctx);
+        mergeUnblurredPixels(ctx, crop, [](float q) { return isInFocus(q) ? 0.f : sliceWeight(q, 0); },
+                             layer, result, effect, false);
+        mergeUnblurredPixels(ctx, crop, [](float q) { return isInFocus(q) ? 1.f : 0.f; }, layer, result, effect);
 
         return true;
     }
