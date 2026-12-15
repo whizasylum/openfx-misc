@@ -48,6 +48,10 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
     "Negative values are multiplied by (0.18^(1-Contrast))^(1/Gamma). Gamma 0 gives 1 for positive values and keeps the negative ones, " \
     "and a Gamma between 0 and 0.001 gives the same output as 0.001 " \
     "(before version 3, Contrast and Gamma left the negative values unchanged, and Gamma 0 gave 0 below 1 and infinity above 1).\n" \
+    "The controls of a tone range are combined with the master controls: the saturations, the gammas and the gains are multiplied, " \
+    "the offsets are added, and the Contrast of the range is applied before the master Contrast. " \
+    "The Contrast of the shadows keeps the value 0.04 and that of the highlights 0.65, instead of 0.18 " \
+    "(before version 3, the tone ranges were applied first, then the master, and every Contrast kept 0.18).\n" \
     "\n" \
     "See also: https://compositormathematic.wordpress.com/2013/07/06/gamma-contrast/"
 
@@ -63,6 +67,8 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 // version 3.0: Clamp Black is off by default (#272); Contrast and Gamma also change the negative values, and
 //              Gamma 0 and the small gammas follow the reference (#289, see contrastGammaV3()). Version 2.2 is
 //              kept, obsolete.
+// fork parity patch, in version 3: a tone range is combined with the master instead of being applied before it,
+//      and the Contrast of the shadows keeps 0.04, that of the highlights 0.65 (see applyRangeWithMaster())
 // #661, in the current minor versions: an infinite value gives no NaN in the luminance of the tone ranges, where
 //      they are weighted, in Saturation, Gain and the Mix Luminance shift: the result is the limit of the formula
 //      (a weight or a gain of 0 ignores it)
@@ -262,10 +268,26 @@ struct RGBAPixel
         RGBAPixel s = *this;
         RGBAPixel m = *this;
         RGBAPixel h = *this;
+        // fork parity patch: since version 3 a tone range is not applied before the master, it is combined with it
+        // (see applyRangeWithMaster())
+        const bool combined = (contrastGamma != ContrastGammaEnum::eVersion2);
 
-        s.applyGroup(sValues);
-        m.applyGroup(mValues);
-        h.applyGroup(hValues);
+        if (!combined) {
+            s.applyGroup(sValues);
+            m.applyGroup(mValues);
+            h.applyGroup(hValues);
+        } else {
+            // a range of weight 0 is not computed: weighted() ignores it
+            if (s_scale != 0.) {
+                s.applyRangeWithMaster(sValues, masterValues, kPivotShadows);
+            }
+            if (m_scale != 0.) {
+                m.applyRangeWithMaster(mValues, masterValues, kPivotMaster);
+            }
+            if (h_scale != 0.) {
+                h.applyRangeWithMaster(hValues, masterValues, kPivotHighlights);
+            }
+        }
 
         if (processR) {
             r = weighted(s.r, s_scale, m.r, m_scale, h.r, h_scale);
@@ -279,7 +301,9 @@ struct RGBAPixel
         if (processA) {
             a = weighted(s.a, s_scale, m.a, m_scale, h.a, h_scale);
         }
-        applyGroup(masterValues);
+        if (!combined) {
+            applyGroup(masterValues);
+        }
     }
 
 private:
@@ -412,7 +436,8 @@ private:
     // in (0, 0.001) is 0.001; a result beyond the float range is +-inf, and infinite or NaN values are kept
     static double contrastGammaV3(double v,
                                   double contrast,
-                                  double gamma)
+                                  double gamma,
+                                  double pivot = kPivotMaster)
     {
         if ( !std::isfinite(v) || (v == 0.) ) {
             return v;
@@ -421,7 +446,7 @@ private:
         const double exponent = (gamma == 0.) ? 0. : 1. / ( (gamma > 0. && gamma < kGammaMin) ? kGammaMin : gamma );
         if (v > 0) {
             if (contrast != 1.) {
-                v = std::pow(v / 0.18, contrast) * 0.18;
+                v = std::pow(v / pivot, contrast) * pivot;
             }
 
             // pow of a positive value, maybe +inf, is never NaN; pow(0, 0) (contrast underflow, gamma 0) and
@@ -429,7 +454,7 @@ private:
             return std::pow(v, exponent);
         }
         // v < 0: the factor is positive, maybe +inf, so that the product is in [-inf, 0]
-        const double factor = std::pow(std::pow(0.18, 1. - contrast), exponent);
+        const double factor = std::pow(std::pow(pivot, 1. - contrast), exponent);
 
         return v * factor;
     }
@@ -490,6 +515,52 @@ private:
         applyContrastGamma(group.contrast, group.gamma);
         applyGain(group.gain);
         applyOffset(group.offset);
+    }
+
+    // the value that Contrast keeps: 0.18 for the master and the midtones, and each of the other ranges has its own
+    static constexpr double kPivotMaster = 0.18;
+    static constexpr double kPivotShadows = 0.04;
+    static constexpr double kPivotHighlights = 0.65;
+
+    static ColorControlValues product(const ColorControlValues& x,
+                                      const ColorControlValues& y)
+    {
+        ColorControlValues v;
+
+        v.set(x.r * y.r, x.g * y.g, x.b * y.b, x.a * y.a);
+
+        return v;
+    }
+
+    // Version 3 (fork parity patch): the controls of a tone range and those of the master as one correction, as
+    // measured in the reference (2336 values, wa-natron repro/nuke_lab/cc_combo_lab.py and cc_pivot_lab.py; the
+    // range then the master, as in version 2, is wrong for 39 kinds of settings of 146). The saturations, the
+    // gammas and the gains are multiplied, the offsets are added, and the Contrast of the range, around the pivot
+    // of the range, comes before the Contrast of the master, around 0.18:
+    // ((1 - s) l + s v) -> contrast of the range -> contrast of the master -> ^(1 / gamma) -> * gain + offset
+    void applyRangeWithMaster(const ColorControlGroup& range,
+                              const ColorControlGroup& master,
+                              double pivot)
+    {
+        applySaturation( product(range.saturation, master.saturation) );
+        if (processR && range.contrast.r != 1.) {
+            r = contrastGammaV3(r, range.contrast.r, 1., pivot);
+        }
+        if (processG && range.contrast.g != 1.) {
+            g = contrastGammaV3(g, range.contrast.g, 1., pivot);
+        }
+        if (processB && range.contrast.b != 1.) {
+            b = contrastGammaV3(b, range.contrast.b, 1., pivot);
+        }
+        if (processA && range.contrast.a != 1.) {
+            a = contrastGammaV3(a, range.contrast.a, 1., pivot);
+        }
+        applyContrastGamma( master.contrast, product(range.gamma, master.gamma) );
+        applyGain( product(range.gain, master.gain) );
+        ColorControlValues offset;
+        offset.set(range.offset.r + master.offset.r, range.offset.g + master.offset.g,
+                   range.offset.b + master.offset.b, range.offset.a + master.offset.a);
+        applyOffset(offset);
     }
 };
 
